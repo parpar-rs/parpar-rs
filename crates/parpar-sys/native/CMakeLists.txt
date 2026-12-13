@@ -118,6 +118,11 @@ function(add_isa_lib name flags)
 	set_property(GLOBAL APPEND PROPERTY PARPAR_ISA_OBJECTS $<TARGET_OBJECTS:${name}>)
 endfunction()
 
+if(PARPAR_NATIVE_SANITIZE)
+	add_compile_options(-fsanitize=address -fsanitize=undefined -fno-omit-frame-pointer)
+	add_link_options(-fsanitize=address -fsanitize=undefined)
+endif()
+
 # --- controller/proc objects (USE_LIBUV selects the production callback path) ---
 add_library(parpar_proc OBJECT
 	${GF16_DIR}/controller.cpp
@@ -128,6 +133,9 @@ add_library(parpar_proc OBJECT
 )
 target_include_directories(parpar_proc PRIVATE ${REPO_ROOT} ${GF16_DIR} ${GF16_DIR}/opencl-include ${HASHER_DIR} ${UV_INCLUDES} ${SHIM_DIR})
 target_compile_definitions(parpar_proc PRIVATE USE_LIBUV PARPAR_ENABLE_HASHER_MULTIMD5 NDEBUG)
+if(PARPAR_NATIVE_SANITIZE)
+	target_compile_definitions(parpar_proc PRIVATE HAS_UBSAN)
+endif()
 if(NOT MSVC)
 	target_compile_options(parpar_proc PRIVATE -fexceptions)
 	set_source_files_properties(${GF16_DIR}/gfmat_coeff.c PROPERTIES COMPILE_OPTIONS -Wno-unused-function)
@@ -271,12 +279,6 @@ if(NOT WIN32 AND PARPAR_NATIVE_OPENCL)
 endif()
 if(NOT WIN32)
 	target_link_libraries(parpar_native PUBLIC pthread)
-endif()
-
-if(PARPAR_NATIVE_SANITIZE)
-	add_compile_options(-fsanitize=address -fsanitize=undefined -fno-omit-frame-pointer)
-	add_link_options(-fsanitize=address -fsanitize=undefined)
-	target_compile_definitions(parpar_proc PRIVATE HAS_UBSAN)
 endif()
 
 if(PARPAR_NATIVE_TUNING AND NOT MSVC AND IS_X86)

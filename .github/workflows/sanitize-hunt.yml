@@ -1,0 +1,79 @@
+name: Sanitizer flake hunt
+# Scheduled stress hunt for the intermittent FFI teardown crashes (SIGABRT /
+# uv_async_send SEGV) that the regular CI cannot reproduce often enough to
+# diagnose. Builds the C++ oracle with ASan+UBSan and hammers the teardown
+# heavy test binaries in parallel loops - a single failure is enough to fail
+# the job and the per-iteration logs carry the exact sanitizer report.
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * *' # nightly, off-peak
+
+permissions:
+  contents: read
+
+jobs:
+  ffi-asan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - name: install oracle build deps
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/azure-cli.list /etc/apt/sources.list.d/azure-cli.sources /etc/apt/sources.list.d/microsoft-prod.list /etc/apt/sources.list.d/microsoft-prod.sources
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get install -y libuv1-dev cmake g++
+      # rustc drives cc for the final link, and the gcc driver drops the
+      # sanitizer runtimes behind -nodefaultlibs/--as-needed, so link them
+      # explicitly; LD_PRELOAD then satisfies asan's load-order requirement
+      - name: build sanitizer test binaries
+        env:
+          PARPAR_NATIVE_SANITIZE: '1'
+        run: |
+          # resolve the gcc runtime dir instead of hardcoding the version
+          GDIR=$(dirname "$(gcc -print-file-name=libasan.so)")
+          echo "gcc runtime dir: $GDIR"
+          RUSTFLAGS="-C link-arg=-L$GDIR -C link-arg=-lasan -C link-arg=-lubsan" \
+            cargo test -p parpar-ffi --test lifecycle --no-run 2>&1 | tail -2
+      - name: stress loop lifecycle teardown tests
+        run: |
+          set -u
+          LIBA=$(gcc -print-file-name=libasan.so)
+          export LD_PRELOAD="$LIBA" ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=print_stacktrace=1
+          mkdir -p hunt-logs
+          lifecycle_bin=$(ls -t target/debug/deps/lifecycle-* | grep -v '\.' | head -1)
+          echo "lifecycle: $lifecycle_bin"
+          # 4 parallel workers x 40 iterations; parallel load widens the
+          # teardown race windows this job exists to catch
+          run_loop() {
+            local bin="$1" name="$2"
+            for w in 1 2 3 4; do
+              (
+                for i in $(seq 1 40); do
+                  timeout 120 "$bin" >"hunt-logs/${name}-w${w}-i${i}.log" 2>&1
+                  rc=$?
+                  if [ $rc -ne 0 ]; then
+                    echo "FAIL ${name} worker$w iter$i rc=$rc" >> hunt-logs/FAILURES
+                  else
+                    rm -f "hunt-logs/${name}-w${w}-i${i}.log"
+                  fi
+                done
+              ) &
+            done
+          }
+          run_loop "$lifecycle_bin" lifecycle
+          wait
+          echo "--- hunt complete"
+          if [ -f hunt-logs/FAILURES ]; then
+            cat hunt-logs/FAILURES
+            exit 1
+          fi
+          echo "all iterations clean"
+      - name: upload failure logs
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sanitizer-hunt-logs
+          path: hunt-logs/
+          retention-days: 30
