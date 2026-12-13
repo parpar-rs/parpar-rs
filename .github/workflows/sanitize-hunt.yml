@@ -35,15 +35,21 @@ jobs:
           GDIR=$(dirname "$(gcc -print-file-name=libasan.so)")
           echo "gcc runtime dir: $GDIR"
           RUSTFLAGS="-C link-arg=-L$GDIR -C link-arg=-lasan -C link-arg=-lubsan" \
-            cargo test -p parpar-ffi --test lifecycle --no-run 2>&1 | tail -2
+            cargo test -p parpar-ffi --test lifecycle --no-run
       - name: stress loop lifecycle teardown tests
         run: |
           set -u
           LIBA=$(gcc -print-file-name=libasan.so)
           export LD_PRELOAD="$LIBA" ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=print_stacktrace=1
           mkdir -p hunt-logs
-          lifecycle_bin=$(ls -t target/debug/deps/lifecycle-* | grep -v '\.' | head -1)
+          # RUSTFLAGS shift the test binary out of deps/ into the package
+          # build dir, so resolve by name across the whole target tree
+          lifecycle_bin=$(find target/debug -type f -name "lifecycle-*" ! -name "*.*" -perm -u+x 2>/dev/null | head -1)
           echo "lifecycle: $lifecycle_bin"
+          if [ -z "$lifecycle_bin" ] || [ ! -x "$lifecycle_bin" ]; then
+            echo "lifecycle test binary not found - build must have failed"
+            exit 1
+          fi
           # 4 parallel workers x 40 iterations; parallel load widens the
           # teardown race windows this job exists to catch
           run_loop() {
