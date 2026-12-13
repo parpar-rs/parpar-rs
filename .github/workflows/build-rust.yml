@@ -11,7 +11,7 @@ permissions:
 jobs:
   # Same target matrix as the test workflow's build-binaries job. Pure-Rust
   # builds (--no-default-features): no C++ runtime dependency; musl targets
-  # are fully static via rust-lld (see rust/.cargo/config.toml).
+  # are fully static via rust-lld (see .cargo/config.toml).
   build:
     strategy:
       fail-fast: false
@@ -29,7 +29,6 @@ jobs:
           # macOS both arches, Windows x86_64
           - { os: macos-15-intel,   target: x86_64-apple-darwin,  slug: macos-amd64 }
           - { os: macos-15-intel,   target: aarch64-apple-darwin, slug: macos-arm64, cross: true }
-          # 'windows-amd64' not 'win64': JS build.yml already owns '-win64.7z'
           - { os: windows-latest,   target: x86_64-pc-windows-msvc, slug: windows-amd64 }
     name: rust binary (${{ matrix.slug }})
     runs-on: ${{ matrix.os }}
@@ -42,16 +41,12 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rust
       - name: build
         run: cargo build --release --no-default-features --target ${{ matrix.target }} -p parpar
-        working-directory: rust
       - name: smoke test
         if: matrix.cross != true
         shell: bash
         run: target/${{ matrix.target }}/release/parpar${{ runner.os == 'Windows' && '.exe' || '' }} --help | head -3
-        working-directory: rust
       - name: package (unix)
         if: runner.os != 'Windows'
         env:
@@ -59,7 +54,6 @@ jobs:
         run: |
           cp target/${{ matrix.target }}/release/parpar parpar
           tar -cJf "${ASSET}.tar.xz" parpar
-        working-directory: rust
       - name: package (windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -68,11 +62,10 @@ jobs:
         run: |
           Copy-Item target/${{ matrix.target }}/release/parpar.exe parpar.exe
           7z a -t7z -mx=9 "${env:ASSET}.7z" parpar.exe
-        working-directory: rust
       - uses: actions/upload-artifact@v7
         with:
           name: rust-bin-${{ matrix.slug }}
-          path: rust/parpar-${{ env.TAG }}-${{ matrix.slug }}.*
+          path: parpar-${{ env.TAG }}-${{ matrix.slug }}.*
           compression-level: 0 # already compressed
       - name: Get release
         if: github.event_name == 'release'
@@ -87,7 +80,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         with:
           upload_url: ${{ steps.get_release.outputs.upload_url }}
-          asset_path: rust/parpar-${{ env.TAG }}-${{ matrix.slug }}.tar.xz
+          asset_path: parpar-${{ env.TAG }}-${{ matrix.slug }}.tar.xz
           asset_name: parpar-${{ env.TAG }}-${{ matrix.slug }}.tar.xz
           asset_content_type: application/octet-stream
       - name: upload (windows)
@@ -97,7 +90,7 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         with:
           upload_url: ${{ steps.get_release.outputs.upload_url }}
-          asset_path: rust/parpar-${{ env.TAG }}-${{ matrix.slug }}.7z
+          asset_path: parpar-${{ env.TAG }}-${{ matrix.slug }}.7z
           asset_name: parpar-${{ env.TAG }}-${{ matrix.slug }}.7z
           asset_content_type: application/octet-stream
 

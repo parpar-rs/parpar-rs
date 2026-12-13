@@ -1,8 +1,15 @@
-# parpar (Rust)
+# parpar-rs
 
-Native Rust port of ParPar. The `parpar` binary produced here is a
-drop-in replacement for the Node.js CLI: same arguments, same progress
-and JSON output, byte-identical `.par2` recovery files.
+Rust implementation of ParPar, the high-performance multi-threaded PAR2
+recovery volume creator. The `parpar` binary is a drop-in replacement
+for the original Node.js CLI: same arguments, same progress and JSON
+output, byte-identical `.par2` recovery files - with generation
+performance at parity or faster across benchmarked workloads.
+
+This repository contains only the Rust implementation. The original
+project ([animetosho/ParPar](https://github.com/animetosho/parpar))
+remains the upstream reference; its C++ compute engine is vendored
+under `oracle/` solely as the differential test oracle.
 
 ## Build
 
@@ -77,16 +84,21 @@ since the JIT speed advantage does not exist in a static port.
 
 CI (`.github/workflows/test-rust.yml`) runs the differential suite on
 Linux, native-crate tests plus `--no-default-features` builds on
-macOS/Windows/ARM64, a no-C++-linkage check, and a job that builds the
-pinned JS addon for the `e2e_gen` node oracle.
+macOS/Windows/ARM64, qemu aarch64/riscv64 cross-architecture tests,
+Intel SDE coverage of the AVX512/VBMI/GFNI kernels, and a
+no-C++-linkage check.
 
 ## Performance
 
-End-to-end generation is within ~5-10% of the C++ backend on x86_64
-(700 MiB input, `-s4M -r30`: ~0.73-0.90s native vs ~0.70s FFI). The
-GF16 stage uses tile-major scheduling so input tiles stay cache-hot
-across recovery outputs; input hashing uses a port of the reference
-x86 MD5x2 assembly. On non-x86 targets the NEON GF16 kernels and scalar
+End-to-end generation matches or beats the reference implementation
+across the benchmarked workload matrix (single large files, many small
+files, multifile, mixed; slice sizes 256K-1M; redundancy 0-100%), with
+most workloads 1.5x-20x faster. The pipeline uses parallel per-file
+MD5 lane workers, zero-copy slice handoff to the compute backend, a
+persistent worker crew with atomic work-stealing tile distribution,
+and tile-major scheduling so input tiles stay cache-hot across
+recovery outputs. Input hashing uses a port of the reference x86
+MD5x2 assembly. On non-x86 targets the NEON GF16 kernels and scalar
 hasher fallbacks are used.
 
 ## Layout
@@ -99,6 +111,9 @@ hasher fallbacks are used.
 - `crates/parpar-ocl` - runtime OpenCL loader + host backend
 - `crates/parpar-ffi`, `crates/parpar-sys` - reference oracle bindings
   (`ffi` feature, excluded from production no-default-features builds)
+- `oracle/` - vendored reference C++ compute engine (gf16/hasher),
+  built only for the differential test oracle; nothing shipped links
+  or includes it
 
 ## Tests
 
@@ -108,8 +123,8 @@ cargo test --workspace --all-targets
 
 Differential tests compare native and FFI output byte-for-byte; OpenCL
 tests run when a device is present and skip cleanly otherwise;
-`e2e_gen` compares against `node ../bin/parpar.js` when the JS addon
-is built (or the FFI binary via `PARPAR_FFI_BIN`), skipping otherwise.
+`e2e_gen` compares against the FFI oracle binary (`PARPAR_FFI_BIN`)
+or, opt-in, the original JavaScript implementation via `PARPAR_JS`.
 
 ## Releasing
 

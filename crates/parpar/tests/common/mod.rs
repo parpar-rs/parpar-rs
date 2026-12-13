@@ -158,22 +158,15 @@ pub fn write_inputs(dir: &Path) {
     .unwrap();
 }
 
-/// Path to the JS CLI entry point: `$PARPAR_JS` override, else repo-
-/// relative. Requires the compiled addon - without it parpar.js dies on
-/// MODULE_NOT_FOUND instead of behaving like the oracle, so parity tests
-/// must skip rather than compare a crash trace.
+/// Path to the original JavaScript implementation's CLI, for optional
+/// parity comparison: opt-in via `$PARPAR_JS` pointing at a checkout of
+/// the reference project (with its compiled addon - without it parpar.js
+/// dies on MODULE_NOT_FOUND instead of behaving like the oracle, so
+/// parity tests must skip rather than compare a crash trace). Returns
+/// None when no reference implementation is available.
 pub fn js_cli() -> Option<PathBuf> {
-    if let Ok(p) = std::env::var("PARPAR_JS") {
-        let p = PathBuf::from(p);
-        if p.exists() {
-            return Some(p);
-        }
-    }
-    // CARGO_MANIFEST_DIR = rust/crates/parpar -> repo root is ../../..
-    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
-    let p = root.join("bin/parpar.js");
-    let addon = root.join("build/Release/parpar_gf.node");
-    (p.exists() && addon.exists()).then_some(p)
+    let p = PathBuf::from(std::env::var("PARPAR_JS").ok()?);
+    p.exists().then_some(p)
 }
 
 /// `par2` binary in PATH (par2cmdline) - the independent verifier.

@@ -2,10 +2,12 @@ cmake_minimum_required(VERSION 3.16)
 project(parpar_native C CXX)
 
 # Native ParPar compute backend for the Rust FFI shim.
-# Sources live at the repository root (shared with the reference Node addon);
-# this project only supplies build rules + the shim translation unit.
+# The reference C++ sources are vendored under oracle/ at the repository
+# root (test-only: they build the differential-testing oracle backend,
+# not any shipped artifact); this project supplies build rules + the
+# shim translation unit.
 
-get_filename_component(REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../.." ABSOLUTE)
+get_filename_component(REPO_ROOT "${CMAKE_CURRENT_LIST_DIR}/../../../oracle" ABSOLUTE)
 set(GF16_DIR "${REPO_ROOT}/gf16")
 set(HASHER_DIR "${REPO_ROOT}/hasher")
 set(SRC_DIR "${REPO_ROOT}/src")
