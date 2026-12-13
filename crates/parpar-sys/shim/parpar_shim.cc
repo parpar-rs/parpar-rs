@@ -684,14 +684,48 @@ int pps_gfp_close(pps_gfp* g, char* errbuf, size_t errlen) {
 	} catch(...) { set_err(errbuf, errlen, "Internal error"); return -1; }
 }
 
-void pps_gfp_free(pps_gfp* g) {
-	if(!g) return;
+/* Teardown for handle destruction - unlike pps_gfp_close this has no
+ * run-state guard: the engine deinit drains and joins the worker/transfer
+ * threads no matter what is in flight, which is the only safe way to
+ * release a handle. close() refuses running procs as an API-misuse guard,
+ * but a handle that can never be destroyed would orphan its threads
+ * against the ctx loop they reference. */
+static void gfp_force_close(pps_gfp* g) {
+	struct Waiter {
+		std::mutex m; std::condition_variable cv;
+		bool done = false;
+	};
+	auto w = std::make_shared<Waiter>();
+	post(g->ctx, [g, w] {
+		auto finish = [w] {
+			std::lock_guard<std::mutex> lk(w->m);
+			w->done = true;
+			w->cv.notify_one();
+		};
+		// isClosed implies a completed close: close() waits for deinit,
+		// so nothing is in flight and the engine is already torn down
+		if(g->isClosed) { finish(); return; }
+		g->isClosed = true;
+		g->par2.deinit([g, finish] {
+			g->cpu.reset();
+#ifdef PARPAR_OPENCL_SUPPORT
+			g->ocl.clear();
+#endif
+			finish();
+		});
+	});
+	std::unique_lock<std::mutex> ul(w->m);
+	w->cv.wait(ul, [&] { return w->done; });
+}
+
+int pps_gfp_free(pps_gfp* g) {
+	if(!g) return 1;
 	try {
 		pps_ctx* ctx = g->ctx;
 		if(!g->isClosed) {
-			// refuse to free a live handle: in-flight callbacks capture g
-			pps_gfp_close(g, nullptr, 0);
-			if(!g->isClosed) return;
+			// teardown is total: deinit joins the engine threads even
+			// mid-run, so the handle memory is always safe to release
+			gfp_force_close(g);
 		}
 		{
 			std::lock_guard<std::mutex> lk(ctx->gmtx);
@@ -701,7 +735,8 @@ void pps_gfp_free(pps_gfp* g) {
 			}
 		}
 		delete g;
-	} catch(...) {}
+		return 1;
+	} catch(...) { return 0; }
 }
 
 /* ---------- method / device info ---------- */

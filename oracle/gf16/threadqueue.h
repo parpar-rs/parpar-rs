@@ -199,12 +199,14 @@ public:
 			auto* d = static_cast<tnqCloseWrap*>(handle->data);
 			d->cb(d->data);
 			delete d;
-			delete handle;
+			// the object was new uv_async_t: deleting through the
+			// smaller uv_handle_t type mismatches the sized-delete
+			delete reinterpret_cast<uv_async_t*>(handle);
 		});
 	}
 	void close() {
 		uv_close(reinterpret_cast<uv_handle_t*>(a.release()), [](uv_handle_t* handle) {
-			delete handle;
+			delete reinterpret_cast<uv_async_t*>(handle);
 		});
 	}
 };

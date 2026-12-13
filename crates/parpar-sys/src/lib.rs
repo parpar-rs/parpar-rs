@@ -213,7 +213,7 @@ extern "C" {
         errlen: usize,
     ) -> c_int;
     pub fn pps_gfp_close(g: *mut pps_gfp, errbuf: *mut c_char, errlen: usize) -> c_int;
-    pub fn pps_gfp_free(g: *mut pps_gfp);
+    pub fn pps_gfp_free(g: *mut pps_gfp) -> c_int;
 
     pub fn pps_gf_info(method: c_int, out: *mut pps_method_info) -> c_int;
     pub fn pps_set_inhash(method: c_int) -> c_int;

@@ -604,19 +604,32 @@ impl Drop for FfiGfProc {
         if !self.closed {
             let _ = self.close();
         }
-        unsafe { sys::pps_gfp_free(self.raw) }
-        // purge parked buffers keyed to this proc only after the free:
-        // pps_gfp_free no-ops on a still-running proc, and dropping the
-        // input/output storage while the C++ transfer thread is copying
-        // it would be a use-after-free. Once the free has actually run,
-        // the threads are joined and the memory is unreferenced; stale
-        // events can no longer resolve against a reused proc pointer
-        // because their pending entry is gone.
-        self.inner
-            .pending
-            .lock()
-            .unwrap()
-            .retain(|k, _| k.0 != self.raw as usize);
+        let freed = unsafe { sys::pps_gfp_free(self.raw) } == 1;
+        // purge parked buffers keyed to this proc only when the free
+        // actually ran: close is refused while the proc is running, in
+        // which case the handle - and its worker/transfer threads - stay
+        // alive. Dropping the input/output storage out from under the
+        // transfer thread is a use-after-free (caught by ASan), so the
+        // buffers are deliberately leaked with the orphaned handle
+        // instead. Once the free has run, the threads are joined and the
+        // memory is unreferenced; stale events can no longer resolve
+        // against a reused proc pointer because their pending entry is
+        // gone.
+        let mut pending = self.inner.pending.lock().unwrap();
+        if freed {
+            pending.retain(|k, _| k.0 != self.raw as usize);
+        } else {
+            let orphaned: Vec<_> = pending
+                .keys()
+                .filter(|k| k.0 == self.raw as usize)
+                .copied()
+                .collect();
+            for k in orphaned {
+                if let Some(buf) = pending.remove(&k) {
+                    std::mem::forget(buf);
+                }
+            }
+        }
     }
 }
 

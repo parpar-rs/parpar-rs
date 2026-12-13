@@ -175,7 +175,11 @@ PPS_API int pps_gfp_ocl_info(pps_gfp* g, int index, struct pps_gf_ocl_info* out,
 PPS_API int pps_gfp_close(pps_gfp* g, char* errbuf, size_t errlen);
 
 /* Free the handle. Only valid after pps_gfp_close succeeded. */
-PPS_API void pps_gfp_free(pps_gfp* g);
+/* returns 1 when the handle was actually destroyed. A still-open handle
+ * whose close is refused (running or already closed externally without the
+ * loop having finished teardown) is left untouched and 0 is returned: the
+ * caller must treat associated memory as owned by the live handle. */
+PPS_API int pps_gfp_free(pps_gfp* g);
 
 /* ---------------- method / device info ---------------- */
 
