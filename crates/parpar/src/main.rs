@@ -16,8 +16,8 @@ use parpar_ffi::FfiBackend;
 use std::io::IsTerminal;
 use std::io::Write;
 
-const HELP_SHORT: &str = include_str!("../../../../help.txt");
-const HELP_FULL: &str = include_str!("../../../../help-full.txt");
+const HELP_SHORT: &str = include_str!("../../../help.txt");
+const HELP_FULL: &str = include_str!("../../../help-full.txt");
 
 /// JS `console.error` writes the message + '\n' to stderr.
 fn stderr_line(s: &str) {
