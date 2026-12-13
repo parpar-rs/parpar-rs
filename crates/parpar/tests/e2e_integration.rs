@@ -344,7 +344,20 @@ fn cli_chunked_backpressure_does_not_deadlock() {
             .stderr(std::process::Stdio::piped())
             .spawn()
             .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        // the deadline detects deadlock, not slowness: a wedged child
+        // never finishes regardless of budget, but a qemu-emulated child on
+        // a contended shared runner legitimately needs an order of magnitude
+        // longer than native. PARPAR_PERF=0 marks emulated CI environments.
+        let timeout_secs = if std::env::var("PARPAR_PERF")
+            .map(|v| v == "0")
+            .unwrap_or(false)
+        {
+            20
+        } else {
+            2
+        };
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
         let status = loop {
             if let Some(st) = child.try_wait().unwrap() {
                 break Some(st);
