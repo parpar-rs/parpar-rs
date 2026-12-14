@@ -1,0 +1,24 @@
+Description: smeinecke/parpar-rs
+Codename: buster
+Architectures: amd64 arm64
+Components: main
+SignWith: 0C515B1C971343FB9CC51C40A7FB1A77B392C0EF
+
+Description: smeinecke/parpar-rs
+Codename: bullseye
+Architectures: amd64 arm64
+Components: main
+SignWith: 0C515B1C971343FB9CC51C40A7FB1A77B392C0EF
+
+Description: smeinecke/parpar-rs
+Codename: bookworm
+Architectures: amd64 arm64
+Components: main
+SignWith: 0C515B1C971343FB9CC51C40A7FB1A77B392C0EF
+
+Description: smeinecke/parpar-rs
+Codename: trixie
+Architectures: amd64 arm64
+Components: main
+SignWith: 0C515B1C971343FB9CC51C40A7FB1A77B392C0EF
+
