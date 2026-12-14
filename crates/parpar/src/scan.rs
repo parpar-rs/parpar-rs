@@ -153,14 +153,17 @@ struct CrcMap {
 impl CrcMap {
     #[inline]
     fn probe<'a>(&'a self, crc: u32) -> Option<&'a [BlockTarget]> {
-        // fibonacci hashing: one multiply, no dependency chain worth naming
+        // fibonacci hashing: one multiply, no dependency chain worth naming.
+        // slots are (crc, range_index+1) with the VALUE marking emptiness -
+        // keying emptiness on the crc itself would collide with the real
+        // crc value 0xFFFFFFFF whose +1 sentinel wraps to zero
         let mut i = (crc.wrapping_mul(0x9E3779B1) as usize) & self.mask;
         loop {
             let (k, v) = self.slots[i];
-            if k == 0 {
+            if v == 0 {
                 return None;
             }
-            if k == crc.wrapping_add(1) {
+            if k == crc {
                 let (start, len) = self.ranges[(v - 1) as usize];
                 return Some(&self.targets[start as usize..(start + len) as usize]);
             }
@@ -214,10 +217,10 @@ impl BlockIndex {
             ranges.push((start, list.len() as u32));
             let ri = ranges.len() as u32; // 1-based
             let mut i = (crc.wrapping_mul(0x9E3779B1) as usize) & mask;
-            while slots[i].0 != 0 {
+            while slots[i].1 != 0 {
                 i = (i + 1) & mask;
             }
-            slots[i] = (crc.wrapping_add(1), ri);
+            slots[i] = (*crc, ri);
         }
         let mut crc_filter = Box::new([0u64; 1024]);
         for &crc in by_crc.keys() {
@@ -680,6 +683,47 @@ mod tests {
                 assert_eq!(crc, want, "window {} pos {}", window, pos);
             }
         }
+    }
+
+    #[test]
+    fn crc_map_handles_max_crc_sentinel() {
+        // crc32 value 0xFFFFFFFF must remain insertable and findable: the
+        // original implementation keyed slot emptiness on crc+1 == 0, which
+        // collided exactly with this value - entries were lost or probes
+        // never matched
+        let mut set = crate::packets::Par2Set::default();
+        set.slice_size = 64;
+        let fid = [7u8; 16];
+        set.main_file_ids.push(fid);
+        let mut entries = Vec::new();
+        // include the sentinel value plus neighbors and ordinary values
+        let crcs = [0xFFFFFFFFu32, 0xFFFFFFFE, 0, 1, 42, 0xDEADBEEF];
+        for (i, &c) in crcs.iter().enumerate() {
+            entries.push(([i as u8; 16], c));
+        }
+        set.ifsc.insert(
+            fid,
+            crate::packets::IfscEntry {
+                file_id: fid,
+                entries,
+            },
+        );
+        let index = BlockIndex::from_set(&set);
+        for (i, &c) in [0xFFFFFFFFu32, 0xFFFFFFFE, 0, 1, 42, 0xDEADBEEF]
+            .iter()
+            .enumerate()
+        {
+            let got = index
+                .probe(c)
+                .unwrap_or_else(|| panic!("crc {:#x} lost", c));
+            assert!(
+                got.iter().any(|t| t.slice_index == i as u32),
+                "crc {:#x} does not map to slice {}",
+                c,
+                i
+            );
+        }
+        assert!(index.probe(0x12345678).is_none());
     }
 
     #[test]

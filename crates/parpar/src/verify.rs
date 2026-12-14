@@ -243,7 +243,8 @@ pub fn verify_set(
             let mut range_start: Option<u64> = None;
             for (idx, &matched) in av.per_slice.iter().enumerate() {
                 let slice_off = idx as u64 * set.slice_size;
-                let slice_end = slice_off + std::cmp::min(set.slice_size, desc.size - slice_off);
+                let slice_end =
+                    slice_off + std::cmp::min(set.slice_size, desc.size.saturating_sub(slice_off));
                 if matched {
                     assigned.insert(
                         (id, idx as u32),

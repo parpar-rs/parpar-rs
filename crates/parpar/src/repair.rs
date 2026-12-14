@@ -203,7 +203,12 @@ pub fn repair_set(
             });
         }
 
-        // invert, retrying with spare exponents when a pivot is degenerate
+        // invert, retrying with spare exponents when a pivot is degenerate.
+        // compute() sorts the exponents internally, so BadRecoveryRow's row
+        // indexes the SORTED chosen order - resolve the bad exponent by
+        // value before swapping it out, because substitutions can leave
+        // `chosen` unsorted and a positional swap would then evict the
+        // wrong (good) exponent while the degenerate one stayed in
         let mut chosen: Vec<u16> = exponents[..num_missing].to_vec();
         let mut spare_idx = num_missing;
         let matrix = loop {
@@ -213,8 +218,11 @@ pub fn repair_set(
                     if spare_idx >= exponents.len() {
                         return Err(RepairError::InversionFailed);
                     }
-                    // swap the bad exponent for the next spare
-                    chosen[row as usize] = exponents[spare_idx];
+                    let mut sorted = chosen.clone();
+                    sorted.sort_unstable();
+                    let bad = sorted[row as usize];
+                    let pos = chosen.iter().position(|&e| e == bad).unwrap();
+                    chosen[pos] = exponents[spare_idx];
                     spare_idx += 1;
                 }
                 Err(_) => return Err(RepairError::InversionFailed),
@@ -441,7 +449,7 @@ pub fn repair_set(
                 match slice.state {
                     SliceState::InPlace => {}
                     SliceState::Displaced => {
-                        let data = read_block(&slice.source, slice.offset, len)?;
+                        let data = read_block_padded(&slice.source, slice.offset, slice.len, len)?;
                         pending_writes.push((out_off, data));
                         report.blocks_copied += 1;
                     }
@@ -465,7 +473,10 @@ pub fn repair_set(
                 let (_, _, len) = pos_info[&global];
                 match slice.state {
                     SliceState::InPlace | SliceState::Displaced => {
-                        buffered.insert(idx, read_block(&slice.source, slice.offset, len)?);
+                        buffered.insert(
+                            idx,
+                            read_block_padded(&slice.source, slice.offset, slice.len, len)?,
+                        );
                     }
                     SliceState::Missing => {}
                 }
@@ -521,6 +532,23 @@ fn read_block(source: &Path, offset: u64, len: usize) -> std::io::Result<Vec<u8>
     f.seek(SeekFrom::Start(offset))?;
     let mut data = vec![0u8; len];
     f.read_exact(&mut data)?;
+    Ok(data)
+}
+
+/// Read up to `avail` bytes of validated block data and zero-pad to
+/// `want` - the scan confirms exactly `avail` bytes (truncated at the
+/// source file's end) with the remainder matching the target slice's
+/// zero padding, so reading past `avail` would pull unrelated foreign
+/// bytes or fail outright at EOF.
+fn read_block_padded(
+    source: &Path,
+    offset: u64,
+    avail: usize,
+    want: usize,
+) -> std::io::Result<Vec<u8>> {
+    let take = avail.min(want);
+    let mut data = read_block(source, offset, take)?;
+    data.resize(want, 0);
     Ok(data)
 }
 
