@@ -18,6 +18,8 @@ pub mod par2;
 pub mod pipeline;
 pub mod present;
 pub mod readers;
+pub mod repair;
 pub mod scan;
 pub mod sysinfo;
+pub mod verify;
 pub mod throttle;

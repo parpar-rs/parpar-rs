@@ -1,0 +1,511 @@
+//! Repair orchestration: reconstruct missing slices via the inverted
+//! recovery matrix and the gf16 engine in coefficient mode, rewrite target
+//! files, and verify the result.
+//!
+//! IO strategy (correctness-first): phase 1 reads every needed input block
+//! exactly once and feeds the engine; phase 2 writes reconstructed outputs
+//! and copies displaced blocks into place. Since all reads finish before
+//! any write lands, overwriting a damaged target file can never corrupt
+//! pending reads of that same file.
+
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use parpar_backend::{AddResult, CpuSpec, EventQueues, GfProc, ProcEvent, SliceBuf};
+use parpar_gf16::inv::RecMatrix;
+use parpar_gf16::proc::NativeGfProc;
+
+use crate::packets::Par2Set;
+use crate::verify::{FileStatus, SliceState, VerificationResult};
+
+#[derive(Debug)]
+pub enum RepairError {
+    Io(std::io::Error),
+    /// Not enough recovery data for the missing slices.
+    InsufficientRecovery { needed: u64, available: u64 },
+    /// Recovery matrix failed to invert even after trying spare exponents.
+    InversionFailed,
+    Backend(String),
+    /// Repaired file content did not match the expected hash.
+    VerifyFailed(String),
+}
+
+impl std::fmt::Display for RepairError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RepairError::Io(e) => write!(f, "io error: {}", e),
+            RepairError::InsufficientRecovery { needed, available } => write!(
+                f,
+                "not enough recovery data: need {} blocks, have {}",
+                needed, available
+            ),
+            RepairError::InversionFailed => write!(f, "recovery matrix inversion failed"),
+            RepairError::Backend(m) => write!(f, "backend: {}", m),
+            RepairError::VerifyFailed(n) => write!(f, "repaired file failed verification: {}", n),
+        }
+    }
+}
+
+impl std::error::Error for RepairError {}
+
+impl From<std::io::Error> for RepairError {
+    fn from(e: std::io::Error) -> Self {
+        RepairError::Io(e)
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct RepairReport {
+    pub files_repaired: Vec<String>,
+    pub blocks_reconstructed: u64,
+    pub blocks_copied: u64,
+}
+
+/// One input for the reconstruction feed: where to read and the
+/// coefficient column to apply.
+struct FeedInput {
+    source: PathBuf,
+    offset: u64,
+    len: usize,
+    coeffs: Vec<u16>,
+}
+
+/// Reconstruct all missing slices and rewrite damaged files.
+///
+/// `verification` must be the fresh result of verify_set for `set`.
+pub fn repair_set(
+    set: &Par2Set,
+    verification: &VerificationResult,
+    base_dir: &Path,
+) -> Result<RepairReport, RepairError> {
+    let mut report = RepairReport::default();
+    let slice_size = set.slice_size as usize;
+    let missing_total = verification.missing_slices;
+    let needs_write: bool = verification.repair_needed();
+    if !needs_write {
+        return Ok(report);
+    }
+
+    // ---- phase 0: inversion inputs ----
+    // global input ordering: main packet file order, slices in order -
+    // this is exactly the ordering the coefficients were generated with
+    let mut input_valid = vec![false; verification.total_slices as usize];
+    let mut missing_positions: Vec<usize> = Vec::new(); // global positions
+    // per-file slice bookkeeping for output placement
+    // map global position -> (file_id, slice_index, len, target_name)
+    let mut pos_info: HashMap<usize, ([u8; 16], u32, usize)> = HashMap::new();
+    // map global position -> present block location (for feed + copies)
+    let mut present_loc: HashMap<usize, (PathBuf, u64, usize)> = HashMap::new();
+
+    for fv in &verification.files {
+        let desc = &set.files[&fv.file_id];
+        let file_len = desc.size;
+        for (idx, slice) in fv.slices.iter().enumerate() {
+            let global = (fv.first_slice + idx as u64) as usize;
+            let len = std::cmp::min(
+                slice_size as u64,
+                file_len.saturating_sub(idx as u64 * slice_size as u64),
+            ) as usize;
+            pos_info.insert(global, (fv.file_id, idx as u32, len));
+            match slice.state {
+                SliceState::Missing => {
+                    missing_positions.push(global);
+                }
+                _ => {
+                    input_valid[global] = true;
+                    present_loc.insert(
+                        global,
+                        (slice.source.clone(), slice.offset, slice.len),
+                    );
+                }
+            }
+        }
+    }
+
+    let num_missing = missing_positions.len();
+    if num_missing as u64 != missing_total {
+        return Err(RepairError::Backend("inconsistent missing count".into()));
+    }
+
+    // displaced blocks still need copying even when nothing is missing
+    let displaced: Vec<usize> = {
+        let mut v = Vec::new();
+        for fv in &verification.files {
+            for (idx, slice) in fv.slices.iter().enumerate() {
+                if slice.state == SliceState::Displaced {
+                    v.push((fv.first_slice + idx as u64) as usize);
+                }
+            }
+        }
+        v
+    };
+
+    // ---- phase 1: reconstruction (only when blocks are missing) ----
+    // reconstructed outputs keyed by global position
+    let mut reconstructed: HashMap<usize, Vec<u8>> = HashMap::new();
+
+    if num_missing > 0 {
+        // gather distinct recovery exponents, sorted
+        let mut exponents: Vec<u16> = Vec::new();
+        for r in &set.recovery {
+            if !exponents.contains(&r.exponent) {
+                exponents.push(r.exponent);
+            }
+        }
+        exponents.sort_unstable();
+        if exponents.len() < num_missing {
+            return Err(RepairError::InsufficientRecovery {
+                needed: num_missing as u64,
+                available: exponents.len() as u64,
+            });
+        }
+
+        // invert, retrying with spare exponents when a pivot is degenerate
+        let mut matrix = None;
+        let mut chosen: Vec<u16> = exponents[..num_missing].to_vec();
+        let mut spare_idx = num_missing;
+        loop {
+            match RecMatrix::compute(&input_valid, &chosen) {
+                Ok(m) => {
+                    matrix = Some(m);
+                    break;
+                }
+                Err(parpar_gf16::inv::InvertError::BadRecoveryRow(row)) => {
+                    if spare_idx >= exponents.len() {
+                        return Err(RepairError::InversionFailed);
+                    }
+                    // swap the bad exponent for the next spare
+                    chosen[row as usize] = exponents[spare_idx];
+                    spare_idx += 1;
+                }
+                Err(_) => return Err(RepairError::InversionFailed),
+            }
+        }
+        let matrix = matrix.unwrap();
+
+        // recovery inputs fed after all valid source inputs: the first
+        // num_missing chosen exponents in sorted order
+        let mut rec_sorted = chosen[..num_missing].to_vec();
+        rec_sorted.sort_unstable();
+        // map exponent -> recovery slice location
+        let mut rec_by_exp: HashMap<u16, &crate::packets::RecoverySliceInfo> = HashMap::new();
+        for r in &set.recovery {
+            rec_by_exp.entry(r.exponent).or_insert(r);
+        }
+
+        // ---- build feed list in valid-first input order ----
+        let valid_count = input_valid.iter().filter(|&&v| v).count();
+        let mut feeds: Vec<FeedInput> = Vec::new();
+        {
+            let mut valid_col = 0usize;
+            for global in 0..input_valid.len() {
+                if !input_valid[global] {
+                    continue;
+                }
+                let (source, offset, len) = present_loc[&global].clone();
+                let coeffs = (0..num_missing)
+                    .map(|row| matrix.get_factor(valid_col as u16, row as u16))
+                    .collect();
+                feeds.push(FeedInput {
+                    source,
+                    offset,
+                    len,
+                    coeffs,
+                });
+                valid_col += 1;
+            }
+            debug_assert_eq!(valid_count, valid_col);
+            for (i, &exp) in rec_sorted.iter().enumerate() {
+                let Some(rec) = rec_by_exp.get(&exp) else {
+                    return Err(RepairError::Backend(format!(
+                        "recovery exponent {} missing",
+                        exp
+                    )));
+                };
+                let col = valid_count + i;
+                let coeffs = (0..num_missing)
+                    .map(|row| matrix.get_factor(col as u16, row as u16))
+                    .collect();
+                feeds.push(FeedInput {
+                    source: rec.file.clone(),
+                    offset: rec.data_offset,
+                    len: rec.data_len as usize,
+                    coeffs,
+                });
+            }
+        }
+
+        // ---- run the engine ----
+        let queues: EventQueues = Default::default();
+        let cpu = CpuSpec {
+            method: 0,
+            input_batchsize: 1,
+            input_minbatchsize: 1,
+            chunk_size: 0,
+            slice_offset: 0,
+            slice_size: 0,
+        };
+        let mut proc = NativeGfProc::new(0, queues, slice_size as u64, Some(&cpu), 8)
+            .map_err(|e| RepairError::Backend(e.message))?;
+        proc.set_recovery_slices(None, num_missing)
+            .map_err(|e| RepairError::Backend(e.message))?;
+
+        // feed inputs, respecting staging backpressure
+        let mut feed_iter = feeds.into_iter().enumerate().peekable();
+        let mut token_counter = 1u64;
+        let mut pending_tokens = 0usize;
+        // open file handles cached per path
+        let mut handles: HashMap<PathBuf, File> = HashMap::new();
+
+        while let Some((i, feed)) = feed_iter.next() {
+            let _ = i;
+            // read input data zero-padded to slice_size
+            let file = match handles.get_mut(&feed.source) {
+                Some(f) => f,
+                None => {
+                    handles.insert(feed.source.clone(), File::open(&feed.source)?);
+                    handles.get_mut(&feed.source).unwrap()
+                }
+            };
+            file.seek(SeekFrom::Start(feed.offset))?;
+            let mut data = vec![0u8; slice_size];
+            let read_len = feed.len.min(slice_size);
+            file.read_exact(&mut data[..read_len])?;
+
+            let token = token_counter;
+            token_counter += 1;
+            let buf = SliceBuf::new(data.into_boxed_slice(), slice_size);
+            let coeffs = feed.coeffs.clone();
+            let mut buf = buf;
+            loop {
+                // coeffs are tiny (one u16 per output) - clone per attempt
+                // since Full consumes the submission
+                match proc
+                    .add_input_coeffs(buf, coeffs.clone(), token)
+                    .map_err(|e| RepairError::Backend(e.message))?
+                {
+                    AddResult::Accepted => {
+                        pending_tokens += 1;
+                        break;
+                    }
+                    AddResult::Full(returned) => {
+                        // staging full: drain one event and retry
+                        buf = returned;
+                        if wait_progress(&mut proc).is_none() {
+                            return Err(RepairError::Backend("proc stalled".into()));
+                        }
+                    }
+                }
+            }
+        }
+        proc.end_input(token_counter)
+            .map_err(|e| RepairError::Backend(e.message))?;
+
+        // collect outputs in matrix row order = missing_positions order
+        for row in 0..num_missing {
+            let out = SliceBuf::new(vec![0u8; slice_size].into_boxed_slice(), slice_size);
+            proc.get_output(row as i32, out, 1000 + row as u64)
+                .map_err(|e| RepairError::Backend(e.message))?;
+        }
+        let mut outputs_done = 0usize;
+        let deadline = std::time::Instant::now() + Duration::from_secs(600);
+        while outputs_done < num_missing {
+            if std::time::Instant::now() > deadline {
+                return Err(RepairError::Backend("output timeout".into()));
+            }
+            match proc.wait_own_event(Duration::from_millis(100)) {
+                Some(ProcEvent::OutputDone { token, buf, .. }) => {
+                    let row = (token - 1000) as usize;
+                    let global = missing_positions[row];
+                    reconstructed.insert(global, buf.data[..buf.len].to_vec());
+                    outputs_done += 1;
+                }
+                Some(ProcEvent::Error { message, .. }) => {
+                    return Err(RepairError::Backend(message));
+                }
+                _ => {}
+            }
+        }
+        proc.close().ok();
+    }
+
+    // ---- phase 2: write target files ----
+    for fv in &verification.files {
+        if fv.status == FileStatus::Complete {
+            continue;
+        }
+        // does this file need any write?
+        let file_missing: Vec<usize> = fv
+            .slices
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.state == SliceState::Missing)
+            .map(|(i, _)| i)
+            .collect();
+        let file_displaced: Vec<usize> = fv
+            .slices
+            .iter()
+            .enumerate()
+            .filter(|(_, s)| s.state == SliceState::Displaced)
+            .map(|(i, _)| i)
+            .collect();
+        if file_missing.is_empty() && file_displaced.is_empty() {
+            continue;
+        }
+        // if any slice is still missing (no reconstruction available), skip
+        if file_missing
+            .iter()
+            .any(|&idx| !reconstructed.contains_key(&((fv.first_slice + idx as u64) as usize)))
+        {
+            continue;
+        }
+
+        let desc = &set.files[&fv.file_id];
+        let target = target_path(base_dir, desc);
+        // Decide the write plan before touching the file. Two safe shapes:
+        //
+        // A) file exists at target with correct size and its in-place
+        //    blocks: open read-write WITHOUT truncating and only overwrite
+        //    missing/displaced positions. In-place data is already correct
+        //    on disk and is never re-read, so nothing can be clobbered.
+        // B) file absent or wrong size: full rewrite. Every present block
+        //    is first buffered into memory - the create() truncation may
+        //    otherwise destroy the very data being copied when the target
+        //    file itself carried in-place blocks.
+        let target_is_source = target.is_file()
+            && std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0) == desc.size
+            && fv
+                .slices
+                .iter()
+                .any(|s| s.state == SliceState::InPlace);
+        let mut wrote_any = false;
+        if target_is_source {
+            let mut out = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&target)?;
+            // buffer displaced-copy reads before any write: their sources
+            // could in principle overlap positions we overwrite
+            let mut pending_writes: Vec<(u64, Vec<u8>)> = Vec::new();
+            for (idx, slice) in fv.slices.iter().enumerate() {
+                let global = (fv.first_slice + idx as u64) as usize;
+                let (_, _, len) = pos_info[&global];
+                let out_off = idx as u64 * slice_size as u64;
+                match slice.state {
+                    SliceState::InPlace => {}
+                    SliceState::Displaced => {
+                        let data = read_block(&slice.source, slice.offset, len)?;
+                        pending_writes.push((out_off, data));
+                        report.blocks_copied += 1;
+                    }
+                    SliceState::Missing => {
+                        if let Some(data) = reconstructed.get(&global) {
+                            pending_writes.push((out_off, data[..len].to_vec()));
+                        }
+                    }
+                }
+            }
+            for (off, data) in pending_writes {
+                out.seek(SeekFrom::Start(off))?;
+                out.write_all(&data)?;
+                wrote_any = true;
+            }
+        } else {
+            // full rewrite: buffer every present block first
+            let mut buffered: HashMap<usize, Vec<u8>> = HashMap::new();
+            for (idx, slice) in fv.slices.iter().enumerate() {
+                let global = (fv.first_slice + idx as u64) as usize;
+                let (_, _, len) = pos_info[&global];
+                match slice.state {
+                    SliceState::InPlace | SliceState::Displaced => {
+                        buffered.insert(idx, read_block(&slice.source, slice.offset, len)?);
+                    }
+                    SliceState::Missing => {}
+                }
+            }
+            let mut out = File::create(&target)?;
+            out.set_len(desc.size)?;
+            for (idx, _slice) in fv.slices.iter().enumerate() {
+                let global = (fv.first_slice + idx as u64) as usize;
+                let (_, _, len) = pos_info[&global];
+                let out_off = idx as u64 * slice_size as u64;
+                if let Some(data) = buffered.get(&idx) {
+                    out.seek(SeekFrom::Start(out_off))?;
+                    out.write_all(data)?;
+                    report.blocks_copied += 1;
+                    wrote_any = true;
+                } else if let Some(data) = reconstructed.get(&global) {
+                    out.seek(SeekFrom::Start(out_off))?;
+                    out.write_all(&data[..len])?;
+                    wrote_any = true;
+                }
+            }
+        }
+        if wrote_any {
+            // verify the rewritten file against the description hash
+            if verify_file_hash(&target, desc.size, &desc.md5)? {
+                report.files_repaired.push(fv.name.clone());
+                report.blocks_reconstructed += file_missing.len() as u64;
+            } else {
+                return Err(RepairError::VerifyFailed(fv.name.clone()));
+            }
+        }
+    }
+
+    Ok(report)
+}
+
+fn read_block(source: &Path, offset: u64, len: usize) -> std::io::Result<Vec<u8>> {
+    let mut f = File::open(source)?;
+    f.seek(SeekFrom::Start(offset))?;
+    let mut data = vec![0u8; len];
+    f.read_exact(&mut data)?;
+    Ok(data)
+}
+
+/// md5 of the whole file, streaming.
+fn verify_file_hash(path: &Path, size: u64, expect: &[u8; 16]) -> std::io::Result<bool> {
+    use md5::Digest;
+    let mut f = File::open(path)?;
+    let mut h = md5::Md5::new();
+    let mut buf = vec![0u8; 1 << 20];
+    let mut remaining = size;
+    while remaining > 0 {
+        let take = remaining.min(buf.len() as u64) as usize;
+        let n = f.read(&mut buf[..take])?;
+        if n == 0 {
+            break;
+        }
+        h.update(&buf[..n]);
+        remaining -= n as u64;
+    }
+    let got: [u8; 16] = h.finalize().into();
+    Ok(&got == expect)
+}
+
+/// Choose the output path for a target file: unicode name preferred,
+/// directories in the stored path are preserved relative to base_dir.
+fn target_path(base_dir: &Path, desc: &crate::packets::FileDescEntry) -> PathBuf {
+    let name = match &desc.unicode_name {
+        Some(u) => u.clone(),
+        None => String::from_utf8_lossy(&desc.name).into_owned(),
+    };
+    base_dir.join(name)
+}
+
+fn wait_progress(proc: &mut NativeGfProc) -> Option<()> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while std::time::Instant::now() < deadline {
+        if let Some(ev) = proc.wait_own_event(Duration::from_millis(100)) {
+            match ev {
+                ProcEvent::InputDone { .. } => return Some(()),
+                ProcEvent::Error { .. } => return None,
+                _ => {}
+            }
+        }
+    }
+    None
+}

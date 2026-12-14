@@ -37,3 +37,7 @@ path = "src/main.rs"
 [[example]]
 name = "gen128"
 required-features = ["ffi"]
+
+[[bin]]
+name = "par2"
+path = "src/bin/par2.rs"
