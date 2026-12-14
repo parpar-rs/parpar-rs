@@ -252,9 +252,13 @@ crates.io in dependency order. All three channels are idempotent -
 versions already present are skipped, so a re-run resumes partial
 failures - and both refuse tags that do not match the crate versions.
 
-Auth is three repository secrets: `CARGO_REGISTRY_TOKEN` for crates.io,
-`NPM_TOKEN` for npm and the `APT_SIGNING_KEY` / `APT_SIGNING_PUBKEY` /
-`APT_SIGNING_KEY_PASSPHRASE` triple for APT repository signing. Before
+Auth is two repository secrets: `CARGO_REGISTRY_TOKEN` for crates.io
+and the `APT_SIGNING_KEY` / `APT_SIGNING_PUBKEY` /
+`APT_SIGNING_KEY_PASSPHRASE` triple for APT repository signing. npm uses
+[trusted publishing](https://docs.npmjs.com/trusted-publishers/) - the
+workflow mints a GitHub OIDC token that npm exchanges for a short-lived
+publish credential, so no npm token is stored at all and provenance
+attestations are generated automatically. Before
 tagging, verify the matrix compiles - the `build-rust.yml`
 `workflow_dispatch` trigger does a dry-run build (including the deb and
 npm assembly, but no publishing) with no upload:
