@@ -101,6 +101,128 @@ jobs:
           asset_name: parpar-${{ env.TAG }}-${{ matrix.slug }}.7z
           asset_content_type: application/octet-stream
 
+  debs:
+    name: debian packages
+    needs: build
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.event.release.tag_name || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: rust-bin-linux-musl-*
+          merge-multiple: true
+      - name: build debs
+        run: |
+          set -euo pipefail
+          VER="${TAG#v}"
+          ls -la
+          for tarball in parpar-*-linux-musl-amd64.tar.xz parpar-*-linux-musl-arm64.tar.xz; do
+            echo "== $tarball"
+            scripts/make-deb.sh "$tarball" "$VER" debs
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rust-debs
+          path: debs/*.deb
+          compression-level: 0
+
+  apt:
+    # The musl binaries are static, so each deb serves every Debian
+    # release; the action still files packages per distribution, hence
+    # one invocation per distro. Sequential steps + serialized job
+    # concurrency: every invocation clones, updates and pushes the same
+    # gh-pages branch.
+    name: publish apt repository
+    needs: debs
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    concurrency: apt-repo-publish
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v8
+        with:
+          name: rust-debs
+      - name: add buster packages to apt repository
+        uses: smeinecke/apt-repo-action@f7bfcf90edda137bd1c808863ae2bc24cea959df # v2.2.1
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          repo_supported_arch: |
+            amd64
+            arm64
+          repo_supported_version: |
+            buster
+            bullseye
+            bookworm
+            trixie
+          file: |
+            *.deb
+          file_target_version: buster
+          private_key: ${{ secrets.APT_SIGNING_KEY }}
+          public_key: ${{ secrets.APT_SIGNING_PUBKEY }}
+          key_passphrase: ${{ secrets.APT_SIGNING_KEY_PASSPHRASE }}
+          skip_duplicates: true
+      - name: add bullseye packages to apt repository
+        uses: smeinecke/apt-repo-action@f7bfcf90edda137bd1c808863ae2bc24cea959df # v2.2.1
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          repo_supported_arch: |
+            amd64
+            arm64
+          repo_supported_version: |
+            buster
+            bullseye
+            bookworm
+            trixie
+          file: |
+            *.deb
+          file_target_version: bullseye
+          private_key: ${{ secrets.APT_SIGNING_KEY }}
+          public_key: ${{ secrets.APT_SIGNING_PUBKEY }}
+          key_passphrase: ${{ secrets.APT_SIGNING_KEY_PASSPHRASE }}
+          skip_duplicates: true
+      - name: add bookworm packages to apt repository
+        uses: smeinecke/apt-repo-action@f7bfcf90edda137bd1c808863ae2bc24cea959df # v2.2.1
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          repo_supported_arch: |
+            amd64
+            arm64
+          repo_supported_version: |
+            buster
+            bullseye
+            bookworm
+            trixie
+          file: |
+            *.deb
+          file_target_version: bookworm
+          private_key: ${{ secrets.APT_SIGNING_KEY }}
+          public_key: ${{ secrets.APT_SIGNING_PUBKEY }}
+          key_passphrase: ${{ secrets.APT_SIGNING_KEY_PASSPHRASE }}
+          skip_duplicates: true
+      - name: add trixie packages to apt repository
+        uses: smeinecke/apt-repo-action@f7bfcf90edda137bd1c808863ae2bc24cea959df # v2.2.1
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          repo_supported_arch: |
+            amd64
+            arm64
+          repo_supported_version: |
+            buster
+            bullseye
+            bookworm
+            trixie
+          file: |
+            *.deb
+          file_target_version: trixie
+          private_key: ${{ secrets.APT_SIGNING_KEY }}
+          public_key: ${{ secrets.APT_SIGNING_PUBKEY }}
+          key_passphrase: ${{ secrets.APT_SIGNING_KEY_PASSPHRASE }}
+          skip_duplicates: true
+
   checksums:
     name: SHA256SUMS.txt
     needs: build
