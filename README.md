@@ -33,7 +33,7 @@ Release tarballs already contain the three symlinks; to install as the
 system `par2` put them ahead of `/usr/bin` in `PATH`, e.g.:
 
 ```sh
-sudo tar -xJf parpar-v0.7.0-linux-musl-amd64.tar.xz -C /usr/local/bin
+sudo tar -xJf parpar-vX.Y.Z-linux-musl-amd64.tar.xz -C /usr/local/bin
 # /usr/local/bin precedes /usr/bin in the default PATH, so `par2`,
 # `par2create`, `par2verify` and `par2repair` now resolve to parpar-rs
 ```
