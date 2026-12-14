@@ -277,13 +277,24 @@ pub fn verify_set(
         }
     }
 
-    // phase 2: sliding scan for damaged/foreign/extra files, in parallel
+    // phase 2: sliding scan for damaged/foreign/extra files, in parallel.
+    // extras are only scanned when some target file is incomplete -
+    // par2cmdline gates VerifyExtraFiles the same way, and with every
+    // target file complete there are no missing blocks foreign data
+    // could supply
+    let any_incomplete = !needs_scan.is_empty()
+        || set.main_file_ids.iter().any(|id| {
+            let n_slices = set.ifsc.get(id).map(|i| i.entries.len()).unwrap_or(0);
+            (0..n_slices).any(|idx| !assigned.contains_key(&(*id, idx as u32)))
+        });
     let mut scan_targets: Vec<PathBuf> = needs_scan;
-    for extra in scan_extra {
-        let already = scan_targets.iter().any(|p| p == extra)
-            || assigned.values().any(|l| paths_equal(&l.source, extra));
-        if !already {
-            scan_targets.push(extra.clone());
+    if any_incomplete {
+        for extra in scan_extra {
+            let already = scan_targets.iter().any(|p| p == extra)
+                || assigned.values().any(|l| paths_equal(&l.source, extra));
+            if !already {
+                scan_targets.push(extra.clone());
+            }
         }
     }
     // exclude fully-verified files from extras by path

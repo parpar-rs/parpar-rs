@@ -247,7 +247,19 @@ fn run_verify(args: &CompatArgs, repair: bool) -> ExitCode {
     let par2_path = PathBuf::from(&args.parfilename);
     let base_dir = effective_basepath(args);
 
-    let set_files = gather_set_files(&par2_path);
+    let mut set_files = gather_set_files(&par2_path);
+    // canonical `par2 repair *.par2` usage: any extra file with .par2 in
+    // its name is an additional packet source, exactly like par2cmdline's
+    // LoadPacketsFromExtraFiles
+    let base_for_extras = effective_basepath(args);
+    for f in &args.extrafiles {
+        if f.contains(".par2") || f.contains(".PAR2") {
+            let p = resolve_in_base(&base_for_extras, f);
+            if p.exists() && !set_files.contains(&p) {
+                set_files.push(p);
+            }
+        }
+    }
     if !par2_path.exists() {
         eprintln!("Cannot open {}", args.parfilename);
         return ExitCode::from(E_FILE_IO_ERROR);
@@ -266,6 +278,9 @@ fn run_verify(args: &CompatArgs, repair: bool) -> ExitCode {
     // base directory tree that is not a par2 file
     let mut scan_extra = gather_scan_files(&base_dir, &set_files);
     for f in &args.extrafiles {
+        if f.contains(".par2") || f.contains(".PAR2") {
+            continue;
+        }
         let p = resolve_in_base(&base_dir, f);
         if p.exists() && !scan_extra.contains(&p) {
             scan_extra.push(p);
