@@ -1167,7 +1167,7 @@ pub const PARPAR_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub fn creator_string() -> String {
     format!(
-        "ParPar v{} {} [https://github.com/animetosho/parpar]",
+        "ParPar v{} {} [https://github.com/smeinecke/parpar-rs]",
         PARPAR_VERSION,
         compat::node_arch()
     )

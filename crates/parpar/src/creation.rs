@@ -9,8 +9,6 @@ use crate::dump;
 use crate::par2;
 use crate::present;
 use parpar_backend::*;
-#[cfg(feature = "ffi")]
-use parpar_ffi::FfiBackend;
 use std::io::Write;
 
 /// cliFormat: `code` styling only when stderr is a TTY.
@@ -200,38 +198,6 @@ pub fn run(mut cfg: args::CliConfig) -> std::result::Result<(), String> {
         is_64b: crate::sysinfo::is_64b_platform(),
         k_max_length: crate::sysinfo::max_buffer_size(),
     };
-    // Backend cutover: native Rust backend by default; PARPAR_FORCE_FFI=1
-    // selects the C++ FFI backend (kept as the migration oracle, only in
-    // builds compiled with the `ffi` feature).
-    #[cfg(feature = "ffi")]
-    if std::env::var("PARPAR_FORCE_FFI")
-        .map(|v| v != "0")
-        .unwrap_or(false)
-    {
-        let backend = FfiBackend::new().map_err(|e| e.to_string())?;
-        let mut shared = par2::SharedBackend::new(backend);
-        // coexistence flags still apply on the FFI path
-        if std::env::var("PARPAR_NATIVE_HASH")
-            .map(|v| v != "0")
-            .unwrap_or(false)
-        {
-            shared.set_native_hashers(true);
-        }
-        if std::env::var("PARPAR_NATIVE_GF")
-            .map(|v| v != "0")
-            .unwrap_or(false)
-        {
-            shared.set_native_proc(true);
-        }
-        return run_generate(&cfg, &mut files, slice_def, o, env, shared);
-    }
-    #[cfg(not(feature = "ffi"))]
-    if std::env::var("PARPAR_FORCE_FFI")
-        .map(|v| v != "0")
-        .unwrap_or(false)
-    {
-        return Err("this build has no FFI backend (built without the `ffi` feature)".into());
-    }
     let backend = crate::native_backend::NativeBackend::new();
     // the pure-Rust backend IS native: route hashers + procs through the
     // shared native registries (matches the e2e-native harness) and

@@ -2,7 +2,7 @@ use parpar::args::{MethodRef, SpecTerm, SpecUnit};
 use parpar::fileinfo::FileInfo;
 use parpar::generate::{GenOpts, Par2Gen, SysEnv};
 use parpar::par2::SharedBackend;
-use parpar_ffi::FfiBackend;
+use parpar::native_backend::NativeBackend;
 
 fn main() {
     let mut files = vec![FileInfo {
@@ -34,8 +34,9 @@ fn main() {
             is_64b: true,
             k_max_length: 9007199254740991,
         };
-        let backend = FfiBackend::new().unwrap();
-        let mut shared = SharedBackend::new(backend);
+        let mut shared = SharedBackend::new(NativeBackend::new());
+        shared.set_native_hashers(true);
+        shared.set_native_proc(true);
         let r = Par2Gen::new(
             &mut files,
             &slice_def,

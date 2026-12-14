@@ -3,7 +3,9 @@
 Rust implementation of ParPar, the high-performance multi-threaded PAR2
 recovery volume creator. The `parpar` binary is a drop-in replacement
 for the original Node.js CLI: same arguments, same progress and JSON
-output, byte-identical `.par2` recovery files - with generation
+output, `.par2` recovery files byte-identical to upstream except for
+the creator packet, which names the producing implementation
+(`[https://github.com/smeinecke/parpar-rs]`) - with generation
 performance at parity or faster across benchmarked workloads.
 
 The repository also ships `par2`, a drop-in replacement for
@@ -117,25 +119,15 @@ files, and verifies repaired slices in parallel.
 cargo build --release -p parpar
 ```
 
-The default `ffi` cargo feature links the C++ reference implementation
-(via `parpar-sys` + cmake) so the differential oracle stays available
-at runtime. For a pure-Rust binary with no C++ toolchain or runtime:
-
-```sh
-cargo build --release -p parpar --no-default-features
-```
-
-`--no-default-features` builds contain no `parpar-sys`/`parpar-ffi`
-dependency, no libstdc++/libuv linkage, and report a clean error if
-FFI-only functionality is requested.
+The build is pure Rust - no C++ toolchain or runtime needed. The
+vendored reference implementation (`oracle/`, via `parpar-sys` +
+cmake) is compiled only for the differential test suite, never for
+the shipped binaries.
 
 ## Backend selection (environment variables)
 
 | Variable | Effect |
 | --- | --- |
-| `PARPAR_FORCE_FFI=1` | Route the whole backend through the C++ FFI oracle instead of native Rust (needs the `ffi` feature) |
-| `PARPAR_NATIVE_GF=1` | On the FFI path, use native GF16 processors (coexistence/debug) |
-| `PARPAR_NATIVE_HASH=1` | On the FFI path, use native hashers (coexistence/debug) |
 | `PARPAR_OCL_LIBRARY=/path/libOpenCL.so` | Override the OpenCL runtime soname (custom ICD; a bogus path simulates an absent runtime) |
 | `PARPAR_DUMP_ARGS=1` | Dump parsed CLI arguments as JSON (debug) |
 
@@ -183,10 +175,9 @@ since the JIT speed advantage does not exist in a static port.
 | `riscv64gc-unknown-linux-musl` | scalar Lookup verified under QEMU e2e (RVV unimplementable on stable Rust) |
 
 CI (`.github/workflows/test-rust.yml`) runs the differential suite on
-Linux, native-crate tests plus `--no-default-features` builds on
-macOS/Windows/ARM64, qemu aarch64/riscv64 cross-architecture tests,
-Intel SDE coverage of the AVX512/VBMI/GFNI kernels, and a
-no-C++-linkage check.
+Linux, native-crate tests plus release builds on macOS/Windows/ARM64,
+qemu aarch64/riscv64 cross-architecture tests, Intel SDE coverage of
+the AVX512/VBMI/GFNI kernels, and a no-C++-linkage check.
 
 ## Performance
 
@@ -211,7 +202,7 @@ hasher fallbacks are used.
 - `crates/parpar-hasher` - MD5 (x86 asm kernel, multi-buffer), CRC32
 - `crates/parpar-ocl` - runtime OpenCL loader + host backend
 - `crates/parpar-ffi`, `crates/parpar-sys` - reference oracle bindings
-  (`ffi` feature, excluded from production no-default-features builds)
+  (test-only dev-dependency of the differential suite)
 - `oracle/` - vendored reference C++ compute engine (gf16/hasher),
   built only for the differential test oracle; nothing shipped links
   or includes it
@@ -244,11 +235,10 @@ or cross-check locally (same command CI uses, per target):
 ```sh
 for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
          riscv64gc-unknown-linux-musl; do
-  cargo build --release --no-default-features --target "$t" -p parpar
+  cargo build --release --target "$t" -p parpar
 done
 ```
 
-Version bumps touch `crates/parpar/Cargo.toml` plus the hardcoded
-creator strings in `crates/parpar/tests/e2e_gen.rs` and
-`crates/parpar/tests/common/mod.rs` (the production creator string is
-derived from `CARGO_PKG_VERSION` at build time).
+Version bumps touch only `crates/parpar/Cargo.toml` - every creator
+string, production and test, derives from `CARGO_PKG_VERSION` at build
+time.

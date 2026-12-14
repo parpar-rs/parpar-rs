@@ -450,10 +450,7 @@ impl Default for GenOpts {
             hash_batch_size: 8.0,
             rec_data_size: None,
             comments: Vec::new(),
-            creator: format!(
-                "ParPar (library) v{} [https://github.com/animetosho/parpar]",
-                env!("CARGO_PKG_VERSION")
-            ),
+            creator: crate::args::creator_string(),
             unicode: None,
             output_overwrite: false,
             output_sync: false,

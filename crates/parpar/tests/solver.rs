@@ -91,8 +91,16 @@ fn throttle(v: &Value) -> Option<ThrottleSpec> {
     })
 }
 
+/// Exact upstream JS library default creator at fixture generation time.
+/// The oracle JSONs encode packet sizes, and creator packet size derives
+/// from this string's length - the fixtures only reproduce when the same
+/// length is fed in, regardless of what the production default is.
+const FIXTURE_CREATOR: &str =
+    "ParPar (library) v0.4.6 [https://github.com/animetosho/parpar]";
+
 fn opts_from_json(v: &Value) -> GenOpts {
     let mut o = GenOpts::default();
+    o.creator = FIXTURE_CREATOR.into();
     let g = |k: &str| &v[k];
     if !g("gfMethod").is_null() {
         o.gf_method = Some(match g("gfMethod") {
