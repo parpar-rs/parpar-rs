@@ -131,8 +131,22 @@ npm install -g @parpar-rs/parpar
 ```
 
 For Debian-based systems there is an APT repository with packages for
-amd64 and arm64 - see the [releases page](https://github.com/smeinecke/parpar-rs/releases)
-for setup instructions.
+amd64 and arm64, published for `buster`, `bullseye`, `bookworm` and
+`trixie` (the static musl build serves every distro) - the package
+provides `par2`, so sabnzbd-style dependencies resolve:
+
+```sh
+apt-get install software-properties-common
+apt-add-repository 'deb [arch=amd64] https://smeinecke.github.io/parpar-rs/repo trixie main'
+wget -O ~/parpar.key https://smeinecke.github.io/parpar-rs/public.key
+gpg --no-default-keyring --keyring ./parpar_keyring.gpg --import parpar.key
+gpg --no-default-keyring --keyring ./parpar_keyring.gpg --export > ./parpar.gpg
+mv ./parpar.gpg /etc/apt/trusted.gpg.d/
+apt-get update
+apt-get install parpar-rs
+```
+
+Replace `trixie` with your release codename.
 
 ## Build
 
