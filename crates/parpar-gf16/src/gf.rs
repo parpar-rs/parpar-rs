@@ -110,6 +110,23 @@ pub fn gf16_mul(mut a: u16, mut b: u16) -> u16 {
     r
 }
 
+/// Multiplicative inverse of x in GF(2^16) via x^(2^16 - 2) (square-and-multiply).
+/// x must be nonzero.
+pub fn gf16_recip(x: u16) -> u16 {
+    debug_assert!(x != 0);
+    let mut result = 1u16;
+    let mut base = x;
+    let mut e = 65534u32;
+    while e != 0 {
+        if e & 1 != 0 {
+            result = gf16_mul(result, base);
+        }
+        base = gf16_mul(base, base);
+        e >>= 1;
+    }
+    result
+}
+
 /// Build the 512-entry lookup table of gf16_lookup.c's calc_table:
 /// `lt[x] = coeff * x`, `lt[256+x] = coeff * (x << 8)` for x in 0..256.
 pub fn calc_table(coefficient: u16) -> Box<[u16; 512]> {

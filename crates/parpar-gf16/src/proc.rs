@@ -1132,6 +1132,84 @@ impl Drop for NativeGfProc {
     }
 }
 
+impl NativeGfProc {
+    /// Shared validation + caller-thread packing + staging for both input
+    /// modes. `input_index` is bookkeeping only (echoed in InputDone);
+    /// repair-mode inputs pass -1.
+    fn stage_input(
+        &mut self,
+        buf: SliceBuf,
+        input_index: i64,
+        coeffs: Vec<u16>,
+        token: u64,
+    ) -> Result<AddResult> {
+        if self.shared.closed.load(Ordering::Acquire) {
+            return Err(BackendError::new("Cannot add input after proc closed"));
+        }
+        if !self.shared.exponents_set.load(Ordering::Acquire) {
+            return Err(BackendError::new("Recovery slices not set"));
+        }
+        if buf.len > buf.storage_len() {
+            return Err(BackendError::new("Input buffer length exceeds data"));
+        }
+        if buf.len as u64 > self.shared.current_slice_size.load(Ordering::Relaxed) {
+            return Err(BackendError::new("Input buffer too large"));
+        }
+        // a zero-size input is accepted but never completes - the C++
+        // backend refcount never reaches zero so no InputDone event fires
+        if buf.len == 0 {
+            return Ok(AddResult::Accepted);
+        }
+        // report a dead worker as an error rather than Full forever -
+        // pending never drains after a panic so staging never frees
+        if self.shared.worker_dead.load(Ordering::Acquire) {
+            return Err(BackendError::new("proc worker stopped"));
+        }
+        if !self.has_staging_room() {
+            return Ok(AddResult::Full(buf));
+        }
+        // pack on the caller thread (mirrors prepare_packed inside the C++
+        // addInput) so the worker only does the multiply. Stage at the max
+        // allocated slice size like C++ staging; the work loop additionally
+        // clamps reads to packed.len() for grows after staging.
+        let plen = packed_len(&*self.kernel, self.slice_size as usize);
+        let mut packed = self
+            .shared
+            .packed_pool
+            .lock()
+            .unwrap()
+            .pop()
+            .unwrap_or_default();
+        // Pooled vectors keep their length, so this is normally only a
+        // length adjustment. Never use set_len here: a fresh vector's
+        // allocation is uninitialized and prepare() runs only after the
+        // slice has been exposed to safe Rust.
+        if packed.len() < plen {
+            packed.resize(plen, 0);
+        } else {
+            packed.truncate(plen);
+        }
+        self.kernel.prepare(&mut packed, buf.as_bytes());
+        // the raw input is packed now - the storage isn't needed by the
+        // worker; return it to the origin pool (e.g. reader buffers) here
+        // instead of at InputDone so the pool can't starve on the way
+        let mut buf = buf;
+        buf.release_storage();
+        self.shared.pending.fetch_add(1, Ordering::AcqRel);
+        if let Err(e) = self.send(Cmd::Input(StagedInput {
+            buf,
+            input_index,
+            token,
+            coeffs,
+            packed,
+        })) {
+            self.shared.pending.fetch_sub(1, Ordering::AcqRel);
+            return Err(e);
+        }
+        Ok(AddResult::Accepted)
+    }
+}
+
 impl GfProc for NativeGfProc {
     fn proc_id(&self) -> usize {
         self.proc_id
@@ -1204,31 +1282,6 @@ impl GfProc for NativeGfProc {
     }
 
     fn add_input(&mut self, buf: SliceBuf, input_index: i32, token: u64) -> Result<AddResult> {
-        if self.shared.closed.load(Ordering::Acquire) {
-            return Err(BackendError::new("Cannot add input after proc closed"));
-        }
-        if !self.shared.exponents_set.load(Ordering::Acquire) {
-            return Err(BackendError::new("Recovery slices not set"));
-        }
-        if buf.len > buf.storage_len() {
-            return Err(BackendError::new("Input buffer length exceeds data"));
-        }
-        if buf.len as u64 > self.shared.current_slice_size.load(Ordering::Relaxed) {
-            return Err(BackendError::new("Input buffer too large"));
-        }
-        // a zero-size input is accepted but never completes - the C++
-        // backend refcount never reaches zero so no InputDone event fires
-        if buf.len == 0 {
-            return Ok(AddResult::Accepted);
-        }
-        // report a dead worker as an error rather than Full forever -
-        // pending never drains after a panic so staging never frees
-        if self.shared.worker_dead.load(Ordering::Acquire) {
-            return Err(BackendError::new("proc worker stopped"));
-        }
-        if !self.has_staging_room() {
-            return Ok(AddResult::Full(buf));
-        }
         // input_diff table covers blocks 0..32768 (C++ accepts u16 but the
         // table lookup requires < 32768)
         if !(0..32768).contains(&input_index) {
@@ -1240,45 +1293,23 @@ impl GfProc for NativeGfProc {
             .iter()
             .map(|&e| gfmat_coeff_from_log(input_log, e))
             .collect();
-        // pack on the caller thread (mirrors prepare_packed inside the C++
-        // addInput) so the worker only does the multiply. Stage at the max
-        // allocated slice size like C++ staging; the work loop additionally
-        // clamps reads to packed.len() for grows after staging.
-        let plen = packed_len(&*self.kernel, self.slice_size as usize);
-        let mut packed = self
-            .shared
-            .packed_pool
-            .lock()
-            .unwrap()
-            .pop()
-            .unwrap_or_default();
-        // Pooled vectors keep their length, so this is normally only a
-        // length adjustment. Never use set_len here: a fresh vector's
-        // allocation is uninitialized and prepare() runs only after the
-        // slice has been exposed to safe Rust.
-        if packed.len() < plen {
-            packed.resize(plen, 0);
-        } else {
-            packed.truncate(plen);
+        self.stage_input(buf, input_index as i64, coeffs, token)
+    }
+
+    fn add_input_coeffs(
+        &mut self,
+        buf: SliceBuf,
+        coeffs: Vec<u16>,
+        token: u64,
+    ) -> Result<AddResult> {
+        // repair mode: coefficients are supplied directly by the inverted
+        // recovery matrix, one per configured recovery output
+        if coeffs.len() != self.exponents.len() {
+            return Err(BackendError::new(
+                "Coefficient count must match recovery output count",
+            ));
         }
-        self.kernel.prepare(&mut packed, buf.as_bytes());
-        // the raw input is packed now - the storage isn't needed by the
-        // worker; return it to the origin pool (e.g. reader buffers) here
-        // instead of at InputDone so the pool can't starve on the way
-        let mut buf = buf;
-        buf.release_storage();
-        self.shared.pending.fetch_add(1, Ordering::AcqRel);
-        if let Err(e) = self.send(Cmd::Input(StagedInput {
-            buf,
-            input_index: input_index as i64,
-            token,
-            coeffs,
-            packed,
-        })) {
-            self.shared.pending.fetch_sub(1, Ordering::AcqRel);
-            return Err(e);
-        }
-        Ok(AddResult::Accepted)
+        self.stage_input(buf, -1, coeffs, token)
     }
 
     fn end_input(&mut self, token: u64) -> Result<()> {
@@ -1400,6 +1431,85 @@ mod tests {
             }
         }
         assert!(saw);
+    }
+
+    /// repair mode: coefficients supplied directly produce the GF linear
+    /// combination of inputs, validated word-wise against gf16_mul
+    #[test]
+    fn add_input_coeffs_repair_roundtrip() {
+        use crate::gf::gf16_mul;
+        let q: EventQueues = Default::default();
+        let cpu = CpuSpec {
+            method: 0,
+            input_batchsize: 1,
+            input_minbatchsize: 1,
+            chunk_size: 0,
+            slice_offset: 0,
+            slice_size: 0,
+        };
+        let words = 32usize; // 64 bytes, some values triggering reduction
+        let mut p = NativeGfProc::new(0, q.clone(), 64, Some(&cpu), 2).unwrap();
+        p.set_recovery_slices(None, 2).unwrap();
+
+        let input_a: Vec<u16> = (0..words)
+            .map(|i| (i as u16).wrapping_mul(1117).wrapping_add(0x8001))
+            .collect();
+        let input_b: Vec<u16> = (0..words)
+            .map(|i| (i as u16).wrapping_mul(3377).wrapping_add(3))
+            .collect();
+        let coeff_a = [0x1234u16, 0x9abc];
+        let coeff_b = [0x5678u16, 0x0001];
+
+        let bytes_of = |v: &[u16]| -> Vec<u8> {
+            v.iter().flat_map(|w| w.to_le_bytes()).collect()
+        };
+        p.add_input_coeffs(
+            SliceBuf::new(bytes_of(&input_a).into_boxed_slice(), words * 2),
+            coeff_a.to_vec(),
+            1,
+        )
+        .unwrap();
+        p.add_input_coeffs(
+            SliceBuf::new(bytes_of(&input_b).into_boxed_slice(), words * 2),
+            coeff_b.to_vec(),
+            2,
+        )
+        .unwrap();
+        p.end_input(3).unwrap();
+
+        // wrong coefficient count must error
+        assert!(p
+            .add_input_coeffs(
+                SliceBuf::new(vec![0u8; 64].into_boxed_slice(), 64),
+                vec![1u16],
+                4,
+            )
+            .is_err());
+
+        for out_idx in 0..2 {
+            let out = SliceBuf::new(vec![0u8; words * 2].into_boxed_slice(), words * 2);
+            p.get_output(out_idx, out, 10 + out_idx as u64).unwrap();
+        }
+        let mut outputs: Vec<Vec<u8>> = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while outputs.len() < 2 && Instant::now() < deadline {
+            if let Some(ProcEvent::OutputDone { buf, .. }) =
+                p.wait_own_event(Duration::from_millis(50))
+            {
+                outputs.push(buf.data[..buf.len].to_vec());
+            }
+        }
+        assert_eq!(outputs.len(), 2);
+        // outputs arrive in request order
+        for out_idx in 0..2usize {
+            let ca = coeff_a[out_idx];
+            let cb = coeff_b[out_idx];
+            for w in 0..words {
+                let expect = gf16_mul(ca, input_a[w]) ^ gf16_mul(cb, input_b[w]);
+                let got = u16::from_le_bytes([outputs[out_idx][w * 2], outputs[out_idx][w * 2 + 1]]);
+                assert_eq!(got, expect, "output {} word {}", out_idx, w);
+            }
+        }
     }
 
     /// input_index indexes a 32768-entry gf matrix - values >= 32768 must

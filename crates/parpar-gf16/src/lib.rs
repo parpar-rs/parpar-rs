@@ -6,6 +6,7 @@ pub mod affine;
 #[cfg(target_arch = "aarch64")]
 pub mod clmul_neon;
 pub mod gf;
+pub mod inv;
 pub mod kernel;
 pub mod proc;
 #[cfg(target_arch = "x86_64")]

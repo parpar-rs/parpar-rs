@@ -440,6 +440,20 @@ pub trait GfProc: Send {
     /// Submit one input slice. On Accepted the backend owns the buffer until
     /// the InputDone event returns it; on Full it is returned immediately.
     fn add_input(&mut self, buf: SliceBuf, input_index: i32, token: u64) -> Result<AddResult>;
+
+    /// Submit one input slice in repair mode: coefficients are supplied
+    /// directly (one per recovery output, from the inverted recovery matrix)
+    /// instead of being derived from an input index. Backends that only
+    /// support creation reject this by default.
+    fn add_input_coeffs(
+        &mut self,
+        buf: SliceBuf,
+        coeffs: Vec<u16>,
+        token: u64,
+    ) -> Result<AddResult> {
+        let _ = (buf, coeffs, token);
+        Err(BackendError::new("repair inputs not supported by backend"))
+    }
     fn end_input(&mut self, token: u64) -> Result<()>;
     fn get_output(&mut self, output_index: i32, out: SliceBuf, token: u64) -> Result<()>;
     fn set_progress(&mut self, on: bool) -> Result<()>;
