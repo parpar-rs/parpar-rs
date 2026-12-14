@@ -2,7 +2,7 @@
 Hash: SHA512
 
 Codename: bullseye
-Date: Mon, 14 Dec 2026 14:48:14 UTC
+Date: Mon, 14 Dec 2026 14:48:17 UTC
 Architectures: amd64 arm64
 Components: main
 Description: smeinecke/parpar-rs
@@ -29,17 +29,17 @@ SHA256:
  48bdb7e7b637f1744a9fe2e640f4bbe65dd432091afa954a4f9db52e00dc0337 69 main/binary-arm64/Release
 -----BEGIN PGP SIGNATURE-----
 
-iQIzBAEBCgAdFiEEDFFbHJcTQ/ucxRxAp/sad7OSwO8FAmsgAa4ACgkQp/sad7OS
-wO8QWg//er4ehls2LImfeupTLWl6C/1dwxuupTFxViQ8eUoX3eZIod58hV/nfweg
-APUszO5mODKsuFY31ABwtupQ2yd3txN08o8/KWxWaeBU+vq/0pVv3SSSjgXYsao1
-LFaV1jmTu6Ij81ncbXtUlcMY/Tj8YixBMVzukfHXvghuW/l5sFN4nxyTutXUa7ls
-X5oQ8Q4EGDaTOH5C459cIHC3QVCXhWnNTwaiVwPCvJ/s/LMKuziyfpDrgFWb4CX6
-rIRyDgyB/VlZAcN/ZuXXhNfGrgmRsYc7rROQBvY/YatNdSckr7nl/Pha7uc7L660
-IXm21xLrYFZhwmKmS/bgCff1HC0yQhUS9/VYLS6iijU+s6J5nchZpiqOI0MsxFGt
-R6Nz3BObs8d6YjKhv7xQC411IJtPpwX00OKse9IUZmCuXjz/gMBjS44t15d90u1C
-EQG1F+X2bcV7UOrTjPFMzpuFLLwzLx22xQ11+RnW3BmJmR8IbBxiHHhxqJHOqk33
-lmuUcplbC9u1MjVfjs7MI7by6hKre/MQY+hYpN8RYkUEMpcIpjSZ3gXnhsRXrmCf
-MRocveEjBeQpXdu2kHVeKZTz7VkO7Rqn9qXIEs4YLy8VL+CRjQ2pt+dbB+9mbYej
-06WPaSf90+nSjqHx7B5DpmQiztzlJBesgqVnAOivdJQgmIQPa2U=
-=1S6/
+iQIzBAEBCgAdFiEEDFFbHJcTQ/ucxRxAp/sad7OSwO8FAmsgAbEACgkQp/sad7OS
+wO8ljhAAu3fCzrWeNOhudoibfmzTqL0BilUpxMAtGB/9B7CWrEmydOGnD+l7BK8d
+VdxB6WDYWkuGHZXJXLorhiJCVRkWTdBrFqYC0fsH4SbZpJZoEFKLKt5n8uNqqbpg
+66W/q7URAG2Issm+gI5WFa5O558EGh1De5W8vXM0319K6l/EkTXQI7Ckf5DxfPzx
+4/ApPry7VZIaM1JWs5qBchbKvbNRS5TQWnd2FOXOTyLKY5XYl5heagl8M9NFVqEa
+r7NoffZdIHsI9XrcVe9T94/EutTOsd6JkzMSmXk9bjTKPIxYb1sZsOAOlFUDTOAe
+rEE2iVDcdw6z2zTWsymDuyPVOhhENXHu1mCCfxaHwsKPaqadvOssqZ9Zlj0+9+CD
+Mu86b9bGuf9enhq+smt2pCIVGEor4xHmmq2E2jjcn9RzqC1uWxFgsnyi/K27xneH
+ao0OGrUpHwkWxjkOsy6mbO9z8EyWdgvPiCMiWfIRw8zCHxpkG2RtIjF53ULh3iZ+
+wWL/9hbQ1M/fpwsUDkt4RQ+/a9DsoIpaoeXMwdunRL4U83csugwSN1AwOf3ox3lw
+xH8lQOXS9MEme4CG1GPv8Glrhf+SYCHbmZ/lHcgBPiv211XPRT6VbJ8e/irFugdJ
+MAkNxPOijy4z4ZcdE0YG3mm6yTtr3920cUSFLwpse+QWf8TfDt0=
+=0TeP
 -----END PGP SIGNATURE-----

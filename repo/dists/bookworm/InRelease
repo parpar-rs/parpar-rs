@@ -2,44 +2,44 @@
 Hash: SHA512
 
 Codename: bookworm
-Date: Mon, 14 Dec 2026 14:48:14 UTC
+Date: Mon, 14 Dec 2026 14:48:17 UTC
 Architectures: amd64 arm64
 Components: main
 Description: smeinecke/parpar-rs
 MD5Sum:
- d41d8cd98f00b204e9800998ecf8427e 0 main/binary-amd64/Packages
- 7029066c27ac6f5ef18d660d5741979a 20 main/binary-amd64/Packages.gz
+ 55ca0ae3e59478c8c09070807ea545d3 988 main/binary-amd64/Packages
+ 0b31bcd687fdf0e64d2ca54eaa3e6a9e 599 main/binary-amd64/Packages.gz
  52bc3698e8ba65e73057cde2ccb04c84 69 main/binary-amd64/Release
- d41d8cd98f00b204e9800998ecf8427e 0 main/binary-arm64/Packages
- 7029066c27ac6f5ef18d660d5741979a 20 main/binary-arm64/Packages.gz
+ 9ffb0241d467da69ebe0041ae38cfa63 987 main/binary-arm64/Packages
+ dc7161d367564e2601123a7a464f80d8 595 main/binary-arm64/Packages.gz
  04e7d9e7cf8b8fe2312ac72541b26e08 69 main/binary-arm64/Release
 SHA1:
- da39a3ee5e6b4b0d3255bfef95601890afd80709 0 main/binary-amd64/Packages
- 46c6643f07aa7f6bfe7118de926b86defc5087c4 20 main/binary-amd64/Packages.gz
+ ee6dff982c1f7fa1b57cff8b3f46282b8dc9046b 988 main/binary-amd64/Packages
+ 2d0cf385eeae1eb8d6c5a62b646e21a28bf492e7 599 main/binary-amd64/Packages.gz
  9950b6266205ceff430be868a7c2fc04457c1343 69 main/binary-amd64/Release
- da39a3ee5e6b4b0d3255bfef95601890afd80709 0 main/binary-arm64/Packages
- 46c6643f07aa7f6bfe7118de926b86defc5087c4 20 main/binary-arm64/Packages.gz
+ 398ac71b27671a52683df921d71747d275d98ce5 987 main/binary-arm64/Packages
+ 318c27c2a6f850156c0e0d9fb3dbe9d13657241b 595 main/binary-arm64/Packages.gz
  7f75ce1dbb5d72c4523df61d0852dc42e4e61adb 69 main/binary-arm64/Release
 SHA256:
- e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 0 main/binary-amd64/Packages
- 59869db34853933b239f1e2219cf7d431da006aa919635478511fabbfc8849d2 20 main/binary-amd64/Packages.gz
+ a144d9a20bd0d8ccbc4f785643d8fa5b47d8773859d014d5d9185c8861e0faf7 988 main/binary-amd64/Packages
+ facac2972048878c6223621f4f30df130da22d354971bc115836c9a46ad407be 599 main/binary-amd64/Packages.gz
  030b5eda237558a778441060c8d7a8364fa7f58da2b4233c360e896900d5aa87 69 main/binary-amd64/Release
- e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855 0 main/binary-arm64/Packages
- 59869db34853933b239f1e2219cf7d431da006aa919635478511fabbfc8849d2 20 main/binary-arm64/Packages.gz
+ e01dcee77e17b5321d16c724d34a67d65552b344972d8ed93dca143ff35a162d 987 main/binary-arm64/Packages
+ f81c765764d60122365fdb4f3102809eca5060c8bf4f60721a450b9a486d90cb 595 main/binary-arm64/Packages.gz
  48bdb7e7b637f1744a9fe2e640f4bbe65dd432091afa954a4f9db52e00dc0337 69 main/binary-arm64/Release
 -----BEGIN PGP SIGNATURE-----
 
-iQIzBAEBCgAdFiEEDFFbHJcTQ/ucxRxAp/sad7OSwO8FAmsgAa4ACgkQp/sad7OS
-wO9nHg/+Ng8nRaiz1Zk8LKyHcuKv1ZuWW9DtoHpysxrnoWeP2/587uzn+HmaldyV
-nEIKmXFYLPhw4ANFIQdapSG6kXPw+wf9sqdu1Ys2pSiOYTAZI48cRv/zAzzHIfG2
-rZzoby8tq8o6Ef5kC1D7+rM3k3v0idtCZgNrYJsx1cORvJsSU+inN/8hvcnqf9/J
-aKlnH63qEoz43LWR5IlyqQBUMNYTvohe/FVsVq9+YSL9MIquEYEciCaIQKkYNdDk
-X+yMAD1EHUBVPGaufM+6cT0j5DoLvGAOMR9YN+kh6ERe7pWLmF2wumL12lSGROyM
-sNsG/qsK+QjuuMUAFoSzFFR65yvvdT+3teqQlNDXU/i9/PHaYvPjFrdhDIStIA2O
-AZH3kyVQDApxzQxos/3UDw/m326PKIIyo0yWYwFz8y4UzcDOTavF/NVqpmwCz7MX
-wNsgmJ2hGozqfL5TmSXEsEkFccoovpczzdEqVTaemrDDdmXbjoteP5PC86sKjdSD
-SuCjUMGs/vKDCqFOd7r2Xck2BBpilq44+DWjD/4AGc1OitWVsqkPSW6xZeXCODqL
-bRyOSd751sYrPbkqoxPwB61eTUD/tSvX0vCJypk/pGo8NKJ3VK2pepgdKaMS/KUd
-D1AZU2ovSy5AmIYfWVZTvhZYwjRvc62xM2ZhdOpS8Iy72j36tls=
-=pqOK
+iQIzBAEBCgAdFiEEDFFbHJcTQ/ucxRxAp/sad7OSwO8FAmsgAbEACgkQp/sad7OS
+wO/uSA/+Kl3i+Ef/EvwmpapZwIVJD7m9Wzfp9Qtbq+llZR3IJSEPcGQVneOUu/Wu
+CHhwZovv/RMtjXwziAKeDyrzQpX39z9G6GtyCyzb+pubB927sFyw8V/of3hspNLm
+XfL1/OmlPe1S949Zp2UPjS3Bte31HMfB0+Mj0GW271zfHp2Ioy6Ycac1SsHm2Ujb
+suMK2Dxdb1AtXQlUhOrOjm3nHQlyaqT6AoxdmtC4O4oSKlX8iZaZnT4+mNbE1rpF
+d8zZOqap4s8uGIykXuSuw1smsxS4KAVqbNKlqTjRDQnFRj5VaSgOH4TFZ7steFHa
+ni7egZp48PfGZDoQbqOdRzAiUVTPEWk2o/5U2qanSkBsVJ6uLEyFvpX3mcnAJPlk
+2RI6H/v/gk2SvbEEc4FafCBgSK20NKUGVYcUu52Xkl4ORo9UzgrglHRIE1p97vjl
+cKSsstb8v+HG14/Hj4b1zC3dfDwdPvBPENoTV3CfmaK4+RjXtPY3yMbXdKa6ttbS
+EwmBFflKHQ00qVnm9x4nCBkKZiY79dWyUJMcIcyreh68fHPexUx+vOdP4BtOIk+Y
+uWWzt3Tg+rwrtmd5oFllHzbHhoIUoQM/o8Anl3QGe44+S9ZX3HZLA2/WWeuY/Aw1
+H2MWhcZcGeGo+uctFrK6Rbj4D7TrFTGZ+D9ffF3CsH8aNQ5HGR8=
+=Js2O
 -----END PGP SIGNATURE-----
