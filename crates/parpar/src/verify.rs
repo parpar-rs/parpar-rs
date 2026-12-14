@@ -207,8 +207,10 @@ pub fn verify_set(
             .min(16)
             .min(aligned_jobs.len().max(1));
         let next = std::sync::atomic::AtomicUsize::new(0);
-        let results: Vec<std::sync::Mutex<Vec<([u8; 16], PathBuf, Option<AlignedVerify>)>>> =
-            (0..nworkers).map(|_| std::sync::Mutex::new(Vec::new())).collect();
+        let results: Vec<std::sync::Mutex<Vec<([u8; 16], PathBuf, Option<AlignedVerify>)>>> = (0
+            ..nworkers)
+            .map(|_| std::sync::Mutex::new(Vec::new()))
+            .collect();
         std::thread::scope(|scope| {
             for wi in 0..nworkers {
                 let next = &next;
@@ -222,20 +224,11 @@ pub fn verify_set(
                     let job = &jobs[i];
                     let desc = &set.files[&job.id];
                     let empty = Vec::new();
-                    let ifsc = set
-                        .ifsc
-                        .get(&job.id)
-                        .map(|e| &e.entries)
-                        .unwrap_or(&empty);
-                    let r = verify_file_aligned(
-                        &job.path,
-                        set.slice_size,
-                        ifsc,
-                        desc.size,
-                        &desc.md5,
-                    )
-                    .ok()
-                    .flatten();
+                    let ifsc = set.ifsc.get(&job.id).map(|e| &e.entries).unwrap_or(&empty);
+                    let r =
+                        verify_file_aligned(&job.path, set.slice_size, ifsc, desc.size, &desc.md5)
+                            .ok()
+                            .flatten();
                     out.lock().unwrap().push((job.id, job.path.clone(), r));
                 });
             }

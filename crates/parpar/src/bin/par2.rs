@@ -90,14 +90,8 @@ fn run_create(args: &CompatArgs) -> ExitCode {
     pargv.push("-o".into());
     pargv.push(out);
 
-    // slice sizing: exact size or target count (default 2000)
-    if args.blocksize > 0 {
-        pargv.push("-s".into());
-        pargv.push(format!("{}B", args.blocksize));
-    } else {
-        pargv.push("-s".into());
-        pargv.push(format!("{}", args.blockcount));
-    }
+    // slice sizing is computed after input resolution (see below) because
+    // par2cmdline derives it from actual file sizes
 
     // recovery amount
     if args.recoveryblockcount_set {
@@ -207,6 +201,36 @@ fn run_create(args: &CompatArgs) -> ExitCode {
         eprintln!("No input files specified.");
         return ExitCode::from(E_INVALID_ARGS);
     }
+
+    // slice sizing, faithful to par2cmdline's commandline.cpp: explicit -s
+    // passes through; otherwise derive a size from the real input sizes -
+    // the default targets ~2000 blocks over total size, an explicit -b
+    // binary-searches the size best approximating the count. parpar's own
+    // exact-count mode is never used here: it hard-errors on small inputs
+    // where par2cmdline simply degrades toward its 4-byte minimum.
+    let sizes: Vec<u64> = files
+        .iter()
+        .filter_map(|f| std::fs::metadata(f).ok().map(|m| m.len()))
+        .collect();
+    let blocksize = if args.blocksize > 0 {
+        args.blocksize
+    } else if !args.blockcount_set {
+        // default: totalsize/2000, clamped to [ceil(totalsize/32768), ...],
+        // minimum 4, multiple of 4
+        let totalsize: u64 = sizes.iter().sum();
+        let mut bs = (totalsize + 1999) / 2000;
+        bs = bs.max(4);
+        bs = (bs + 3) & !3;
+        let mut minbs = (totalsize + 32767) / 32768;
+        minbs = minbs.max(4);
+        minbs = (minbs + 3) & !3;
+        bs.max(minbs)
+    } else {
+        turbo_blocksize_for_count(&sizes, args.blockcount as u64)
+    };
+    pargv.push("-s".into());
+    pargv.push(format!("{}B", blocksize.max(4)));
+
     pargv.push("--".into());
     pargv.extend(files);
 
@@ -570,4 +594,50 @@ fn glob_match(pat: &str, s: &str) -> bool {
         pi += 1;
     }
     pi == p.len()
+}
+
+/// par2cmdline's ComputeBlockSize for an explicit block count: sizes are
+/// quantized to 4-byte units and binary-searched so the total block count
+/// best approximates the target; degenerate cases fall back to 4 bytes.
+fn turbo_blocksize_for_count(sizes: &[u64], blockcount: u64) -> u64 {
+    let nfiles = sizes.len() as u64;
+    if blockcount <= nfiles {
+        // count cannot exceed one-block-per-file granularity: largest file
+        // rounded up (par2cmdline uses this for blockcount == file count;
+        // for smaller counts it errors, but the parser already rejects
+        // blockcount < file count only loosely - clamp to the same shape)
+        return (sizes.iter().copied().max().unwrap_or(0) + 3) & !3;
+    }
+    let totalsize: u64 = sizes.iter().map(|s| (s + 3) / 4).sum();
+    if blockcount > totalsize {
+        return 4;
+    }
+    let mut lower = totalsize / blockcount;
+    let mut upper = (totalsize + blockcount - nfiles - 1) / (blockcount - nfiles);
+    let units = |size: u64| -> u64 {
+        sizes
+            .iter()
+            .map(|s| ((s + 3) / 4 + size.saturating_sub(1)) / size.max(1))
+            .sum()
+    };
+    let mut count;
+    let mut size = lower;
+    loop {
+        size = (lower + upper) / 2;
+        count = units(size);
+        if count > blockcount {
+            lower = size + 1;
+            if lower >= upper {
+                size = lower;
+                count = units(size);
+            }
+        } else {
+            upper = size;
+        }
+        if lower >= upper {
+            break;
+        }
+    }
+    let _ = count;
+    (size.max(1)) * 4
 }

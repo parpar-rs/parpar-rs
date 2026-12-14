@@ -48,6 +48,7 @@ pub struct CompatArgs {
     pub skip_leaway: u64,
     // create
     pub blockcount: u32,
+    pub blockcount_set: bool,
     pub blocksize: u64,
     pub redundancy: u32,
     pub redundancysize: u64,
@@ -140,6 +141,7 @@ pub fn parse(argv0_op: Option<Operation>, args: &[String]) -> ParseOutcome {
         skip_data: false,
         skip_leaway: 64,
         blockcount: 2000,
+        blockcount_set: false,
         blocksize: 0,
         redundancy: 0,
         redundancysize: 0,
@@ -222,6 +224,7 @@ pub fn parse(argv0_op: Option<Operation>, args: &[String]) -> ParseOutcome {
                     match parse_u32_strict(val) {
                         Some(n) if n > 0 && n <= 32768 => {
                             out.blockcount = n;
+                            out.blockcount_set = true;
                             blockcount_set = true;
                         }
                         _ => {
