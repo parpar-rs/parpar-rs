@@ -119,14 +119,38 @@ pub fn md5_process_block(state: &mut [u32; 4], block: &[u8]) {
 /// value, letting codegen emit a single `ldp`/`lsr` pair (the C++ arm64
 /// asm trick) instead of mov+movk per constant.
 static MD5_KP: [u64; 32] = [
-    0xe8c7b756_d76aa478, 0xc1bdceee_242070db, 0x4787c62a_f57c0faf, 0xfd469501_a8304613,
-    0x8b44f7af_698098d8, 0x895cd7be_ffff5bb1, 0xfd987193_6b901122, 0x49b40821_a679438e,
-    0xc040b340_f61e2562, 0xe9b6c7aa_265e5a51, 0x02441453_d62f105d, 0xe7d3fbc8_d8a1e681,
-    0xc33707d6_21e1cde6, 0x455a14ed_f4d50d87, 0xfcefa3f8_a9e3e905, 0x8d2a4c8a_676f02d9,
-    0x8771f681_fffa3942, 0xfde5380c_6d9d6122, 0x4bdecfa9_a4beea44, 0xbebfbc70_f6bb4b60,
-    0xeaa127fa_289b7ec6, 0x04881d05_d4ef3085, 0xe6db99e5_d9d4d039, 0xc4ac5665_1fa27cf8,
-    0x432aff97_f4292244, 0xfc93a039_ab9423a7, 0x8f0ccc92_655b59c3, 0x85845dd1_ffeff47d,
-    0xfe2ce6e0_6fa87e4f, 0x4e0811a1_a3014314, 0xbd3af235_f7537e82, 0xeb86d391_2ad7d2bb,
+    0xe8c7b756_d76aa478,
+    0xc1bdceee_242070db,
+    0x4787c62a_f57c0faf,
+    0xfd469501_a8304613,
+    0x8b44f7af_698098d8,
+    0x895cd7be_ffff5bb1,
+    0xfd987193_6b901122,
+    0x49b40821_a679438e,
+    0xc040b340_f61e2562,
+    0xe9b6c7aa_265e5a51,
+    0x02441453_d62f105d,
+    0xe7d3fbc8_d8a1e681,
+    0xc33707d6_21e1cde6,
+    0x455a14ed_f4d50d87,
+    0xfcefa3f8_a9e3e905,
+    0x8d2a4c8a_676f02d9,
+    0x8771f681_fffa3942,
+    0xfde5380c_6d9d6122,
+    0x4bdecfa9_a4beea44,
+    0xbebfbc70_f6bb4b60,
+    0xeaa127fa_289b7ec6,
+    0x04881d05_d4ef3085,
+    0xe6db99e5_d9d4d039,
+    0xc4ac5665_1fa27cf8,
+    0x432aff97_f4292244,
+    0xfc93a039_ab9423a7,
+    0x8f0ccc92_655b59c3,
+    0x85845dd1_ffeff47d,
+    0xfe2ce6e0_6fa87e4f,
+    0x4e0811a1_a3014314,
+    0xbd3af235_f7537e82,
+    0xeb86d391_2ad7d2bb,
 ];
 
 /// Two blocks for two independent states, stepped in lockstep so the
@@ -1452,7 +1476,12 @@ impl Md5X2 {
             let (l0, l1) = self.state.split_at_mut(4);
             let l0: &mut [u32; 4] = l0.try_into().unwrap();
             let l1: &mut [u32; 4] = l1.try_into().unwrap();
-            md5_process_block_x2(l0, &block_data[..MD5_BLOCKSIZE], l1, &file_data[..MD5_BLOCKSIZE]);
+            md5_process_block_x2(
+                l0,
+                &block_data[..MD5_BLOCKSIZE],
+                l1,
+                &file_data[..MD5_BLOCKSIZE],
+            );
         }
     }
     /// md5_extract_x2(dst, state, idx)

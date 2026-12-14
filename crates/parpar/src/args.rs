@@ -1271,9 +1271,7 @@ pub fn parse_cli(argv: &[String]) -> Result<CliConfig, String> {
                 break;
             }
         }
-        if expo_conflict_error.is_none()
-            && !a.get("noindex").map(|v| v.truthy()).unwrap_or(false)
-        {
+        if expo_conflict_error.is_none() && !a.get("noindex").map(|v| v.truthy()).unwrap_or(false) {
             expo_conflict_error =
                 Some("`--recovery-exponents` cannot be used with `--noindex`".into());
         }
@@ -1773,7 +1771,10 @@ fn exec_out(cmd: &str) -> Result<Vec<u8>, String> {
     } else {
         // Node's exec spawns `/bin/sh` by full path, which is also the
         // shell's argv[0] and hence its error-message prefix
-        std::process::Command::new("/bin/sh").arg("-c").arg(cmd).output()
+        std::process::Command::new("/bin/sh")
+            .arg("-c")
+            .arg(cmd)
+            .output()
     };
     match out {
         Ok(o) => {

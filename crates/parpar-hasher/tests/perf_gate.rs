@@ -14,7 +14,10 @@ fn hasher_throughput_floor() {
         eprintln!("debug build - skipping perf gate");
         return;
     }
-    if std::env::var("PARPAR_PERF").map(|v| v == "0").unwrap_or(false) {
+    if std::env::var("PARPAR_PERF")
+        .map(|v| v == "0")
+        .unwrap_or(false)
+    {
         eprintln!("PARPAR_PERF=0 - skipping perf gate");
         return;
     }

@@ -25,7 +25,10 @@ use crate::verify::{FileStatus, SliceState, VerificationResult};
 pub enum RepairError {
     Io(std::io::Error),
     /// Not enough recovery data for the missing slices.
-    InsufficientRecovery { needed: u64, available: u64 },
+    InsufficientRecovery {
+        needed: u64,
+        available: u64,
+    },
     /// Recovery matrix failed to invert even after trying spare exponents.
     InversionFailed,
     Backend(String),
@@ -94,8 +97,8 @@ pub fn repair_set(
     // this is exactly the ordering the coefficients were generated with
     let mut input_valid = vec![false; verification.total_slices as usize];
     let mut missing_positions: Vec<usize> = Vec::new(); // global positions
-    // per-file slice bookkeeping for output placement
-    // map global position -> (file_id, slice_index, len, target_name)
+                                                        // per-file slice bookkeeping for output placement
+                                                        // map global position -> (file_id, slice_index, len, target_name)
     let mut pos_info: HashMap<usize, ([u8; 16], u32, usize)> = HashMap::new();
     // map global position -> present block location (for feed + copies)
     let mut present_loc: HashMap<usize, (PathBuf, u64, usize)> = HashMap::new();
@@ -116,10 +119,7 @@ pub fn repair_set(
                 }
                 _ => {
                     input_valid[global] = true;
-                    present_loc.insert(
-                        global,
-                        (slice.source.clone(), slice.offset, slice.len),
-                    );
+                    present_loc.insert(global, (slice.source.clone(), slice.offset, slice.len));
                 }
             }
         }
@@ -254,6 +254,8 @@ pub fn repair_set(
             .map_err(|e| RepairError::Backend(e.message))?;
 
         // feed inputs, respecting staging backpressure
+        let timing = std::env::var("PAR2_TIME").is_ok();
+        let feed_start = std::time::Instant::now();
         let mut feed_iter = feeds.into_iter().enumerate().peekable();
         let mut token_counter = 1u64;
         let mut pending_tokens = 0usize;
@@ -301,6 +303,10 @@ pub fn repair_set(
                 }
             }
         }
+        if timing {
+            eprintln!("[time] feed phase: {:?}", feed_start.elapsed());
+        }
+        let compute_start = std::time::Instant::now();
         proc.end_input(token_counter)
             .map_err(|e| RepairError::Backend(e.message))?;
 
@@ -329,8 +335,16 @@ pub fn repair_set(
                 _ => {}
             }
         }
+        if timing {
+            eprintln!(
+                "[time] compute+collect phase: {:?}",
+                compute_start.elapsed()
+            );
+        }
         proc.close().ok();
     }
+    let write_start = std::time::Instant::now();
+    let _ = write_start;
 
     // ---- phase 2: write target files ----
     for fv in &verification.files {
@@ -377,10 +391,7 @@ pub fn repair_set(
         //    file itself carried in-place blocks.
         let target_is_source = target.is_file()
             && std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0) == desc.size
-            && fv
-                .slices
-                .iter()
-                .any(|s| s.state == SliceState::InPlace);
+            && fv.slices.iter().any(|s| s.state == SliceState::InPlace);
         let mut wrote_any = false;
         if target_is_source {
             let mut out = std::fs::OpenOptions::new()
@@ -455,6 +466,9 @@ pub fn repair_set(
         }
     }
 
+    if std::env::var("PAR2_TIME").is_ok() {
+        eprintln!("[time] write phase: {:?}", write_start.elapsed());
+    }
     Ok(report)
 }
 
@@ -466,11 +480,10 @@ fn read_block(source: &Path, offset: u64, len: usize) -> std::io::Result<Vec<u8>
     Ok(data)
 }
 
-/// md5 of the whole file, streaming.
+/// md5 of the whole file, streaming, through the hardware-ported Md5Ctx.
 fn verify_file_hash(path: &Path, size: u64, expect: &[u8; 16]) -> std::io::Result<bool> {
-    use md5::Digest;
     let mut f = File::open(path)?;
-    let mut h = md5::Md5::new();
+    let mut h = parpar_hasher::md5::Md5Ctx::new();
     let mut buf = vec![0u8; 1 << 20];
     let mut remaining = size;
     while remaining > 0 {
@@ -482,8 +495,7 @@ fn verify_file_hash(path: &Path, size: u64, expect: &[u8; 16]) -> std::io::Resul
         h.update(&buf[..n]);
         remaining -= n as u64;
     }
-    let got: [u8; 16] = h.finalize().into();
-    Ok(&got == expect)
+    Ok(&h.finish() == expect)
 }
 
 /// Choose the output path for a target file: unicode name preferred,

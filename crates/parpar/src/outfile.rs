@@ -152,10 +152,26 @@ impl Par2OutFile {
             for p in &mut self.packets[pkt_i..write_to] {
                 wbufs.append(&mut p.take_data());
             }
-            Ok((WriteJob::Writev { fd, pos, bufs: wbufs, name }, write_to - pkt_i))
+            Ok((
+                WriteJob::Writev {
+                    fd,
+                    pos,
+                    bufs: wbufs,
+                    name,
+                },
+                write_to - pkt_i,
+            ))
         } else {
             let bufs = self.packets[pkt_i].take_data();
-            Ok((WriteJob::Writes { fd, pos, bufs, name }, 1))
+            Ok((
+                WriteJob::Writes {
+                    fd,
+                    pos,
+                    bufs,
+                    name,
+                },
+                1,
+            ))
         }
     }
 

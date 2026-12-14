@@ -111,8 +111,7 @@ pub fn file_info(
     // the same order and applies that selection deterministically.
     let _ = concurrency; // parallelism is a JS-invisible implementation detail
     let mut results = Vec::new();
-    scan_level(files, recurse, skip_symlinks, &progress, &mut results)
-        .map(|_| results)
+    scan_level(files, recurse, skip_symlinks, &progress, &mut results).map(|_| results)
 }
 
 /// One scanFiles() recursion level: scan entries in input order, then
@@ -466,7 +465,10 @@ fn scan_error_simulation(items: &[SimItem]) -> Option<String> {
             }
             Op::Open { level, idx } => {
                 let fail = match &levels[level].items[idx] {
-                    SimItem::Leaf { error: Some((step, text)), .. } if *step == 2 => Some(text.clone()),
+                    SimItem::Leaf {
+                        error: Some((step, text)),
+                        ..
+                    } if *step == 2 => Some(text.clone()),
                     _ => None,
                 };
                 if let Some(text) = fail {
@@ -477,7 +479,10 @@ fn scan_error_simulation(items: &[SimItem]) -> Option<String> {
             }
             Op::Read { level, idx } => {
                 let fail = match &levels[level].items[idx] {
-                    SimItem::Leaf { error: Some((step, text)), .. } if *step >= 3 => Some(text.clone()),
+                    SimItem::Leaf {
+                        error: Some((step, text)),
+                        ..
+                    } if *step >= 3 => Some(text.clone()),
                     _ => None,
                 };
                 if let Some(text) = fail {

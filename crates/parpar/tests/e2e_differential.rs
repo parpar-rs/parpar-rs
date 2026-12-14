@@ -92,7 +92,10 @@ fn assert_same_outcome(
             }
         }
         (Err(a), Err(b)) => {
-            assert_eq!(a, b, "{case}: error text differs: FFI `{a}` vs native `{b}`")
+            assert_eq!(
+                a, b,
+                "{case}: error text differs: FFI `{a}` vs native `{b}`"
+            )
         }
         (a, b) => panic!(
             "{case}: outcome mismatch: FFI {:?} vs native {:?}",

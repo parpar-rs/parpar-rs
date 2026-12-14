@@ -8,11 +8,11 @@
 //! streams over equal-length regions.
 
 pub mod crc32;
-mod md5;
-#[cfg(target_arch = "aarch64")]
-mod md5_neon;
+pub mod md5;
 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
 mod md5_aarch64;
+#[cfg(target_arch = "aarch64")]
+mod md5_neon;
 mod md5mb;
 
 use crc32::{crc_zero_pad, Crc32};

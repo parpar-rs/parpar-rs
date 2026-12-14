@@ -21,5 +21,5 @@ pub mod readers;
 pub mod repair;
 pub mod scan;
 pub mod sysinfo;
-pub mod verify;
 pub mod throttle;
+pub mod verify;

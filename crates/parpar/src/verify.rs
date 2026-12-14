@@ -88,6 +88,62 @@ fn candidate_paths(base: &Path, stored: &[u8], unicode: &Option<String>) -> Vec<
     out
 }
 
+/// Result of aligned verification: per-slice match flags plus whether
+/// the whole-file MD5 matched.
+pub struct AlignedVerify {
+    pub per_slice: Vec<bool>,
+    pub file_md5_match: bool,
+}
+
+/// Fast path: verify a file that exists at its target location with the
+/// correct size, using aligned per-slice hashing through the SIMD lane
+/// hasher (Md5X2 + clmul CRC) - no sliding window. Returns None when the
+/// file cannot be processed this way (wrong size etc).
+pub fn verify_file_aligned(
+    path: &Path,
+    slice_size: u64,
+    ifsc_entries: &[([u8; 16], u32)],
+    file_len: u64,
+    expect_md5: &[u8; 16],
+) -> std::io::Result<Option<AlignedVerify>> {
+    use parpar_backend::HasherInput;
+    use parpar_hasher::NativeHasherInput;
+
+    let actual_len = std::fs::metadata(path)?.len();
+    if actual_len != file_len {
+        return Ok(None);
+    }
+    let num_slices = ifsc_entries.len();
+    let block_out = vec![0u8; num_slices * 20].into_boxed_slice();
+    let mut hasher = NativeHasherInput::new(slice_size, block_out);
+    let mut file = std::fs::File::open(path)?;
+    let mut buf = vec![0u8; 4 << 20];
+    loop {
+        let n = std::io::Read::read(&mut file, &mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher
+            .update(&buf[..n])
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.message))?;
+    }
+    let mut file_md5 = [0u8; 16];
+    let block_out = hasher
+        .end(&mut file_md5)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.message))?;
+    let mut per_slice = Vec::with_capacity(num_slices);
+    for (i, &(md5, crc)) in ifsc_entries.iter().enumerate() {
+        let rec = &block_out[i * 20..i * 20 + 20];
+        let got_md5: [u8; 16] = rec[..16].try_into().unwrap();
+        let got_crc = u32::from_le_bytes(rec[16..20].try_into().unwrap());
+        per_slice.push(got_md5 == md5 && got_crc == crc);
+    }
+    Ok(Some(AlignedVerify {
+        per_slice,
+        file_md5_match: &file_md5 == expect_md5,
+    }))
+}
+
 /// Scan everything and build the verification result. `scan_extra` files
 /// are additional paths to search for displaced blocks (par2cmdline scans
 /// all files in the directory; callers pass the directory listing here).
@@ -109,43 +165,155 @@ pub fn verify_set(
     }
     let total_slices = offset;
 
-    // partition scan targets: named files first (cheap chaining when
-    // intact), then extras for displaced data
-    let mut scan_jobs: Vec<(PathBuf, bool)> = Vec::new(); // (path, is_named_target)
+    // phase 1: aligned fast-path verification of named files present at
+    // their target location with correct size - parallel across files,
+    // SIMD lane hashing, no sliding window. Files that fail any slice fall
+    // back to the sliding scan in phase 2.
     let mut file_locations: HashMap<[u8; 16], PathBuf> = HashMap::new();
+    struct AlignedJob {
+        id: [u8; 16],
+        path: PathBuf,
+    }
+    let mut aligned_jobs: Vec<AlignedJob> = Vec::new();
     for id in &set.main_file_ids {
-        let Some(desc) = set.files.get(id) else { continue };
-        let mut found_path = None;
+        let Some(desc) = set.files.get(id) else {
+            continue;
+        };
         for cand in candidate_paths(base_dir, &desc.name, &desc.unicode_name) {
             if cand.is_file() {
-                found_path = Some(cand);
+                file_locations.insert(*id, cand.clone());
+                aligned_jobs.push(AlignedJob {
+                    id: *id,
+                    path: cand,
+                });
                 break;
             }
         }
-        if let Some(p) = found_path {
-            file_locations.insert(*id, p.clone());
-            scan_jobs.push((p, true));
-        }
-    }
-    // extra scan sources, skipping ones already queued
-    for extra in scan_extra {
-        if !scan_jobs.iter().any(|(p, _)| p == extra) {
-            scan_jobs.push((extra.clone(), false));
-        }
     }
 
-    // scan each file once, keeping the source path for in-place tests
-    let mut per_source: Vec<(PathBuf, Vec<FoundBlock>)> = Vec::new();
-    for (path, _) in &scan_jobs {
-        if let Ok(outcome) = scan_file(path, &index) {
-            per_source.push((path.clone(), outcome.found));
-        }
-    }
-
-    // assign blocks to slices: first finder wins. Named targets scan first,
-    // so in-place data beats displaced copies; within one file the scan
-    // order is positional
     let mut assigned: HashMap<([u8; 16], u32), SliceLocation> = HashMap::new();
+    let mut needs_scan: Vec<PathBuf> = Vec::new();
+    // parallel aligned verification: one thread per file (file counts are
+    // small; IO is the shared bottleneck anyway)
+    let aligned_results: Vec<([u8; 16], PathBuf, Option<AlignedVerify>)> = {
+        let mut results = Vec::new();
+        std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for job in aligned_jobs {
+                let set_ref = set;
+                handles.push(scope.spawn(move || {
+                    let desc = &set_ref.files[&job.id];
+                    let empty = Vec::new();
+                    let ifsc = set_ref
+                        .ifsc
+                        .get(&job.id)
+                        .map(|e| &e.entries)
+                        .unwrap_or(&empty);
+                    let r = verify_file_aligned(
+                        &job.path,
+                        set_ref.slice_size,
+                        ifsc,
+                        desc.size,
+                        &desc.md5,
+                    )
+                    .ok()
+                    .flatten();
+                    (job.id, job.path.clone(), r)
+                }));
+            }
+            for h in handles {
+                results.push(
+                    h.join()
+                        .unwrap_or_else(|_| panic!("aligned verify worker panicked")),
+                );
+            }
+        });
+        results
+    };
+
+    // slices verified in the aligned pass plus per-file scan skip ranges
+    let mut scan_skip: HashMap<PathBuf, Vec<(u64, u64)>> = HashMap::new();
+    for (id, path, result) in aligned_results {
+        if let Some(av) = result {
+            let desc = &set.files[&id];
+            // assign matched slices in place and build contiguous skip
+            // ranges over verified regions
+            let mut range_start: Option<u64> = None;
+            for (idx, &matched) in av.per_slice.iter().enumerate() {
+                let slice_off = idx as u64 * set.slice_size;
+                let slice_end = slice_off + std::cmp::min(set.slice_size, desc.size - slice_off);
+                if matched {
+                    assigned.insert(
+                        (id, idx as u32),
+                        SliceLocation {
+                            state: SliceState::InPlace,
+                            source: path.clone(),
+                            offset: slice_off,
+                            len: (slice_end - slice_off) as usize,
+                        },
+                    );
+                    if range_start.is_none() {
+                        range_start = Some(slice_off);
+                    }
+                } else if let Some(s) = range_start.take() {
+                    scan_skip
+                        .entry(path.clone())
+                        .or_default()
+                        .push((s, slice_off));
+                }
+            }
+            if let Some(s) = range_start {
+                scan_skip
+                    .entry(path.clone())
+                    .or_default()
+                    .push((s, desc.size));
+            }
+            if !av.per_slice.iter().all(|&m| m) {
+                needs_scan.push(path);
+            }
+        } else {
+            // not aligned-verifiable: full sliding scan
+            needs_scan.push(path);
+        }
+    }
+
+    // phase 2: sliding scan for damaged/foreign/extra files, in parallel
+    let mut scan_targets: Vec<PathBuf> = needs_scan;
+    for extra in scan_extra {
+        let already = scan_targets.iter().any(|p| p == extra)
+            || assigned.values().any(|l| paths_equal(&l.source, extra));
+        if !already {
+            scan_targets.push(extra.clone());
+        }
+    }
+    // exclude fully-verified files from extras by path
+    scan_targets.retain(|p| {
+        !assigned
+            .values()
+            .any(|l| l.state == SliceState::InPlace && paths_equal(&l.source, p))
+    });
+
+    let mut per_source: Vec<(PathBuf, Vec<FoundBlock>)> = Vec::new();
+    {
+        let results: Vec<(PathBuf, Vec<FoundBlock>)> = std::thread::scope(|scope| {
+            let mut handles = Vec::new();
+            for path in scan_targets {
+                let index_ref = &index;
+                let skip = scan_skip.get(&path).cloned().unwrap_or_default();
+                handles.push(scope.spawn(move || {
+                    let found = crate::scan::scan_file_skipping(&path, index_ref, skip)
+                        .map(|o| o.found)
+                        .unwrap_or_default();
+                    (path, found)
+                }));
+            }
+            handles.into_iter().filter_map(|h| h.join().ok()).collect()
+        });
+        per_source = results;
+    }
+
+    // assign scanned blocks: first finder wins. scanned files are ordered
+    // damaged-named-targets first, extras after
     for (source, found) in &per_source {
         for f in found {
             let key = (f.file_id, f.slice_index);
@@ -180,8 +348,12 @@ pub fn verify_set(
     let mut missing_slices = 0u64;
     let mut displaced_slices = 0u64;
     for id in &set.main_file_ids {
-        let Some(desc) = set.files.get(id) else { continue };
-        let Some(ifsc) = set.ifsc.get(id) else { continue };
+        let Some(desc) = set.files.get(id) else {
+            continue;
+        };
+        let Some(ifsc) = set.ifsc.get(id) else {
+            continue;
+        };
         let mut slices = Vec::with_capacity(ifsc.entries.len());
         let mut missing = 0usize;
         let mut displaced = 0usize;

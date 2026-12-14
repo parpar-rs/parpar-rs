@@ -151,7 +151,10 @@ fn md5_of(data: &[u8]) -> [u8; 16] {
 /// `validate_recovery_md5`: when false (the default), recovery-slice packet
 /// MD5s are not verified at scan time - validating them means reading the
 /// full recovery payload, which verify-only operations should not pay for.
-pub fn scan_file(path: &Path, validate_recovery_md5: bool) -> Result<Vec<PacketHeader>, ParseError> {
+pub fn scan_file(
+    path: &Path,
+    validate_recovery_md5: bool,
+) -> Result<Vec<PacketHeader>, ParseError> {
     let mut file = File::open(path)?;
     let file_len = file.metadata()?.len();
     let mut data = Vec::new();
@@ -171,7 +174,11 @@ pub fn scan_buffer(data: &[u8], _file_len: u64, validate_recovery_md5: bool) -> 
         if at + PKT_HEADER_SIZE > data.len() {
             break;
         }
-        match validate_header(&data[at..], data.len() as u64 - at as u64, validate_recovery_md5) {
+        match validate_header(
+            &data[at..],
+            data.len() as u64 - at as u64,
+            validate_recovery_md5,
+        ) {
             Some(h) => {
                 let len = h.length as usize;
                 out.push(PacketHeader {
@@ -309,7 +316,9 @@ fn merge_packet(
             let crc = u32::from_le_bytes(chunk[16..20].try_into().unwrap());
             entries.push((md5, crc));
         }
-        set.ifsc.entry(file_id).or_insert(IfscEntry { file_id, entries });
+        set.ifsc
+            .entry(file_id)
+            .or_insert(IfscEntry { file_id, entries });
     } else if ty == TYPE_RECVSLIC {
         if header.length < RECOVERY_DATA_OFFSET {
             return Ok(());

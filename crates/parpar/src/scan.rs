@@ -26,7 +26,11 @@ const fn make_crc_table() -> [u32; 256] {
         let mut c = i as u32;
         let mut k = 0;
         while k < 8 {
-            c = if c & 1 != 0 { (c >> 1) ^ CRC_POLY } else { c >> 1 };
+            c = if c & 1 != 0 {
+                (c >> 1) ^ CRC_POLY
+            } else {
+                c >> 1
+            };
             k += 1;
         }
         t[i] = c;
@@ -105,19 +109,25 @@ pub fn crc_slide_char(crc: u32, ch_new: u8, ch_old: u8, windowtable: &[u32; 256]
 }
 
 /// Standard one-shot crc32 (zlib semantics, complemented), zero-padded to
-/// `padded_len` total bytes.
+/// `padded_len` total bytes. Uses the SIMD clmul/ARM engine when available.
 pub fn crc32_zero_padded(data: &[u8], padded_len: usize) -> u32 {
-    let mut c = 0xFFFF_FFFFu32;
-    for &b in data {
-        c = CRC_TABLE[((c ^ b as u32) & 0xff) as usize] ^ (c >> 8);
-    }
-    let raw = !c;
+    let raw = crc32_fast(data);
     let extra = padded_len - data.len();
     if extra == 0 {
         raw
     } else {
         parpar_hasher::crc32::crc_zero_pad(raw, extra as u64)
     }
+}
+
+/// One-shot crc32 through the hardware-accelerated Crc32 engine.
+pub fn crc32_fast(data: &[u8]) -> u32 {
+    let mut c = parpar_hasher::crc32::Crc32::new();
+    let blocks = data.len() / 64 * 64;
+    if blocks > 0 {
+        c.update(&data[..blocks]);
+    }
+    c.finish(&data[blocks..])
 }
 
 // ---------- block index ----------
@@ -187,12 +197,35 @@ pub fn scan_file(path: &Path, index: &BlockIndex) -> std::io::Result<ScanOutcome
     scan_reader(&mut file, file_size, index)
 }
 
+/// Scan with verified regions skipped: byte ranges already confirmed
+/// in-place by aligned verification are jumped over without hashing or
+/// sliding. The scan still covers gap regions byte-wise, so shifted data
+/// remains recoverable there.
+pub fn scan_file_skipping(
+    path: &Path,
+    index: &BlockIndex,
+    skip: Vec<(u64, u64)>,
+) -> std::io::Result<ScanOutcome> {
+    let mut file = File::open(path)?;
+    let file_size = file.metadata()?.len();
+    scan_reader_impl(&mut file, file_size, index, skip)
+}
+
 /// Core scan over any readable+seekable source. `file_size` must be the
 /// exact stream length.
 pub fn scan_reader(
     file: &mut File,
     file_size: u64,
     index: &BlockIndex,
+) -> std::io::Result<ScanOutcome> {
+    scan_reader_impl(file, file_size, index, Vec::new())
+}
+
+fn scan_reader_impl(
+    file: &mut File,
+    file_size: u64,
+    index: &BlockIndex,
+    skip: Vec<(u64, u64)>,
 ) -> std::io::Result<ScanOutcome> {
     let slice_size = index.slice_size as usize;
     let windowtable = generate_window_table(index.slice_size);
@@ -207,6 +240,7 @@ pub fn scan_reader(
         file_md5: Md5::new(),
         md5_16k: Md5::new(),
         hashed: 0,
+        skip,
     };
     scanner.run(index)
 }
@@ -224,6 +258,8 @@ struct Scanner<'a> {
     md5_16k: Md5,
     /// Absolute bytes hashed into file_md5 so far.
     hashed: u64,
+    /// Sorted byte ranges to jump over (aligned-verified regions).
+    skip: Vec<(u64, u64)>,
 }
 
 impl<'a> Scanner<'a> {
@@ -258,11 +294,17 @@ impl<'a> Scanner<'a> {
         }
         // fill forward up to buffer capacity
         let cap = self.buf.len() - self.buf_len;
-        let want = std::cmp::min(cap as u64, self.file_size.saturating_sub(self.buf_start + self.buf_len as u64));
+        let want = std::cmp::min(
+            cap as u64,
+            self.file_size
+                .saturating_sub(self.buf_start + self.buf_len as u64),
+        );
         if want > 0 {
             let at = self.buf_start + self.buf_len as u64;
             self.file.seek(SeekFrom::Start(at))?;
-            let n = self.file.read(&mut self.buf[self.buf_len..self.buf_len + want as usize])?;
+            let n = self
+                .file
+                .read(&mut self.buf[self.buf_len..self.buf_len + want as usize])?;
             // inline stream-hash update so borrowck can split buf/hashers
             if at == self.hashed {
                 let region = &self.buf[self.buf_len..self.buf_len + n];
@@ -302,8 +344,9 @@ impl<'a> Scanner<'a> {
     }
 
     fn window_md5(&self, pos: u64) -> [u8; 16] {
+        use parpar_hasher::md5::Md5Ctx;
         let data = self.window_bytes(pos);
-        let mut h = Md5::new();
+        let mut h = Md5Ctx::new();
         h.update(data);
         // zero padding to full slice size
         let pad = self.slice_size - data.len();
@@ -316,7 +359,7 @@ impl<'a> Scanner<'a> {
                 left -= take;
             }
         }
-        h.finalize().into()
+        h.finish()
     }
 
     fn run(&mut self, index: &BlockIndex) -> std::io::Result<ScanOutcome> {
@@ -328,6 +371,26 @@ impl<'a> Scanner<'a> {
         let mut crc = self.fresh_window_crc(0);
         let mut pos = 0u64;
         while pos < self.file_size {
+            // jump over aligned-verified regions: no hashing, no sliding.
+            // the stream hashes cannot cover skipped bytes, but scan-level
+            // file hashes are only used for rename detection where partial
+            // coverage is pointless anyway - see note in outcome()
+            let mut jumped = false;
+            for &(s, e) in &self.skip {
+                if pos >= s && pos < e {
+                    pos = e;
+                    jumped = true;
+                    break;
+                }
+            }
+            if jumped {
+                if pos >= self.file_size {
+                    break;
+                }
+                self.ensure(pos)?;
+                crc = self.fresh_window_crc(pos);
+                continue;
+            }
             // ensure window data available
             self.ensure(pos)?;
             if let Some(targets) = index.by_crc.get(&crc) {

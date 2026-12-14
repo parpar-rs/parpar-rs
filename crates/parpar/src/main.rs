@@ -22,9 +22,7 @@ const HELP_FULL: &str = include_str!("../../../help-full.txt");
 /// JS `console.error` writes the message + '\n' to stderr.
 fn stderr_line(s: &str) {
     let mut e = std::io::stderr().lock();
-    parpar::present::note_write_failure(
-        e.write_all(s.as_bytes()).and_then(|_| e.write_all(b"\n")),
-    );
+    parpar::present::note_write_failure(e.write_all(s.as_bytes()).and_then(|_| e.write_all(b"\n")));
 }
 
 /// Process exit funnel for success paths. If any stdout/stderr write

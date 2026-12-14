@@ -373,7 +373,7 @@ pub struct GenOpts {
     pub output_base: String,                     // ''
     pub min_slice_size: Option<SpecTerm>,        // null
     pub max_slice_size: Option<SpecTerm>,        // null
-    pub slice_size_multiple: Option<f64>,         // 4; None = JS false (unparseable)
+    pub slice_size_multiple: Option<f64>,        // 4; None = JS false (unparseable)
     pub recovery_slices: SpecExpr,               // {slices:0}
     pub min_recovery_slices: Option<SpecExpr>,   // null
     pub max_recovery_slices: Option<SpecExpr>,   // {slices:65536}
@@ -759,8 +759,7 @@ impl<C: GfCtx> Par2Gen<C> {
 
         // ---- complex sliceSize definitions (lines 322-465) ----
         let ss_unit = slice_size_def.unit;
-        let mut slice_size =
-            calc_num_input_slices(slice_size_def, files, total_size, ssm)?;
+        let mut slice_size = calc_num_input_slices(slice_size_def, files, total_size, ssm)?;
         if slice_size >= 0.0 && slice_size % ssm != 0.0 {
             return Err(format!(
                 "Slice size ({}) is not a multiple of {}",

@@ -356,8 +356,7 @@ fn cli_chunked_backpressure_does_not_deadlock() {
         } else {
             2
         };
-        let deadline =
-            std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(timeout_secs);
         let status = loop {
             if let Some(st) = child.try_wait().unwrap() {
                 break Some(st);
@@ -454,7 +453,13 @@ fn cli_filesize_limit_does_not_kill_process() {
         .unwrap();
     // exit 1 through the EFBIG error path - never a signal death (None
     // means killed by signal; 25 is SIGXFSZ)
-    assert_eq!(out.status.code(), Some(1), "status: {:?} stderr: {}", out.status, String::from_utf8_lossy(&out.stderr));
+    assert_eq!(
+        out.status.code(),
+        Some(1),
+        "status: {:?} stderr: {}",
+        out.status,
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(
         String::from_utf8_lossy(&out.stderr).contains("EFBIG"),
         "missing EFBIG error: {}",
@@ -524,7 +529,14 @@ fn cli_error_precedence_pairs() {
         ),
         // bad method beats exponent conflict
         (
-            vec!["--recovery-exponents", "1,2", "-r", "2", "--hash-method", "zzbad"],
+            vec![
+                "--recovery-exponents",
+                "1,2",
+                "-r",
+                "2",
+                "--hash-method",
+                "zzbad",
+            ],
             false,
             "Unknown method",
         ),
@@ -536,7 +548,14 @@ fn cli_error_precedence_pairs() {
         ),
         // exponent conflict beats missing input list
         (
-            vec!["--recovery-exponents", "1,2", "-r", "2", "-i", "nosuchlist.txt"],
+            vec![
+                "--recovery-exponents",
+                "1,2",
+                "-r",
+                "2",
+                "-i",
+                "nosuchlist.txt",
+            ],
             false,
             "cannot be used with `--recovery-slices`",
         ),
@@ -562,7 +581,11 @@ fn cli_error_precedence_pairs() {
             .iter()
             .map(|s| s.to_string())
             .collect();
-        argv.push(if noscan { "nodirxyz/".into() } else { "in/".into() });
+        argv.push(if noscan {
+            "nodirxyz/".into()
+        } else {
+            "in/".into()
+        });
         argv.extend(extra.iter().map(|s| s.to_string()));
         let out = std::process::Command::new(&rust_bin)
             .args(&argv)
@@ -596,8 +619,14 @@ fn cli_slice_size_multiple_error_renders_false() {
     std::fs::write(dir.join("in/a.bin"), vec![0x61u8; 100]).unwrap();
 
     for (val, expect) in [
-        ("zzbad", "Slice size multiple (false) must be a multiple of 4"),
-        ("1.5x", "Slice size multiple (false) must be a multiple of 4"),
+        (
+            "zzbad",
+            "Slice size multiple (false) must be a multiple of 4",
+        ),
+        (
+            "1.5x",
+            "Slice size multiple (false) must be a multiple of 4",
+        ),
         ("0", "Slice size multiple (0) must be a multiple of 4"),
         ("5", "Slice size multiple (5) must be a multiple of 4"),
     ] {
@@ -650,7 +679,9 @@ fn cli_stdout_epipe_completes_generation() {
 
     // reference output with stdout intact
     let ok = std::process::Command::new(&rust_bin)
-        .args(["--json", "-q", "-O", "-o", "out", "-s", "1K", "-r", "4", "in/"])
+        .args([
+            "--json", "-q", "-O", "-o", "out", "-s", "1K", "-r", "4", "in/",
+        ])
         .current_dir(&dir)
         .output()
         .unwrap();
@@ -681,7 +712,9 @@ fn cli_stdout_epipe_completes_generation() {
     let w = unsafe { std::fs::File::from_raw_fd(fds[1]) };
     unsafe { libc::close(fds[0]) };
     let out = std::process::Command::new(&rust_bin)
-        .args(["--json", "-q", "-O", "-o", "out", "-s", "1K", "-r", "4", "in/"])
+        .args([
+            "--json", "-q", "-O", "-o", "out", "-s", "1K", "-r", "4", "in/",
+        ])
         .current_dir(&dir)
         .stdout(w)
         .stderr(std::process::Stdio::piped())
@@ -705,7 +738,10 @@ fn cli_stdout_epipe_completes_generation() {
         })
         .collect();
     got.sort();
-    assert_eq!(got, reference, "generation output must be complete and valid");
+    assert_eq!(
+        got, reference,
+        "generation output must be complete and valid"
+    );
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
         err.contains("Error: write EPIPE"),
@@ -781,7 +817,15 @@ fn cli_proc_list_error_format() {
 
     let out = std::process::Command::new(&rust_bin)
         .args([
-            "-q", "-O", "-o", "out", "-s", "1K", "-r", "2", "-i",
+            "-q",
+            "-O",
+            "-o",
+            "out",
+            "-s",
+            "1K",
+            "-r",
+            "2",
+            "-i",
             "proc://false",
         ])
         .current_dir(&dir)
@@ -803,7 +847,15 @@ fn cli_proc_list_error_format() {
     // a missing command carries the shell's own stderr, prefixed `/bin/sh:`
     let out = std::process::Command::new(&rust_bin)
         .args([
-            "-q", "-O", "-o", "out", "-s", "1K", "-r", "2", "-i",
+            "-q",
+            "-O",
+            "-o",
+            "out",
+            "-s",
+            "1K",
+            "-r",
+            "2",
+            "-i",
             "proc://definitely-missing-cmd-xyz",
         ])
         .current_dir(&dir)
@@ -819,7 +871,15 @@ fn cli_proc_list_error_format() {
     // maxBuffer breach reports the RangeError constructor and code
     let out = std::process::Command::new(&rust_bin)
         .args([
-            "-q", "-O", "-o", "out", "-s", "1K", "-r", "2", "-i",
+            "-q",
+            "-O",
+            "-o",
+            "out",
+            "-s",
+            "1K",
+            "-r",
+            "2",
+            "-i",
             "proc://yes | head -c 34000000",
         ])
         .current_dir(&dir)
@@ -827,7 +887,9 @@ fn cli_proc_list_error_format() {
         .unwrap();
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
-        err.starts_with("RangeError [ERR_CHILD_PROCESS_STDIO_MAXBUFFER]: stdout maxBuffer length exceeded"),
+        err.starts_with(
+            "RangeError [ERR_CHILD_PROCESS_STDIO_MAXBUFFER]: stdout maxBuffer length exceeded"
+        ),
         "expected RangeError-prefixed maxBuffer failure, got: {}",
         err
     );
@@ -861,8 +923,17 @@ fn cli_scan_error_mixed_costs() {
 
     let out = std::process::Command::new(&rust_bin)
         .args([
-            "-q", "-O", "-o", "out", "-s", "1K", "-r", "2",
-            "in/ok.bin", "in/noperm.bin", "m1",
+            "-q",
+            "-O",
+            "-o",
+            "out",
+            "-s",
+            "1K",
+            "-r",
+            "2",
+            "in/ok.bin",
+            "in/noperm.bin",
+            "m1",
         ])
         .current_dir(&dir)
         .output()
@@ -906,8 +977,20 @@ fn cli_scan_dir_releases_slot_early() {
 
     let out = std::process::Command::new(&rust_bin)
         .args([
-            "-q", "-O", "-o", "out", "-s", "1K", "-r", "2",
-            "in", "ok.bin", "ok.bin", "ok.bin", "missing-aa", "missing-mm",
+            "-q",
+            "-O",
+            "-o",
+            "out",
+            "-s",
+            "1K",
+            "-r",
+            "2",
+            "in",
+            "ok.bin",
+            "ok.bin",
+            "ok.bin",
+            "missing-aa",
+            "missing-mm",
         ])
         .current_dir(&dir)
         .output()
@@ -971,16 +1054,14 @@ fn cli_method_validation_precedes_input_scan() {
     std::fs::create_dir_all(dir.join("in")).unwrap();
     std::fs::write(dir.join("in/a.bin"), vec![0x61u8; 100]).unwrap();
 
-    for (flag, val) in [("--hash-method", "avx2"), ("--md5-method", "avx512f-cap")]
- {
+    for (flag, val) in [("--hash-method", "avx2"), ("--md5-method", "avx512f-cap")] {
         for inputs in [vec!["in/"], vec!["in"]] {
             // in/ scans fine, `in` (no slash, no -R) finds nothing - either
             // way the method error must be reported
-            let mut argv: Vec<String> =
-                ["-q", "-O", "-o", "out", "-s", "1K", "-r", "2"]
-                    .iter()
-                    .map(|s| s.to_string())
-                    .collect();
+            let mut argv: Vec<String> = ["-q", "-O", "-o", "out", "-s", "1K", "-r", "2"]
+                .iter()
+                .map(|s| s.to_string())
+                .collect();
             argv.extend(inputs.iter().map(|s| s.to_string()));
             argv.push(flag.into());
             argv.push(val.into());
@@ -1111,14 +1192,7 @@ fn cli_recovery_specs() {
             .current_dir(&dir)
             .output()
             .unwrap();
-        assert_cli_outputs_identical(
-            &dir,
-            "js",
-            "rs",
-            &js_out,
-            &rs_out,
-            &format!("-r{rspec}"),
-        );
+        assert_cli_outputs_identical(&dir, "js", "rs", &js_out, &rs_out, &format!("-r{rspec}"));
         // clean up for the next spec iteration
         for ent in std::fs::read_dir(&dir).unwrap() {
             let p = ent.unwrap().path();
@@ -1332,7 +1406,10 @@ fn pipeline_perf_smoke() {
         eprintln!("debug build - skipping pipeline perf smoke");
         return;
     }
-    if std::env::var("PARPAR_PERF").map(|v| v == "0").unwrap_or(false) {
+    if std::env::var("PARPAR_PERF")
+        .map(|v| v == "0")
+        .unwrap_or(false)
+    {
         eprintln!("PARPAR_PERF=0 - skipping pipeline perf smoke");
         return;
     }
