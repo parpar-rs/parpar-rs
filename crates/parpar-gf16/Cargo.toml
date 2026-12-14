@@ -3,10 +3,12 @@ name = "parpar-gf16"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+version = "0.7.3"
+repository.workspace = true
 description = "Native Rust GF(2^16) framework and kernels for ParPar"
 
 [dependencies]
-parpar-backend = { path = "../parpar-backend" }
+parpar-backend = { version = "0.7.3", path = "../parpar-backend" }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

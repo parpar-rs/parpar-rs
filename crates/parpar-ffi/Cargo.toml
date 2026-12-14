@@ -3,6 +3,7 @@ name = "parpar-ffi"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+publish = false
 description = "Safe adapter implementing parpar-backend over the C++ FFI shim"
 
 [dependencies]

@@ -4,16 +4,20 @@ version = "0.7.3"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
+repository.workspace = true
+readme = "../../README.md"
+keywords = ["par2", "parity-archive", "usenet", "reed-solomon", "error-correction"]
+categories = ["encoding", "command-line-utilities"]
 description = "High performance multi-threaded PAR2 creation tool"
 default-run = "parpar"
 
 [dependencies]
 libc = "0.2.191"
 md-5 = "0.11.0"
-parpar-backend = { path = "../parpar-backend" }
-parpar-gf16 = { path = "../parpar-gf16" }
-parpar-ocl = { path = "../parpar-ocl" }
-parpar-hasher = { path = "../parpar-hasher" }
+parpar-backend = { version = "0.7.3", path = "../parpar-backend" }
+parpar-gf16 = { version = "0.7.3", path = "../parpar-gf16" }
+parpar-ocl = { version = "0.7.3", path = "../parpar-ocl" }
+parpar-hasher = { version = "0.7.3", path = "../parpar-hasher" }
 serde_json = { version = "1.0.154", features = ["preserve_order", "float_roundtrip"] }
 memchr = "=2.8.3"
 
