@@ -294,17 +294,23 @@ fn run_verify(args: &CompatArgs, repair: bool) -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
-    if args.rename_only {
-        // rename-only mode: scanning already ran; no reconstruction is
-        // attempted, so misplaced-but-found files are the only fixable ones.
-        // our scan+write pipeline performs renames as part of repair, so a
-        // pure rename pass is approximated by refusing reconstruction here.
+    let verification_owned;
+    let verification = if args.rename_only {
+        // rename-only mode: files whose data is fully present somewhere get
+        // their displaced blocks copied back into place; files with truly
+        // missing slices are skipped entirely (no reconstruction)
+        verification_owned = parpar::repair::filter_rename_only(&verification);
+        &verification_owned
+    } else {
+        &verification
+    };
+    if args.rename_only && !verification.repair_needed() {
         if !quiet {
-            println!("Rename-only mode: no reconstruction performed.");
+            println!("Nothing to rename.");
         }
         return ExitCode::SUCCESS;
     }
-    match repair_set(&set, &verification, &base_dir) {
+    match repair_set(&set, verification, &base_dir) {
         Ok(report) => {
             if report.files_repaired.is_empty() && verification.missing_slices > 0 {
                 if !silent {

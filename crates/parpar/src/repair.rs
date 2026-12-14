@@ -79,6 +79,59 @@ struct FeedInput {
 /// Reconstruct all missing slices and rewrite damaged files.
 ///
 /// `verification` must be the fresh result of verify_set for `set`.
+
+/// Rename-only mode (-O): produce a verification copy in which any file
+/// with truly missing slices is treated as untouchable - par2cmdline skips
+/// such files entirely, only renaming/copying files whose data is fully
+/// present somewhere. Files whose slices are all found keep their state,
+/// so displaced-block copies (the rename fix) still happen.
+pub fn filter_rename_only(v: &VerificationResult) -> VerificationResult {
+    use crate::verify::{FileVerification, SliceLocation, SliceState};
+    let mut files = Vec::new();
+    let mut displaced_total = 0u64;
+    for fv in &v.files {
+        let has_missing = fv.slices.iter().any(|s| s.state == SliceState::Missing);
+        let slices: Vec<SliceLocation> = fv
+            .slices
+            .iter()
+            .map(|s| {
+                if has_missing {
+                    // frozen: neither reconstructed nor copied
+                    SliceLocation {
+                        state: SliceState::InPlace,
+                        source: s.source.clone(),
+                        offset: s.offset,
+                        len: s.len,
+                    }
+                } else {
+                    if s.state == SliceState::Displaced {
+                        displaced_total += 1;
+                    }
+                    SliceLocation {
+                        state: s.state,
+                        source: s.source.clone(),
+                        offset: s.offset,
+                        len: s.len,
+                    }
+                }
+            })
+            .collect();
+        files.push(FileVerification {
+            file_id: fv.file_id,
+            name: fv.name.clone(),
+            status: fv.status,
+            slices,
+            first_slice: fv.first_slice,
+        });
+    }
+    VerificationResult {
+        files,
+        total_slices: v.total_slices,
+        missing_slices: 0,
+        displaced_slices: displaced_total,
+    }
+}
+
 pub fn repair_set(
     set: &Par2Set,
     verification: &VerificationResult,
