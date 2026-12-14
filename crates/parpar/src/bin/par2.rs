@@ -17,7 +17,6 @@ use parpar::repair::{repair_set, RepairError};
 use parpar::verify::{verify_set, FileStatus, VerificationResult};
 
 // par2cmdline exit codes (libpar2.h Result enum)
-const E_SUCCESS: u8 = 0;
 const E_REPAIR_POSSIBLE: u8 = 1;
 const E_REPAIR_NOT_POSSIBLE: u8 = 2;
 const E_INVALID_ARGS: u8 = 3;

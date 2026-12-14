@@ -204,15 +204,11 @@ pub fn repair_set(
         }
 
         // invert, retrying with spare exponents when a pivot is degenerate
-        let mut matrix = None;
         let mut chosen: Vec<u16> = exponents[..num_missing].to_vec();
         let mut spare_idx = num_missing;
-        loop {
+        let matrix = loop {
             match RecMatrix::compute(&input_valid, &chosen) {
-                Ok(m) => {
-                    matrix = Some(m);
-                    break;
-                }
+                Ok(m) => break m,
                 Err(parpar_gf16::inv::InvertError::BadRecoveryRow(row)) => {
                     if spare_idx >= exponents.len() {
                         return Err(RepairError::InversionFailed);
@@ -223,8 +219,7 @@ pub fn repair_set(
                 }
                 Err(_) => return Err(RepairError::InversionFailed),
             }
-        }
-        let matrix = matrix.unwrap();
+        };
 
         // recovery inputs fed after all valid source inputs: the first
         // num_missing chosen exponents in sorted order

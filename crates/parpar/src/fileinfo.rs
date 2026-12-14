@@ -257,8 +257,6 @@ fn scan_error_simulation(items: &[SimItem]) -> Option<String> {
         return None;
     }
 
-    use std::collections::VecDeque;
-
     struct Level {
         items: Vec<SimItem>,
         next_queue: usize,
@@ -491,7 +489,7 @@ fn scan_error_simulation(items: &[SimItem]) -> Option<String> {
                     ops.push_back(Op::Close { level, idx });
                 }
             }
-            Op::Close { level, idx } => {
+            Op::Close { level, idx: _ } => {
                 complete_leaf!(level, None);
             }
         }
