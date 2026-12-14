@@ -247,7 +247,12 @@ pub fn verify_set(
         merged
     };
 
-    // slices verified in the aligned pass plus per-file scan skip ranges
+    // slices verified in the aligned pass plus per-file scan skip ranges.
+    // fully-verified files are tracked explicitly: they alone may be
+    // excluded from sliding scans, because a partially damaged file must
+    // still be searched for its own misplaced blocks (and for other
+    // files' displaced content)
+    let mut fully_verified: Vec<PathBuf> = Vec::new();
     let mut scan_skip: HashMap<PathBuf, Vec<(u64, u64)>> = HashMap::new();
     for (id, path, result) in aligned_results {
         if let Some(av) = result {
@@ -285,7 +290,9 @@ pub fn verify_set(
                     .or_default()
                     .push((s, desc.size));
             }
-            if !av.per_slice.iter().all(|&m| m) {
+            if av.per_slice.iter().all(|&m| m) {
+                fully_verified.push(path);
+            } else {
                 needs_scan.push(path);
             }
         } else {
@@ -311,18 +318,17 @@ pub fn verify_set(
     if any_incomplete {
         for extra in scan_extra {
             let already = scan_targets.iter().any(|p| p == extra)
-                || assigned.values().any(|l| paths_equal(&l.source, extra));
+                || fully_verified.iter().any(|fv| paths_equal(fv, extra));
             if !already {
                 scan_targets.push(extra.clone());
             }
         }
     }
-    // exclude fully-verified files from extras by path
-    scan_targets.retain(|p| {
-        !assigned
-            .values()
-            .any(|l| l.state == SliceState::InPlace && paths_equal(&l.source, p))
-    });
+    // exclude fully-verified files from extras by path - but never
+    // partially damaged targets: their scan is what finds misplaced
+    // blocks. the earlier any-in-place test here removed exactly the
+    // files scanning matters most for
+    scan_targets.retain(|p| !fully_verified.iter().any(|fv| paths_equal(fv, p)));
 
     // flat work-queue scan scheduling: all files are cut into segments of
     // ~32MB and distributed over exactly ncores workers via an atomic
