@@ -98,19 +98,16 @@ jobs:
           # normal edges.
           ! ldd target/release/parpar | grep -E 'libstdc\+\+|libuv'
           ! cargo tree --no-default-features --edges normal -p parpar | grep -E 'parpar-sys|parpar-ffi'
-      - name: generate + FORCE_FFI clean error
+      - name: generate smoke test
         run: |
           head -c 1M /dev/urandom > /tmp/in.bin
           ./target/release/parpar -q -s256K -r4 -o /tmp/noffi.par2 /tmp/in.bin
           test -f /tmp/noffi.par2
-          if PARPAR_FORCE_FFI=1 ./target/release/parpar -q -s256K -r4 -o /tmp/x.par2 /tmp/in.bin; then
-            echo "FORCE_FFI should fail on a no-ffi build" >&2; exit 1
-          fi
 
   # Full differential against the vendored C++ reference engine: the
-  # FFI oracle binary (PARPAR_FORCE_FFI) drives the same backend the
-  # original JavaScript implementation used, so byte-level parity is
-  # validated without a node runtime.
+  # oracle is linked in-process as a dev-dependency of the test suite
+  # (the same backend the original JavaScript implementation used), so
+  # byte-level parity is validated without a node runtime.
   oracle:
     name: e2e vs reference oracle
     runs-on: ubuntu-latest
@@ -125,8 +122,6 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 update
           sudo apt-get install -y libuv1-dev par2
       - name: cargo test --workspace
-        env:
-          PARPAR_FFI_BIN: ${{ github.workspace }}/target/release/parpar
         run: |
           cargo build --release -p parpar
           cargo test --workspace --release
