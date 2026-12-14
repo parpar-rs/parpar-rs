@@ -1,0 +1,35 @@
+{
+  "name": "parpar-rs",
+  "version": "0.0.0-PLACEHOLDER",
+  "description": "High performance PAR2 creation, verification and repair - drop-in replacement for the ParPar and par2cmdline-turbo CLIs",
+  "keywords": [
+    "par2",
+    "parity-archive",
+    "usenet",
+    "reed-solomon",
+    "error-correction"
+  ],
+  "homepage": "https://github.com/smeinecke/parpar-rs",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/smeinecke/parpar-rs.git"
+  },
+  "license": "CC0-1.0",
+  "bin": {
+    "parpar": "bin/parpar.js",
+    "par2": "bin/par2.js",
+    "par2create": "bin/par2create.js",
+    "par2verify": "bin/par2verify.js",
+    "par2repair": "bin/par2repair.js"
+  },
+  "optionalDependencies": {
+    "parpar-rs-linux-x64": "0.0.0-PLACEHOLDER",
+    "parpar-rs-linux-arm64": "0.0.0-PLACEHOLDER",
+    "parpar-rs-darwin-x64": "0.0.0-PLACEHOLDER",
+    "parpar-rs-darwin-arm64": "0.0.0-PLACEHOLDER",
+    "parpar-rs-win32-x64": "0.0.0-PLACEHOLDER"
+  },
+  "engines": {
+    "node": ">=14"
+  }
+}

@@ -223,6 +223,72 @@ jobs:
           key_passphrase: ${{ secrets.APT_SIGNING_KEY_PASSPHRASE }}
           skip_duplicates: true
 
+  npm:
+    # esbuild-style platform packages: five os/cpu-gated binary packages
+    # assembled from the freshly built release artifacts plus the main
+    # parpar-rs package whose JS bin shims dispatch into them. Runs on
+    # the artifacts in CI storage, not the release assets, so there is
+    # no race with the asset upload. npm refuses republishing an
+    # existing version; exactly that error is treated as a skip, so
+    # re-runs resume partial publishes.
+    name: publish npm packages
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TAG: ${{ github.event.release.tag_name || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: rust-bin-*
+          merge-multiple: true
+      - name: assemble packages
+        run: |
+          set -euo pipefail
+          VER=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/parpar/Cargo.toml | head -1)
+          scripts/build-npm.sh . "$VER" stage
+          ls stage
+      - name: verify release tag matches crate version
+        if: github.event_name == 'release'
+        run: |
+          set -euo pipefail
+          VER=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/parpar/Cargo.toml | head -1)
+          if [ "$TAG" != "v$VER" ]; then
+            echo "::error::release tag $TAG does not match crate version v$VER - refusing to publish"
+            exit 1
+          fi
+      - name: publish platform packages then main package
+        if: github.event_name == 'release'
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          echo '//registry.npmjs.org/:_authToken=${NODE_AUTH_TOKEN}' > ~/.npmrc
+          publish_one() {
+            local pkg=$1
+            local ver
+            ver=$(node -p "require('./stage/'+'$pkg'+'/package.json').version")
+            if npm view "$pkg@$ver" version --silent 2>/dev/null | grep -q .; then
+              echo "$pkg@$ver already on npm - skipping"
+              return 0
+            fi
+            (cd "stage/$pkg" && npm publish --access public)
+          }
+          for pkg in parpar-rs-linux-x64 parpar-rs-linux-arm64 \
+                     parpar-rs-darwin-x64 parpar-rs-darwin-arm64 \
+                     parpar-rs-win32-x64; do
+            echo "::group::$pkg"
+            publish_one "$pkg"
+            echo "::endgroup::"
+          done
+          echo "::group::parpar-rs (main)"
+          publish_one parpar-rs
+          echo "::endgroup::"
+
   checksums:
     name: SHA256SUMS.txt
     needs: build

@@ -122,6 +122,18 @@ From [crates.io](https://crates.io/crates/parpar) - installs both the
 cargo install parpar
 ```
 
+From [npm](https://www.npmjs.com/package/parpar-rs) - prebuilt binaries
+for linux x64/arm64, macOS x64/arm64 and windows x64, including the
+`par2create` / `par2verify` / `par2repair` entry points:
+
+```sh
+npm install -g parpar-rs
+```
+
+For Debian-based systems there is an APT repository with packages for
+amd64 and arm64 - see the [releases page](https://github.com/smeinecke/parpar-rs/releases)
+for setup instructions.
+
 ## Build
 
 ```sh
@@ -230,14 +242,22 @@ or, opt-in, the original JavaScript implementation via `PARPAR_JS`.
 ## Releasing
 
 Publishing a GitHub release runs two independent pipelines:
-`build-rust.yml` builds the binary for every matrix target and uploads
-the assets, and `publish-crates.yml` publishes the five workspace
-crates to crates.io in dependency order (idempotently - versions
-already present are skipped, so a re-run resumes partial failures;
-the workflow refuses tags that do not match the crate versions).
-crates.io auth is the `CARGO_REGISTRY_TOKEN` repository secret. Before
+`build-rust.yml` builds the binary for every matrix target, uploads
+the assets, repackages the linux-musl builds into `.deb` files,
+publishes them to the APT repository on the `gh-pages` branch
+(via [apt-repo-action](https://github.com/smeinecke/apt-repo-action))
+and publishes the npm platform packages plus the main `parpar-rs`
+package. `publish-crates.yml` publishes the five workspace crates to
+crates.io in dependency order. All three channels are idempotent -
+versions already present are skipped, so a re-run resumes partial
+failures - and both refuse tags that do not match the crate versions.
+
+Auth is three repository secrets: `CARGO_REGISTRY_TOKEN` for crates.io,
+`NPM_TOKEN` for npm and the `APT_SIGNING_KEY` / `APT_SIGNING_PUBKEY` /
+`APT_SIGNING_KEY_PASSPHRASE` triple for APT repository signing. Before
 tagging, verify the matrix compiles - the `build-rust.yml`
-`workflow_dispatch` trigger does a dry-run build with no upload:
+`workflow_dispatch` trigger does a dry-run build (including the deb and
+npm assembly, but no publishing) with no upload:
 
 ```sh
 gh workflow run build-rust.yml
