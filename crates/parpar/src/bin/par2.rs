@@ -428,9 +428,16 @@ fn report_verify(
         }
         return ExitCode::SUCCESS;
     }
-    // repairability: recovery slices available vs missing. displaced slices
-    // never need reconstruction.
-    let available = set.recovery.len() as u64;
+    // repairability: distinct recovery exponents vs missing, matching the
+    // repair engine - duplicate packets of the same exponent across volumes
+    // are redundant copies, not additional reconstruction power. displaced
+    // slices never need reconstruction.
+    let available = {
+        let mut exps: Vec<u16> = set.recovery.iter().map(|r| r.exponent).collect();
+        exps.sort_unstable();
+        exps.dedup();
+        exps.len() as u64
+    };
     if !silent {
         println!(
             "{} slice(s) missing, {} displaced, {} recovery slice(s) available.",
