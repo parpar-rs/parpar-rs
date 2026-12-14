@@ -318,6 +318,12 @@ fn run_verify(args: &CompatArgs, repair: bool) -> ExitCode {
         }
     };
     if !silent {
+        for name in &set.inconsistent_files {
+            eprintln!(
+                "{} discarded: inconsistent with the recovery set, repair will not be possible.",
+                name
+            );
+        }
         for (path, err) in &verification.scan_errors {
             eprintln!("Could not scan {}: {}", path.display(), err);
         }

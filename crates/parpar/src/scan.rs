@@ -374,7 +374,13 @@ fn scan_reader_impl(
         file,
         file_size,
         slice_size,
-        buf: vec![0u8; IO_CHUNK + slice_size],
+        // capacity invariant: the buffer must cover the maximal
+        // real-byte window span min(slice+1, file_size) - bytes past EOF
+        // read as zero by design. min(IO+slice, file_size) satisfies it
+        // (IO+slice >= slice+1) while never scaling past real data: a
+        // hostile set with an absurd slice size can no longer force a
+        // matching absurd allocation
+        buf: vec![0u8; (IO_CHUNK + slice_size).min((file_size as usize).max(1))],
         buf_start: 0,
         buf_len: 0,
         windowtable,

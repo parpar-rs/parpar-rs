@@ -112,6 +112,11 @@ pub struct Par2Set {
     /// UniFileN (link, name) pairs seen before their FileDesc packet;
     /// resolved after all files load since packet order is arbitrary.
     pending_unicode: Vec<([u8; 16], String)>,
+    /// Files dropped at load because their ifsc entry count is inconsistent
+    /// with their size and the set slice size (or exceeds the spec's 32768
+    /// block maximum). They can neither verify nor reconstruct correctly;
+    /// callers should surface their presence.
+    pub inconsistent_files: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -461,6 +466,24 @@ pub fn load_set_opt(paths: &[PathBuf], validate_recovery: bool) -> Result<Par2Se
     }
     if set.main_file_ids.is_empty() {
         return Err(ParseError::NoMainPacket);
+    }
+    if set.slice_size > 0 {
+        let mut inconsistent: Vec<[u8; 16]> = Vec::new();
+        for (id, ifsc) in &set.ifsc {
+            let size = set.files.get(id).map(|f| f.size).unwrap_or(0);
+            let expect = size.div_ceil(set.slice_size);
+            // par2cmdline additionally discards files needing more than
+            // the spec's 32768-block maximum
+            if ifsc.entries.len() as u64 != expect || expect > 32768 {
+                inconsistent.push(*id);
+            }
+        }
+        for id in inconsistent {
+            set.ifsc.remove(&id);
+            if let Some(f) = set.files.get(&id) {
+                set.inconsistent_files.push(f.display_name());
+            }
+        }
     }
     set.recovery.sort_by_key(|r| r.exponent);
     set.resolve_pending_unicode();
