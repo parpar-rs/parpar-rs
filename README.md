@@ -7,10 +7,11 @@ output, byte-identical `.par2` recovery files - with generation
 performance at parity or faster across benchmarked workloads.
 
 The repository also ships `par2`, a drop-in replacement for
-par2cmdline / par2cmdline-turbo: full verify/repair/create with the
-same command line, the same exit codes, byte-interoperable recovery
-sets, and faster wall-clock performance on every benchmarked workload
-(see below).
+[par2cmdline](https://github.com/Parchive/par2cmdline) /
+[par2cmdline-turbo](https://github.com/animetosho/par2cmdline-turbo):
+full verify/repair/create with the same command line, the same exit
+codes, byte-interoperable recovery sets, and faster wall-clock
+performance on every benchmarked workload (see below).
 
 This repository contains only the Rust implementation. The original
 project ([animetosho/ParPar](https://github.com/animetosho/parpar))
