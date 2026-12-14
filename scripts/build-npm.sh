@@ -38,7 +38,7 @@ mkdir -p "$outdir"
 
 for slug in "${!PLATFORMS[@]}"; do
     read -r pname os cpu <<< "${PLATFORMS[$slug]}"
-    pkg="@parpar-js/$pname"
+    pkg="@parpar-rs/$pname"
     dest="$outdir/$pkg"
     mkdir -p "$dest/bin"
 
@@ -58,7 +58,7 @@ for slug in "${!PLATFORMS[@]}"; do
         rm -rf "$tmp"
     fi
 
-    sed -e "s|@parpar-js/PLATFORM-NAME|$pkg|" \
+    sed -e "s|@parpar-rs/PLATFORM-NAME|$pkg|" \
         -e "s/PLATFORM-NAME/$pname/" \
         -e "s/PLATFORM-OS/$os/" \
         -e "s/PLATFORM-CPU/$cpu/" \
@@ -69,7 +69,7 @@ for slug in "${!PLATFORMS[@]}"; do
 
 Native $pname binaries for [parpar](https://github.com/smeinecke/parpar-rs).
 You do not install this package directly - install
-[@parpar-js/parpar](https://www.npmjs.com/package/@parpar-js/parpar) and
+[@parpar-rs/parpar](https://www.npmjs.com/package/@parpar-rs/parpar) and
 npm resolves the correct platform package automatically.
 EOF2
     echo "assembled $pkg"
@@ -77,9 +77,9 @@ done
 
 # main package: copy template tree, substitute the version in both the
 # package version and the optional dependency pins
-main="$outdir/@parpar-js/parpar"
+main="$outdir/@parpar-rs/parpar"
 mkdir -p "$main"
 cp -a "$repo_root/npm/parpar-rs/." "$main/"
 cp "$repo_root/README.md" "$main/README.md"
 sed -i "s/0\.0\.0-PLACEHOLDER/$version/g" "$main/package.json"
-echo "assembled @parpar-js/parpar (main)"
+echo "assembled @parpar-rs/parpar (main)"

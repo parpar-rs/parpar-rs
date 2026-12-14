@@ -14,11 +14,11 @@ const path = require("path");
 const fs = require("fs");
 
 const PLATFORM_PACKAGES = {
-  "linux x64": "@parpar-js/linux-x64",
-  "linux arm64": "@parpar-js/linux-arm64",
-  "darwin x64": "@parpar-js/darwin-x64",
-  "darwin arm64": "@parpar-js/darwin-arm64",
-  "win32 x64": "@parpar-js/win32-x64",
+  "linux x64": "@parpar-rs/linux-x64",
+  "linux arm64": "@parpar-rs/linux-arm64",
+  "darwin x64": "@parpar-rs/darwin-x64",
+  "darwin arm64": "@parpar-rs/darwin-arm64",
+  "win32 x64": "@parpar-rs/win32-x64",
 };
 
 function platformKey() {

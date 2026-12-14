@@ -1,5 +1,5 @@
 {
-  "name": "@parpar-js/PLATFORM-NAME",
+  "name": "@parpar-rs/PLATFORM-NAME",
   "version": "0.0.0-PLACEHOLDER",
   "description": "PLATFORM-NAME binary for parpar-rs (PAR2 creation/verification/repair)",
   "homepage": "https://github.com/smeinecke/parpar-rs",
