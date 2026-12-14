@@ -229,10 +229,15 @@ or, opt-in, the original JavaScript implementation via `PARPAR_JS`.
 
 ## Releasing
 
-Publishing a GitHub release runs `build-rust.yml`, which builds the
-binary for every matrix target and uploads it. Before tagging, verify
-the matrix compiles - the workflow's `workflow_dispatch` trigger does a
-dry-run build with no upload:
+Publishing a GitHub release runs two independent pipelines:
+`build-rust.yml` builds the binary for every matrix target and uploads
+the assets, and `publish-crates.yml` publishes the five workspace
+crates to crates.io in dependency order (idempotently - versions
+already present are skipped, so a re-run resumes partial failures;
+the workflow refuses tags that do not match the crate versions).
+crates.io auth is the `CARGO_REGISTRY_TOKEN` repository secret. Before
+tagging, verify the matrix compiles - the `build-rust.yml`
+`workflow_dispatch` trigger does a dry-run build with no upload:
 
 ```sh
 gh workflow run build-rust.yml
@@ -248,6 +253,8 @@ for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
 done
 ```
 
-Version bumps touch only `crates/parpar/Cargo.toml` - every creator
-string, production and test, derives from `CARGO_PKG_VERSION` at build
-time.
+Version bumps touch the `version` field of all five publishable
+crates (`crates/parpar*/Cargo.toml`, kept in lockstep) plus the
+inter-crate dependency requirements - the publish pipeline's preflight
+check enforces consistency. Creator strings need no attention: they
+derive from `CARGO_PKG_VERSION` at build time.

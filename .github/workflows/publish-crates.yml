@@ -1,0 +1,116 @@
+name: Publish crates to crates.io
+
+# Publishes the workspace crates to crates.io in dependency order when a
+# GitHub release is published (same trigger as the binary asset build in
+# build-rust.yml - the two pipelines are independent).
+#
+# Idempotent by design: versions already present on crates.io are skipped,
+# so a re-run after a partial failure (network flake, index lag) resumes
+# where the previous run stopped. workflow_dispatch exists for exactly
+# that recovery path.
+#
+# Auth: CARGO_REGISTRY_TOKEN repository secret - a crates.io token scoped
+# to the five parpar crates with the publish-update scope.
+# (https://crates.io/settings/tokens)
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # never cancel a publish mid-flight: a partially published workspace is
+  # worse than waiting, and re-running is safe due to the skip logic
+  group: crates-publish-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: cargo publish (dependency order)
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: release tag matches crate version
+        if: github.event_name == 'release'
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          VER=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/parpar/Cargo.toml | head -1)
+          if [ "$TAG" != "v$VER" ]; then
+            echo "::error::release tag $TAG does not match crate version v$VER - refusing to publish"
+            exit 1
+          fi
+          echo "tag $TAG matches crate version $VER"
+
+      - name: workspace versions consistent
+        run: |
+          set -euo pipefail
+          # every publishable crate carries the same version, and every
+          # inter-crate dependency requirement matches it - otherwise a
+          # half-bumped workspace would publish partway and then fail on
+          # dependency resolution
+          main_ver=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/parpar/Cargo.toml | head -1)
+          echo "workspace version: $main_ver"
+          for crate in parpar-backend parpar-gf16 parpar-hasher parpar-ocl parpar; do
+            ver=$(sed -n 's/^version = "\(.*\)"/\1/p' "crates/$crate/Cargo.toml" | head -1)
+            if [ "$ver" != "$main_ver" ]; then
+              echo "::error::$crate version $ver != parpar version $main_ver"
+              exit 1
+            fi
+          done
+          for dep in parpar-backend parpar-gf16 parpar-hasher parpar-ocl; do
+            for req in $(grep -rh "$dep = { version" crates/*/Cargo.toml | sed -n 's/.*version = "\([^"]*\)".*/\1/p' | sort -u); do
+              if [ "$req" != "$main_ver" ]; then
+                echo "::error::dependency requirement $dep $req != workspace version $main_ver"
+                exit 1
+              fi
+            done
+          done
+          echo "versions consistent"
+
+      - name: publish workspace crates
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          set -euo pipefail
+          # fixed dependency order: backend first, parpar last; each tier
+          # must be live in the index before its dependents resolve
+          for crate in parpar-backend parpar-gf16 parpar-hasher parpar-ocl parpar; do
+            ver=$(sed -n 's/^version = "\(.*\)"/\1/p' "crates/$crate/Cargo.toml" | head -1)
+            echo "::group::$crate $ver"
+            code=$(curl -s -o /dev/null -w '%{http_code}' \
+              -A 'parpar-rs-ci (github.com/smeinecke/parpar-rs)' \
+              "https://crates.io/api/v1/crates/$crate/$ver")
+            if [ "$code" = "200" ]; then
+              echo "$crate $ver already on crates.io - skipping"
+              echo "::endgroup::"
+              continue
+            fi
+            cargo publish -p "$crate"
+            # dependents resolve against the live index, so wait for
+            # propagation before moving on
+            for i in $(seq 1 60); do
+              sleep 5
+              code=$(curl -s -o /dev/null -w '%{http_code}' \
+                -A 'parpar-rs-ci (github.com/smeinecke/parpar-rs)' \
+                "https://crates.io/api/v1/crates/$crate/$ver")
+              [ "$code" = "200" ] && break
+            done
+            if [ "$code" != "200" ]; then
+              echo "::error::$crate $ver did not appear in the index within 5 minutes"
+              exit 1
+            fi
+            echo "$crate $ver live in the index"
+            echo "::endgroup::"
+          done
+          echo "all crates published"
