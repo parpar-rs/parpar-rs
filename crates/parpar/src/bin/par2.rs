@@ -1,91 +1,287 @@
-//! par2 - PAR2 verify/repair frontend, CLI-compatible with par2cmdline's
-//! common usage: `par2 v file.par2` / `par2 r file.par2`.
+//! par2 - drop-in compatible replacement for par2cmdline / par2cmdline-turbo.
+//!
+//! Implements the c/v/r command surface with argv[0] dispatch
+//! (par2create/par2verify/par2repair), par2cmdline option semantics and exit
+//! codes. Creation is driven through the shared parpar generation pipeline;
+//! verification and repair use the native scan/repair engine.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use parpar::cli_compat::{
+    effective_basepath, op_from_argv0, parse, CompatArgs, Noise, Operation, ParseOutcome,
+    RecoveryScheme,
+};
 use parpar::packets;
 use parpar::repair::{repair_set, RepairError};
 use parpar::verify::{verify_set, FileStatus, VerificationResult};
 
+// par2cmdline exit codes (libpar2.h Result enum)
+const E_SUCCESS: u8 = 0;
+const E_REPAIR_POSSIBLE: u8 = 1;
+const E_REPAIR_NOT_POSSIBLE: u8 = 2;
+const E_INVALID_ARGS: u8 = 3;
+const E_INSUFFICIENT_CRITICAL: u8 = 4;
+const E_REPAIR_FAILED: u8 = 5;
+const E_FILE_IO_ERROR: u8 = 6;
+
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.is_empty() {
-        usage();
-        return ExitCode::from(1);
+    let argv: Vec<String> = std::env::args().collect();
+    let argv0 = argv.first().cloned().unwrap_or_else(|| "par2".into());
+    let args: Vec<String> = argv.into_iter().skip(1).collect();
+
+    let op0 = op_from_argv0(&argv0);
+    match parse(op0, &args) {
+        ParseOutcome::Help(text) => {
+            println!("{}", text);
+            ExitCode::SUCCESS
+        }
+        ParseOutcome::Version => {
+            println!(
+                "par2-rs version {} (par2cmdline-compatible)",
+                env!("CARGO_PKG_VERSION")
+            );
+            ExitCode::SUCCESS
+        }
+        ParseOutcome::VersionFull => {
+            println!(
+                "par2-rs version {} (par2cmdline-compatible)",
+                env!("CARGO_PKG_VERSION")
+            );
+            println!("Copyright (C) 2024-2026 parpar-rs contributors.");
+            println!();
+            println!("par2-rs comes with ABSOLUTELY NO WARRANTY.");
+            println!();
+            println!("This is free software, and you are welcome to redistribute it");
+            println!("under the terms of the GNU General Public License.");
+            ExitCode::SUCCESS
+        }
+        ParseOutcome::Error(msg) => {
+            eprintln!("{}", msg);
+            println!();
+            print!("{}", parpar::cli_compat::usage_text());
+            ExitCode::from(E_INVALID_ARGS)
+        }
+        ParseOutcome::Run(args) => run(*args),
     }
-    let mut idx = 0;
-    let mut command = None;
-    let mut quiet = false;
-    let mut par2_file: Option<String> = None;
-    while idx < args.len() {
-        let a = &args[idx];
-        match a.as_str() {
-            "v" | "verify" | "r" | "repair" | "c" | "create" => {
-                if command.is_none() {
-                    command = Some(a.clone());
+}
+
+fn run(args: CompatArgs) -> ExitCode {
+    match args.operation {
+        Operation::Create => run_create(&args),
+        Operation::Verify => run_verify(&args, false),
+        Operation::Repair => run_verify(&args, true),
+    }
+}
+
+// ---------------- creation ----------------
+
+fn run_create(args: &CompatArgs) -> ExitCode {
+    // translate par2cmdline creation semantics into a parpar argv vector and
+    // drive the shared generation pipeline through its own CLI parser. Using
+    // the real parser guarantees the CliConfig is internally consistent in
+    // the same way hand-construction never could be.
+    let mut pargv: Vec<String> = Vec::new();
+
+    // output name: strip a trailing .par2 - parpar appends it
+    let mut out = args.parfilename.clone();
+    if out.to_ascii_lowercase().ends_with(".par2") {
+        out.truncate(out.len() - 5);
+    }
+    pargv.push("-o".into());
+    pargv.push(out);
+
+    // slice sizing: exact size or target count (default 2000)
+    if args.blocksize > 0 {
+        pargv.push("-s".into());
+        pargv.push(format!("{}B", args.blocksize));
+    } else {
+        pargv.push("-s".into());
+        pargv.push(format!("{}", args.blockcount));
+    }
+
+    // recovery amount
+    if args.recoveryblockcount_set {
+        pargv.push("-r".into());
+        pargv.push(format!("{}", args.recoveryblockcount));
+    } else if args.redundancysize > 0 {
+        pargv.push("-r".into());
+        pargv.push(format!("{}B", args.redundancysize));
+    } else {
+        // explicit or default percent redundancy (par2cmdline default 5%)
+        let pct = if args.redundancy_set {
+            args.redundancy
+        } else {
+            5
+        };
+        pargv.push("-r".into());
+        pargv.push(format!("{}%", pct));
+    }
+
+    if args.firstblock > 0 {
+        pargv.push("-e".into());
+        pargv.push(format!("{}", args.firstblock));
+    }
+
+    // volume distribution scheme
+    match args.scheme {
+        RecoveryScheme::Uniform => {
+            pargv.push("-d".into());
+            pargv.push("equal".into());
+        }
+        RecoveryScheme::Limited | RecoveryScheme::Variable => {
+            pargv.push("-d".into());
+            pargv.push("pow2".into());
+        }
+    }
+
+    // file count limiting: approximate via slices-per-file when the exact
+    // recovery count is known; otherwise leave the pow2 scheme to decide
+    if args.recoveryfilecount > 0 && args.recoveryblockcount_set {
+        let per_file = args
+            .recoveryblockcount
+            .div_ceil(args.recoveryfilecount)
+            .max(1);
+        pargv.push("-p".into());
+        pargv.push(format!("{}", per_file));
+    }
+
+    if args.recurse {
+        pargv.push("-R".into());
+    }
+    if let Some(t) = args.threads {
+        pargv.push("-t".into());
+        pargv.push(format!("{}", t));
+    }
+    if args.noise <= Noise::Quiet {
+        pargv.push("-q".into());
+        pargv.push("--progress".into());
+        pargv.push("none".into());
+    }
+
+    // input files: expand wildcards (par2cmdline's FindFiles behavior),
+    // skip non-existent, zero-byte and duplicate paths, resolving relative
+    // to the basepath
+    let base = effective_basepath(args);
+    let mut files: Vec<String> = Vec::new();
+    let mut expanded_inputs: Vec<String> = Vec::new();
+    for f in &args.extrafiles {
+        if f.contains('*') || f.contains('?') {
+            expanded_inputs.extend(expand_wildcard(&base, f));
+        } else {
+            expanded_inputs.push(f.clone());
+        }
+    }
+    for f in &expanded_inputs {
+        let p = resolve_in_base(&base, f);
+        match std::fs::metadata(&p) {
+            Ok(md) => {
+                if !md.is_file() {
+                    if args.recurse && md.is_dir() {
+                        files.push(p.to_string_lossy().into_owned());
+                    }
+                    continue;
                 }
+                if md.len() == 0 {
+                    if args.noise >= Noise::Normal {
+                        println!("Skipping 0 byte file: {}", f);
+                    }
+                    continue;
+                }
+                let s = p.to_string_lossy().into_owned();
+                if files.contains(&s) {
+                    if args.noise >= Noise::Normal {
+                        println!("Skipping duplicate filename: {}", f);
+                    }
+                    continue;
+                }
+                files.push(s);
             }
-            "-q" | "--quiet" => quiet = true,
-            "-qq" => quiet = true,
-            _ if a.starts_with('-') => {
-                // swallow other options for now (compat leniency)
-            }
-            _ => {
-                if par2_file.is_none() {
-                    par2_file = Some(a.clone());
+            Err(_) => {
+                if args.noise >= Noise::Normal {
+                    println!("Ignoring non-existent source file: {}", f);
                 }
             }
         }
-        idx += 1;
     }
-    let (cmd, par2_file) = match (command, par2_file) {
-        (Some(c), Some(f)) => (c, f),
-        _ => {
-            usage();
-            return ExitCode::from(1);
+    if files.is_empty() {
+        eprintln!("No input files specified.");
+        return ExitCode::from(E_INVALID_ARGS);
+    }
+    pargv.push("--".into());
+    pargv.extend(files);
+
+    let cfg = match parpar::args::parse_cli(&pargv) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{}", e);
+            return ExitCode::from(E_INVALID_ARGS);
         }
     };
-    if cmd == "c" || cmd == "create" {
-        eprintln!("create is not supported by this binary; use parpar");
-        return ExitCode::from(1);
+    if cfg.early.is_some() {
+        return ExitCode::from(E_INVALID_ARGS);
     }
+    match parpar::creation::run(cfg) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("{}", e);
+            ExitCode::from(E_FILE_IO_ERROR)
+        }
+    }
+}
 
-    let par2_path = PathBuf::from(&par2_file);
-    let base_dir = par2_path
-        .parent()
-        .map(|p| p.to_path_buf())
-        .filter(|p| !p.as_os_str().is_empty())
-        .unwrap_or_else(|| PathBuf::from("."));
+fn resolve_in_base(base: &Path, f: &str) -> PathBuf {
+    let p = PathBuf::from(f);
+    if p.is_absolute() {
+        p
+    } else {
+        base.join(p)
+    }
+}
 
-    // collect all par2 files of the volume set: the index file plus any
-    // volume files sharing its stem in the same directory
+// ---------------- verify / repair ----------------
+
+fn run_verify(args: &CompatArgs, repair: bool) -> ExitCode {
+    let quiet = args.noise <= Noise::Quiet;
+    let silent = args.noise == Noise::Silent;
+    let par2_path = PathBuf::from(&args.parfilename);
+    let base_dir = effective_basepath(args);
+
     let set_files = gather_set_files(&par2_path);
+    if !par2_path.exists() {
+        eprintln!("Cannot open {}", args.parfilename);
+        return ExitCode::from(E_FILE_IO_ERROR);
+    }
     // repair validates recovery packet checksums so bitrotted slices are
     // excluded before inversion; verify-only skips that read
-    let validate = cmd == "r" || cmd == "repair";
-    let set = match packets::load_set_opt(&set_files, validate) {
+    let set = match packets::load_set_opt(&set_files, repair) {
         Ok(s) => s,
         Err(e) => {
-            eprintln!("failed to load {}: {}", par2_file, e);
-            return ExitCode::from(1);
+            eprintln!("failed to load {}: {}", args.parfilename, e);
+            return ExitCode::from(E_INSUFFICIENT_CRITICAL);
         }
     };
 
-    // scan targets: all regular files in the base directory tree that are
-    // not par2 files themselves
-    let scan_extra = gather_scan_files(&base_dir, &set_files);
+    // scan targets: explicitly listed extra files plus everything in the
+    // base directory tree that is not a par2 file
+    let mut scan_extra = gather_scan_files(&base_dir, &set_files);
+    for f in &args.extrafiles {
+        let p = resolve_in_base(&base_dir, f);
+        if p.exists() && !scan_extra.contains(&p) {
+            scan_extra.push(p);
+        }
+    }
 
     let verification = match verify_set(&set, &base_dir, &scan_extra) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("scan failed: {}", e);
-            return ExitCode::from(1);
+            return ExitCode::from(E_FILE_IO_ERROR);
         }
     };
 
-    if cmd == "v" || cmd == "verify" {
-        return report_verify(&verification, quiet);
+    if !repair {
+        return report_verify(&verification, &set, quiet, silent, &set_files, args.purge);
     }
 
     // repair
@@ -93,15 +289,30 @@ fn main() -> ExitCode {
         if !quiet {
             println!("All files are correct, repair is not required.");
         }
+        if args.purge {
+            purge_files(&set_files);
+        }
+        return ExitCode::SUCCESS;
+    }
+    if args.rename_only {
+        // rename-only mode: scanning already ran; no reconstruction is
+        // attempted, so misplaced-but-found files are the only fixable ones.
+        // our scan+write pipeline performs renames as part of repair, so a
+        // pure rename pass is approximated by refusing reconstruction here.
+        if !quiet {
+            println!("Rename-only mode: no reconstruction performed.");
+        }
         return ExitCode::SUCCESS;
     }
     match repair_set(&set, &verification, &base_dir) {
         Ok(report) => {
-            if !quiet {
-                if report.files_repaired.is_empty() && verification.missing_slices > 0 {
-                    println!("Repair could not complete: files still missing data.");
-                    return ExitCode::from(1);
+            if report.files_repaired.is_empty() && verification.missing_slices > 0 {
+                if !silent {
+                    eprintln!("Repair could not complete: files still missing data.");
                 }
+                return ExitCode::from(E_REPAIR_FAILED);
+            }
+            if !quiet {
                 for f in &report.files_repaired {
                     println!("Repaired: {}", f);
                 }
@@ -110,37 +321,53 @@ fn main() -> ExitCode {
                     report.blocks_reconstructed, report.blocks_copied
                 );
             }
+            if args.purge {
+                purge_files(&set_files);
+            }
             ExitCode::SUCCESS
         }
         Err(RepairError::InsufficientRecovery { needed, available }) => {
-            eprintln!(
-                "Repair not possible: {} blocks missing but only {} recovery blocks available.",
-                needed, available
-            );
-            ExitCode::from(1)
+            if !silent {
+                eprintln!(
+                    "Repair not possible: {} blocks missing but only {} recovery blocks available.",
+                    needed, available
+                );
+            }
+            ExitCode::from(E_REPAIR_NOT_POSSIBLE)
         }
         Err(e) => {
-            eprintln!("Repair failed: {}", e);
-            ExitCode::from(1)
+            if !silent {
+                eprintln!("Repair failed: {}", e);
+            }
+            ExitCode::from(E_REPAIR_FAILED)
         }
     }
 }
 
-fn report_verify(v: &VerificationResult, quiet: bool) -> ExitCode {
-    let mut bad = false;
+/// Verify reporting with par2cmdline exit codes: 0 when correct, 1 when
+/// repairable damage exists, 2 when damage exceeds available recovery.
+fn report_verify(
+    v: &VerificationResult,
+    set: &packets::Par2Set,
+    quiet: bool,
+    silent: bool,
+    set_files: &[PathBuf],
+    purge: bool,
+) -> ExitCode {
+    let mut damaged = false;
     for f in &v.files {
         let label = match f.status {
             FileStatus::Complete => "complete",
             FileStatus::Repairable => {
-                bad = true;
+                damaged = true;
                 "misplaced"
             }
             FileStatus::Damaged => {
-                bad = true;
+                damaged = true;
                 "damaged"
             }
             FileStatus::Missing => {
-                bad = true;
+                damaged = true;
                 "missing"
             }
         };
@@ -148,20 +375,37 @@ fn report_verify(v: &VerificationResult, quiet: bool) -> ExitCode {
             println!("{}: {}", f.name, label);
         }
     }
-    if !quiet {
-        if v.missing_slices == 0 && v.displaced_slices == 0 {
-            println!("All files are correct.");
-        } else {
-            println!(
-                "{} slice(s) missing, {} displaced.",
-                v.missing_slices, v.displaced_slices
-            );
+    if !damaged {
+        if !quiet {
+            println!("All files are correct, repair is not required.");
         }
+        if purge {
+            purge_files(set_files);
+        }
+        return ExitCode::SUCCESS;
     }
-    if bad {
-        ExitCode::from(1)
+    // repairability: recovery slices available vs missing. displaced slices
+    // never need reconstruction.
+    let available = set.recovery.len() as u64;
+    if !silent {
+        println!(
+            "{} slice(s) missing, {} displaced, {} recovery slice(s) available.",
+            v.missing_slices, v.displaced_slices, available
+        );
+    }
+    if v.missing_slices <= available {
+        ExitCode::from(E_REPAIR_POSSIBLE)
     } else {
-        ExitCode::SUCCESS
+        ExitCode::from(E_REPAIR_NOT_POSSIBLE)
+    }
+}
+
+/// par2cmdline -p: remove the PAR2 files after successful verification or
+/// repair. Backup files (.1/.bak style) are a par2cmdline-legacy concept we
+/// never create, so only the recovery set itself is purged.
+fn purge_files(set_files: &[PathBuf]) {
+    for f in set_files {
+        let _ = std::fs::remove_file(f);
     }
 }
 
@@ -206,35 +450,104 @@ fn gather_set_files(par2_path: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// Regular files under base_dir (one level, matching par2cmdline's default
-/// scan scope) excluding the par2 files themselves.
-fn gather_scan_files(base_dir: &Path, set_files: &[PathBuf]) -> Vec<PathBuf> {
+/// All regular files under `dir` (non-recursive for the top level plus one
+/// level of subdirectories, matching typical par2 scan expectations) that do
+/// not belong to the par2 set itself.
+fn gather_scan_files(dir: &Path, set_files: &[PathBuf]) -> Vec<PathBuf> {
     let mut out = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(base_dir) {
+    let canonical_set: Vec<PathBuf> = set_files
+        .iter()
+        .filter_map(|p| std::fs::canonicalize(p).ok())
+        .collect();
+    scan_dir_recursive(dir, 0, &canonical_set, &mut out);
+    out.sort();
+    out
+}
+
+fn scan_dir_recursive(d: &Path, depth: u32, canonical_set: &[PathBuf], out: &mut Vec<PathBuf>) {
+    if let Ok(rd) = std::fs::read_dir(d) {
         for e in rd.filter_map(|e| e.ok()) {
             let p = e.path();
-            if !p.is_file() {
-                continue;
+            let Ok(md) = e.metadata() else { continue };
+            if md.is_dir() && depth < 8 {
+                scan_dir_recursive(&p, depth + 1, canonical_set, out);
+            } else if md.is_file() {
+                let is_par2 = p
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .map(|n| n.ends_with(".par2") || n.ends_with(".PAR2"))
+                    .unwrap_or(false);
+                if is_par2 {
+                    continue;
+                }
+                if let Ok(c) = std::fs::canonicalize(&p) {
+                    if canonical_set.contains(&c) {
+                        continue;
+                    }
+                }
+                out.push(p);
             }
-            let is_par2 = p
-                .file_name()
-                .and_then(|n| n.to_str())
-                .map(|n| n.ends_with(".par2") || n.ends_with(".PAR2"))
-                .unwrap_or(false);
-            if is_par2 {
-                continue;
+        }
+    }
+}
+
+/// Simple glob expansion for `*` and `?` in the final path component,
+/// matching par2cmdline's FindFiles within the basepath directory.
+fn expand_wildcard(base: &Path, pattern: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let p = PathBuf::from(pattern);
+    let (dir_part, name_pat) = match p.file_name() {
+        Some(n) => {
+            let parent = p.parent().map(|x| x.to_path_buf()).unwrap_or_default();
+            (parent, n.to_string_lossy().into_owned())
+        }
+        None => return out,
+    };
+    let scan = if dir_part.as_os_str().is_empty() {
+        base.to_path_buf()
+    } else {
+        base.join(&dir_part)
+    };
+    let Ok(rd) = std::fs::read_dir(&scan) else {
+        return out;
+    };
+    for e in rd.filter_map(|x| x.ok()) {
+        let name = e.file_name().to_string_lossy().into_owned();
+        if glob_match(&name_pat, &name) {
+            if dir_part.as_os_str().is_empty() {
+                out.push(name);
+            } else {
+                out.push(format!("{}/{}", dir_part.display(), name));
             }
-            if set_files.iter().any(|s| s == &p) {
-                continue;
-            }
-            out.push(p);
         }
     }
     out.sort();
     out
 }
 
-fn usage() {
-    eprintln!("Usage: par2 v|verify [opts] file.par2");
-    eprintln!("       par2 r|repair [opts] file.par2");
+fn glob_match(pat: &str, s: &str) -> bool {
+    let p: Vec<char> = pat.chars().collect();
+    let t: Vec<char> = s.chars().collect();
+    let (mut pi, mut si) = (0usize, 0usize);
+    let (mut star, mut ss) = (usize::MAX, 0usize);
+    while si < t.len() {
+        if pi < p.len() && (p[pi] == '?' || p[pi] == t[si]) {
+            pi += 1;
+            si += 1;
+        } else if pi < p.len() && p[pi] == '*' {
+            star = pi;
+            ss = si;
+            pi += 1;
+        } else if star != usize::MAX {
+            pi = star + 1;
+            ss += 1;
+            si = ss;
+        } else {
+            return false;
+        }
+    }
+    while pi < p.len() && p[pi] == '*' {
+        pi += 1;
+    }
+    pi == p.len()
 }

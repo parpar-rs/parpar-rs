@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
 use crate::packets::Par2Set;
-use crate::scan::{scan_file, BlockIndex, FoundBlock};
+use crate::scan::{BlockIndex, FoundBlock};
 
 /// Presence state of one slice of a target file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

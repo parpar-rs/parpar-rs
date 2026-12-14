@@ -130,19 +130,6 @@ pub fn repair_set(
         return Err(RepairError::Backend("inconsistent missing count".into()));
     }
 
-    // displaced blocks still need copying even when nothing is missing
-    let displaced: Vec<usize> = {
-        let mut v = Vec::new();
-        for fv in &verification.files {
-            for (idx, slice) in fv.slices.iter().enumerate() {
-                if slice.state == SliceState::Displaced {
-                    v.push((fv.first_slice + idx as u64) as usize);
-                }
-            }
-        }
-        v
-    };
-
     // ---- phase 1: reconstruction (only when blocks are missing) ----
     // reconstructed outputs keyed by global position
     let mut reconstructed: HashMap<usize, Vec<u8>> = HashMap::new();
@@ -258,7 +245,6 @@ pub fn repair_set(
         let feed_start = std::time::Instant::now();
         let mut feed_iter = feeds.into_iter().enumerate().peekable();
         let mut token_counter = 1u64;
-        let mut pending_tokens = 0usize;
         // open file handles cached per path
         let mut handles: HashMap<PathBuf, File> = HashMap::new();
 
@@ -290,7 +276,6 @@ pub fn repair_set(
                     .map_err(|e| RepairError::Backend(e.message))?
                 {
                     AddResult::Accepted => {
-                        pending_tokens += 1;
                         break;
                     }
                     AddResult::Full(returned) => {

@@ -6,8 +6,10 @@
 //! and the full pipeline.
 
 pub mod args;
+pub mod cli_compat;
 pub mod cliparse;
 pub mod compat;
+pub mod creation;
 pub mod dump;
 pub mod fileinfo;
 pub mod generate;
