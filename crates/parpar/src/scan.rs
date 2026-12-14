@@ -7,7 +7,6 @@
 //! confirmed match the scanner jumps past the block. Slice checksums cover
 //! the block zero-padded to slice_size, matching IFSC semantics.
 
-use md5::{Digest, Md5};
 use std::collections::HashMap;
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
@@ -139,19 +138,56 @@ pub struct BlockTarget {
     pub md5: [u8; 16],
 }
 
+/// Open-addressed crc32 -> targets table with identity-style cheap
+/// hashing. scan probes this once per bitmap false positive, millions of
+/// times per foreign gigabyte - std HashMap's SipHash would dominate the
+/// scan cost. slots are (crc+1, target_range_index+1); zero means empty.
+struct CrcMap {
+    slots: Vec<(u32, u32)>,
+    mask: usize,
+    /// flattened target lists: ranges[i] = (start, len) into targets
+    ranges: Vec<(u32, u32)>,
+    targets: Vec<BlockTarget>,
+}
+
+impl CrcMap {
+    #[inline]
+    fn probe<'a>(&'a self, crc: u32) -> Option<&'a [BlockTarget]> {
+        // fibonacci hashing: one multiply, no dependency chain worth naming
+        let mut i = (crc.wrapping_mul(0x9E3779B1) as usize) & self.mask;
+        loop {
+            let (k, v) = self.slots[i];
+            if k == 0 {
+                return None;
+            }
+            if k == crc.wrapping_add(1) {
+                let (start, len) = self.ranges[(v - 1) as usize];
+                return Some(&self.targets[start as usize..(start + len) as usize]);
+            }
+            i = (i + 1) & self.mask;
+        }
+    }
+}
+
 /// crc32 -> target slices. Multiple slices in the set can share a crc
-/// (duplicate content), and crc collisions are possible - hence a vec.
+/// (duplicate content), and crc collisions are possible - hence the
+/// flattened vec-of-vecs layout.
 pub struct BlockIndex {
-    pub by_crc: HashMap<u32, Vec<BlockTarget>>,
+    map: CrcMap,
     pub slice_size: u64,
     /// 2^16-bit presence filter over crc low bits: a scan position whose
-    /// crc has no bit set can never match any target, so the HashMap probe
+    /// crc has no bit set can never match any target, so the table probe
     /// is skipped for the overwhelming majority of positions. 8 KiB -
     /// L1-resident even under sustained scan load.
     pub crc_filter: Box<[u64; 1024]>,
 }
 
 impl BlockIndex {
+    #[inline]
+    pub fn probe(&self, crc: u32) -> Option<&[BlockTarget]> {
+        self.map.probe(crc)
+    }
+
     /// Build from a loaded PAR2 set: every slice of every file with IFSC
     /// data becomes findable.
     pub fn from_set(set: &Par2Set) -> Self {
@@ -165,13 +201,36 @@ impl BlockIndex {
                 });
             }
         }
+        // flatten into open-addressed table at 50% load
+        let n = by_crc.len().max(1);
+        let cap = (n * 2).next_power_of_two();
+        let mut slots = vec![(0u32, 0u32); cap];
+        let mask = cap - 1;
+        let mut ranges = Vec::with_capacity(n);
+        let mut targets = Vec::new();
+        for (crc, list) in &by_crc {
+            let start = targets.len() as u32;
+            targets.extend(list.iter().copied());
+            ranges.push((start, list.len() as u32));
+            let ri = ranges.len() as u32; // 1-based
+            let mut i = (crc.wrapping_mul(0x9E3779B1) as usize) & mask;
+            while slots[i].0 != 0 {
+                i = (i + 1) & mask;
+            }
+            slots[i] = (crc.wrapping_add(1), ri);
+        }
         let mut crc_filter = Box::new([0u64; 1024]);
         for &crc in by_crc.keys() {
             let bit = (crc & 0xffff) as usize;
             crc_filter[bit / 64] |= 1u64 << (bit % 64);
         }
         BlockIndex {
-            by_crc,
+            map: CrcMap {
+                slots,
+                mask,
+                ranges,
+                targets,
+            },
             slice_size: set.slice_size,
             crc_filter,
         }
@@ -193,8 +252,6 @@ pub struct FoundBlock {
 #[derive(Debug)]
 pub struct ScanOutcome {
     pub found: Vec<FoundBlock>,
-    pub file_md5: [u8; 16],
-    pub file_md5_16k: Option<[u8; 16]>,
     pub file_size: u64,
 }
 
@@ -208,6 +265,74 @@ pub fn scan_file(path: &Path, index: &BlockIndex) -> std::io::Result<ScanOutcome
     scan_reader(&mut file, file_size, index)
 }
 
+/// Scan one position range of a file - the unit of work for parallel
+/// scanning. Correct because the window state at any position depends only
+/// on the preceding slice_size bytes of file content, not on scan history:
+/// each segment initializes its chain with one fresh window CRC and rolls
+/// independently. Position ranges must be disjoint across workers, making
+/// results mergeable without deduplication.
+pub fn scan_file_segment(
+    path: &Path,
+    index: &BlockIndex,
+    skip: Vec<(u64, u64)>,
+    pos_start: u64,
+    pos_end: u64,
+) -> std::io::Result<ScanOutcome> {
+    let mut file = File::open(path)?;
+    let file_size = file.metadata()?.len();
+    scan_reader_impl(&mut file, file_size, index, skip, pos_start, pos_end)
+}
+
+/// Parallel scan entry: partitions scan positions across up to
+/// `max_workers` segments scanned in parallel. For multi-file scans prefer
+/// scheduling scan_file_segment pieces onto one shared worker pool (see
+/// verify.rs) - it load-balances without thread oversubscription.
+pub fn scan_file_parallel(
+    path: &Path,
+    index: &BlockIndex,
+    skip: Vec<(u64, u64)>,
+    max_workers: usize,
+) -> std::io::Result<ScanOutcome> {
+    let file_size = std::fs::metadata(path)?.len();
+    // minimum segment size: small files scan single-threaded; overlap
+    // reads of slice_size per boundary stay negligible
+    let min_seg = (8 << 20).max(4 * index.slice_size);
+    let segs = if max_workers < 2 || file_size < min_seg * 2 {
+        1
+    } else {
+        ((file_size / min_seg).max(1) as usize).min(max_workers)
+    };
+    if segs == 1 {
+        return scan_file_skipping(path, index, skip);
+    }
+    let skip = std::sync::Arc::new(skip);
+    let mut results: Vec<std::io::Result<ScanOutcome>> = Vec::new();
+    std::thread::scope(|scope| {
+        let mut handles = Vec::new();
+        for i in 0..segs {
+            let skip = skip.clone();
+            let start = file_size * i as u64 / segs as u64;
+            let end = file_size * (i as u64 + 1) / segs as u64;
+            handles.push(
+                scope.spawn(move || scan_file_segment(path, index, (*skip).clone(), start, end)),
+            );
+        }
+        for h in handles {
+            results.push(h.join().unwrap_or_else(|_| {
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Other,
+                    "scan worker panicked",
+                ))
+            }));
+        }
+    });
+    let mut found = Vec::new();
+    for r in results {
+        found.extend(r?.found);
+    }
+    Ok(ScanOutcome { found, file_size })
+}
+
 /// Scan with verified regions skipped: byte ranges already confirmed
 /// in-place by aligned verification are jumped over without hashing or
 /// sliding. The scan still covers gap regions byte-wise, so shifted data
@@ -219,7 +344,7 @@ pub fn scan_file_skipping(
 ) -> std::io::Result<ScanOutcome> {
     let mut file = File::open(path)?;
     let file_size = file.metadata()?.len();
-    scan_reader_impl(&mut file, file_size, index, skip)
+    scan_reader_impl(&mut file, file_size, index, skip, 0, file_size)
 }
 
 /// Core scan over any readable+seekable source. `file_size` must be the
@@ -229,7 +354,7 @@ pub fn scan_reader(
     file_size: u64,
     index: &BlockIndex,
 ) -> std::io::Result<ScanOutcome> {
-    scan_reader_impl(file, file_size, index, Vec::new())
+    scan_reader_impl(file, file_size, index, Vec::new(), 0, file_size)
 }
 
 fn scan_reader_impl(
@@ -237,6 +362,8 @@ fn scan_reader_impl(
     file_size: u64,
     index: &BlockIndex,
     skip: Vec<(u64, u64)>,
+    pos_start: u64,
+    pos_end: u64,
 ) -> std::io::Result<ScanOutcome> {
     let slice_size = index.slice_size as usize;
     let windowtable = generate_window_table(index.slice_size);
@@ -248,10 +375,9 @@ fn scan_reader_impl(
         buf_start: 0,
         buf_len: 0,
         windowtable,
-        file_md5: parpar_hasher::md5::Md5Ctx::new(),
-        md5_16k: parpar_hasher::md5::Md5Ctx::new(),
-        hashed: 0,
         skip,
+        pos_start,
+        pos_end,
     };
     scanner.run(index)
 }
@@ -265,12 +391,14 @@ struct Scanner<'a> {
     buf_start: u64,
     buf_len: usize,
     windowtable: [u32; 256],
-    file_md5: parpar_hasher::md5::Md5Ctx,
-    md5_16k: parpar_hasher::md5::Md5Ctx,
-    /// Absolute bytes hashed into file_md5 so far.
-    hashed: u64,
     /// Sorted byte ranges to jump over (aligned-verified regions).
     skip: Vec<(u64, u64)>,
+    /// Position range owned by this scanner: positions in [pos_start,
+    /// pos_end) are tested here; window bytes may read past pos_end into
+    /// the next segment (reads are position-independent), but positions
+    /// themselves never overlap between parallel workers.
+    pos_start: u64,
+    pos_end: u64,
 }
 
 impl<'a> Scanner<'a> {
@@ -279,8 +407,12 @@ impl<'a> Scanner<'a> {
     /// Buffers in IO_CHUNK strides so total reads stay sequential.
     fn ensure(&mut self, pos: u64) -> std::io::Result<()> {
         // +1: the rolling slide consumes the byte at pos+slice_size, one
-        // past the window end
-        let need_end = pos + self.slice_size as u64 + 1;
+        // past the window end. clamped at file_size: tail bytes read as
+        // zero and must not force impossible refills - otherwise every
+        // position in the final slice_size bytes re-copies the whole
+        // remaining buffer tail per byte, which is exactly the large-slice
+        // scan collapse (copies scaled with slice_size per slow byte)
+        let need_end = (pos + self.slice_size as u64 + 1).min(self.file_size);
         if pos >= self.buf_start && need_end <= self.buf_start + self.buf_len as u64 {
             return Ok(());
         }
@@ -316,16 +448,6 @@ impl<'a> Scanner<'a> {
             let n = self
                 .file
                 .read(&mut self.buf[self.buf_len..self.buf_len + want as usize])?;
-            // inline stream-hash update so borrowck can split buf/hashers
-            if at == self.hashed {
-                let region = &self.buf[self.buf_len..self.buf_len + n];
-                self.file_md5.update(region);
-                if self.hashed < 16384 {
-                    let take = std::cmp::min(region.len() as u64, 16384 - self.hashed) as usize;
-                    self.md5_16k.update(&region[..take]);
-                }
-                self.hashed += region.len() as u64;
-            }
             self.buf_len += n;
         }
         Ok(())
@@ -378,17 +500,14 @@ impl<'a> Scanner<'a> {
         if self.file_size == 0 || self.slice_size == 0 {
             return Ok(self.outcome(found));
         }
-        self.ensure(0)?;
-        let mut crc = self.fresh_window_crc(0);
-        let mut pos = 0u64;
+        self.ensure(self.pos_start)?;
+        let mut crc = self.fresh_window_crc(self.pos_start);
+        let mut pos = self.pos_start;
         // sorted skip ranges for bounding bulk runs
         let mut skips = self.skip.clone();
         skips.sort_unstable();
-        while pos < self.file_size {
-            // jump over aligned-verified regions: no hashing, no sliding.
-            // the stream hashes cannot cover skipped bytes, but scan-level
-            // file hashes are only used for rename detection where partial
-            // coverage is pointless anyway - see note in outcome()
+        while pos < self.pos_end {
+            // jump over aligned-verified regions: no hashing, no sliding
             let mut jumped = false;
             for &(s, e) in &skips {
                 if pos >= s && pos < e {
@@ -398,7 +517,7 @@ impl<'a> Scanner<'a> {
                 }
             }
             if jumped {
-                if pos >= self.file_size {
+                if pos >= self.pos_end {
                     break;
                 }
                 self.ensure(pos)?;
@@ -421,7 +540,8 @@ impl<'a> Scanner<'a> {
                 // are real in-file buffered bytes
                 let mut bulk_end = buf_end
                     .saturating_sub(slice_sz + 1)
-                    .min(self.file_size.saturating_sub(slice_sz + 1));
+                    .min(self.file_size.saturating_sub(slice_sz + 1))
+                    .min(self.pos_end);
                 // never slide into a skip range: bound the run at the start
                 // of the first skip range beginning at or after pos
                 for &(s, _e) in &skips {
@@ -448,10 +568,15 @@ impl<'a> Scanner<'a> {
                     for (&outch, &inch) in outgoing.iter().zip(incoming.iter()) {
                         let bit = (crc & 0xffff) as usize;
                         if (filter[bit / 64] >> (bit % 64)) & 1 != 0 {
-                            // candidate: leave the bulk loop and confirm in
-                            // the slow path where self methods are available
-                            hit = true;
-                            break;
+                            // probe inline: false positives (the overwhelming
+                            // majority at dense target counts) cost a few ns
+                            // and never break the tight loop - exiting and
+                            // re-entering would reconstruct the zip state and
+                            // re-run the skip/ensure bookkeeping per hit
+                            if index.probe(crc).is_some() {
+                                hit = true;
+                                break;
+                            }
                         }
                         crc = crc_slide_char(crc, inch, outch, wt);
                         consumed += 1;
@@ -470,7 +595,7 @@ impl<'a> Scanner<'a> {
             let bit = (crc & 0xffff) as usize;
             let maybe = (index.crc_filter[bit / 64] >> (bit % 64)) & 1 != 0;
             if maybe {
-                if let Some(targets) = index.by_crc.get(&crc) {
+                if let Some(targets) = index.probe(crc) {
                     // confirm with md5 (the window data must be present,
                     // which ensure() guarantees for in-file bytes; tail is
                     // zero-padded)
@@ -492,7 +617,7 @@ impl<'a> Scanner<'a> {
                         });
                         // jump past the consumed data and restart the window
                         pos += len as u64;
-                        if pos >= self.file_size {
+                        if pos >= self.pos_end {
                             break;
                         }
                         self.ensure(pos)?;
@@ -511,20 +636,8 @@ impl<'a> Scanner<'a> {
     }
 
     fn outcome(&mut self, found: Vec<FoundBlock>) -> ScanOutcome {
-        // if the scan never streamed the whole file (early break on jump at
-        // end), hashes may be incomplete; scan always covers the stream
-        // except when breaking out exactly at EOF, which is complete anyway
-        let file_md5 =
-            std::mem::replace(&mut self.file_md5, parpar_hasher::md5::Md5Ctx::new()).finish();
-        let file_md5_16k = if self.file_size > 0 {
-            Some(std::mem::replace(&mut self.md5_16k, parpar_hasher::md5::Md5Ctx::new()).finish())
-        } else {
-            None
-        };
         ScanOutcome {
             found,
-            file_md5,
-            file_md5_16k,
             file_size: self.file_size,
         }
     }

@@ -152,6 +152,8 @@ pub fn verify_set(
     base_dir: &Path,
     scan_extra: &[PathBuf],
 ) -> std::io::Result<VerificationResult> {
+    let timing = std::env::var("PAR2_TIME").is_ok();
+    let t0 = std::time::Instant::now();
     let index = BlockIndex::from_set(set);
 
     // global slice offsets per file id, in main-packet order
@@ -277,6 +279,9 @@ pub fn verify_set(
         }
     }
 
+    if timing {
+        eprintln!("[time] aligned phase done: {:?}", t0.elapsed());
+    }
     // phase 2: sliding scan for damaged/foreign/extra files, in parallel.
     // extras are only scanned when some target file is incomplete -
     // par2cmdline gates VerifyExtraFiles the same way, and with every
@@ -304,24 +309,71 @@ pub fn verify_set(
             .any(|l| l.state == SliceState::InPlace && paths_equal(&l.source, p))
     });
 
-    let mut per_source: Vec<(PathBuf, Vec<FoundBlock>)> = Vec::new();
-    {
-        let results: Vec<(PathBuf, Vec<FoundBlock>)> = std::thread::scope(|scope| {
-            let mut handles = Vec::new();
-            for path in scan_targets {
-                let index_ref = &index;
-                let skip = scan_skip.get(&path).cloned().unwrap_or_default();
-                handles.push(scope.spawn(move || {
-                    let found = crate::scan::scan_file_skipping(&path, index_ref, skip)
-                        .map(|o| o.found)
-                        .unwrap_or_default();
-                    (path, found)
-                }));
-            }
-            handles.into_iter().filter_map(|h| h.join().ok()).collect()
-        });
-        per_source = results;
+    // flat work-queue scan scheduling: all files are cut into segments of
+    // ~32MB and distributed over exactly ncores workers via an atomic
+    // ticket. large foreign files no longer serialize on one thread, small
+    // files don't waste worker slots, and there is no oversubscription
+    // regardless of the file count/size mix
+    let total_cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(16);
+
+    // build segment list: (file_index, pos_start, pos_end)
+    let seg_size: u64 = 32 << 20;
+    let mut segments: Vec<(usize, u64, u64)> = Vec::new();
+    let mut sizes: Vec<u64> = Vec::new();
+    for (fi, path) in scan_targets.iter().enumerate() {
+        let sz = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        sizes.push(sz);
+        if sz == 0 {
+            continue;
+        }
+        let nsegs = sz.div_ceil(seg_size);
+        for i in 0..nsegs {
+            segments.push((fi, i * seg_size, ((i + 1) * seg_size).min(sz)));
+        }
     }
+
+    let per_source: Vec<(PathBuf, Vec<FoundBlock>)> = {
+        use std::sync::atomic::{AtomicUsize, Ordering as AOrd};
+        let next = AtomicUsize::new(0);
+        let results: Vec<std::sync::Mutex<Vec<(usize, Vec<FoundBlock>)>>> = (0..total_cores)
+            .map(|_| std::sync::Mutex::new(Vec::new()))
+            .collect();
+        std::thread::scope(|scope| {
+            for wi in 0..total_cores {
+                let next = &next;
+                let segments = &segments;
+                let scan_targets = &scan_targets;
+                let scan_skip = &scan_skip;
+                let index_ref = &index;
+                let out = &results[wi];
+                scope.spawn(move || loop {
+                    let i = next.fetch_add(1, AOrd::Relaxed);
+                    if i >= segments.len() {
+                        break;
+                    }
+                    let (fi, start, end) = segments[i];
+                    let path = &scan_targets[fi];
+                    let skip = scan_skip.get(path).cloned().unwrap_or_default();
+                    if let Ok(o) = crate::scan::scan_file_segment(path, index_ref, skip, start, end)
+                    {
+                        out.lock().unwrap().push((fi, o.found));
+                    }
+                });
+            }
+        });
+        // merge segments back into per-file results
+        let mut merged: Vec<Vec<FoundBlock>> =
+            (0..scan_targets.len()).map(|_| Vec::new()).collect();
+        for m in &results {
+            for (fi, found) in m.lock().unwrap().iter() {
+                merged[*fi].extend(found.iter().cloned());
+            }
+        }
+        scan_targets.iter().cloned().zip(merged).collect()
+    };
 
     // assign scanned blocks: first finder wins. scanned files are ordered
     // damaged-named-targets first, extras after
@@ -406,6 +458,10 @@ pub fn verify_set(
             slices,
             first_slice: *first_slice.get(id).unwrap_or(&0),
         });
+    }
+
+    if timing {
+        eprintln!("[time] verify_set total: {:?}", t0.elapsed());
     }
 
     Ok(VerificationResult {
