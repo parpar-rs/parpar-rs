@@ -485,6 +485,10 @@ pub fn load_set_opt(paths: &[PathBuf], validate_recovery: bool) -> Result<Par2Se
             }
         }
     }
+    // recovery slices foreign to the main packet's set id can never
+    // contribute mathematically - same-exponent collision with the real
+    // set would otherwise poison reconstruction into spurious failure
+    set.recovery.retain(|r| r.set_id == set.set_id);
     set.recovery.sort_by_key(|r| r.exponent);
     set.resolve_pending_unicode();
     Ok(set)
