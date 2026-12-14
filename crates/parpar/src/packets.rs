@@ -405,9 +405,17 @@ impl Par2Set {
 /// Load one or more PAR2 files into a unified set. Later files merge into
 /// the same set (typical: index file plus volume files).
 pub fn load_set(paths: &[PathBuf]) -> Result<Par2Set, ParseError> {
+    load_set_opt(paths, false)
+}
+
+/// `validate_recovery`: also verify recovery packet MD5s at load time.
+/// Costs one streaming read of the recovery volumes but excludes corrupt
+/// slices up front - feeding bitrotted recovery data into reconstruction
+/// produces garbage output, so repair operations should always validate.
+pub fn load_set_opt(paths: &[PathBuf], validate_recovery: bool) -> Result<Par2Set, ParseError> {
     let mut set = Par2Set::default();
     for path in paths {
-        let headers = scan_file(path, false)?;
+        let headers = scan_file(path, validate_recovery)?;
         let mut file = File::open(path)?;
         for header in &headers {
             merge_packet(&mut set, &mut file, path, header)?;

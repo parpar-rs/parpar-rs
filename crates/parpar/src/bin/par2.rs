@@ -61,7 +61,10 @@ fn main() -> ExitCode {
     // collect all par2 files of the volume set: the index file plus any
     // volume files sharing its stem in the same directory
     let set_files = gather_set_files(&par2_path);
-    let set = match packets::load_set(&set_files) {
+    // repair validates recovery packet checksums so bitrotted slices are
+    // excluded before inversion; verify-only skips that read
+    let validate = cmd == "r" || cmd == "repair";
+    let set = match packets::load_set_opt(&set_files, validate) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("failed to load {}: {}", par2_file, e);
