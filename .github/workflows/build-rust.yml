@@ -47,8 +47,14 @@ jobs:
         if: matrix.cross != true
         shell: bash
         run: |
-          target/${{ matrix.target }}/release/parpar${{ runner.os == 'Windows' && '.exe' || '' }} --help | head -3
-          target/${{ matrix.target }}/release/par2${{ runner.os == 'Windows' && '.exe' || '' }} -h | head -3
+          # no "| head" here: the pipe closes before the binary finishes
+          # writing and pipefail then reports its correct SIGPIPE death
+          # (exit 141) as a build failure - a race the small macOS pipe
+          # buffer wins often enough to flake the whole matrix
+          target/${{ matrix.target }}/release/parpar${{ runner.os == 'Windows' && '.exe' || '' }} --help > smoke-parpar.txt
+          head -3 smoke-parpar.txt
+          target/${{ matrix.target }}/release/par2${{ runner.os == 'Windows' && '.exe' || '' }} -h > smoke-par2.txt
+          head -3 smoke-par2.txt
       - name: package (unix)
         if: runner.os != 'Windows'
         env:
