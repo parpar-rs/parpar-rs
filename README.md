@@ -113,6 +113,15 @@ assigns aligned-verified slices in place instead of re-scanning them,
 parallelises the sliding scan both across files and within large
 files, and verifies repaired slices in parallel.
 
+## Install
+
+From [crates.io](https://crates.io/crates/parpar) - installs both the
+`parpar` and `par2` binaries:
+
+```sh
+cargo install parpar
+```
+
 ## Build
 
 ```sh
