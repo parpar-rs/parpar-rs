@@ -250,7 +250,10 @@ jobs:
           node-version: 22
       - uses: actions/download-artifact@v8
         with:
-          pattern: rust-bin-linux-musl-amd64,rust-bin-linux-musl-arm64,rust-bin-macos-amd64,rust-bin-macos-arm64,rust-bin-windows-amd64
+          # download-artifact patterns are single globs - no comma lists.
+          # the extra glibc/riscv64 artifacts in the merged directory are
+          # harmless: build-npm.sh selects tarballs by exact slug match
+          pattern: rust-bin-*
           merge-multiple: true
       - name: assemble packages
         run: |
