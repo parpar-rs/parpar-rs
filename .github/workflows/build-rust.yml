@@ -116,7 +116,7 @@ jobs:
       - name: build debs
         run: |
           set -euo pipefail
-          VER="${TAG#v}"
+          VER=$(sed -n 's/^version = "\(.*\)"/\1/p' crates/parpar/Cargo.toml | head -1)
           ls -la
           for tarball in parpar-*-linux-musl-amd64.tar.xz parpar-*-linux-musl-arm64.tar.xz; do
             echo "== $tarball"
