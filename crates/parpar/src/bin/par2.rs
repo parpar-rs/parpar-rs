@@ -25,6 +25,13 @@ const E_REPAIR_FAILED: u8 = 5;
 const E_FILE_IO_ERROR: u8 = 6;
 
 fn main() -> ExitCode {
+    // standard Unix CLI semantics: die silently on SIGPIPE instead of the
+    // Rust-default ignore-and-panic-on-EPIPE (`par2 -h | head` must not
+    // panic - par2cmdline/turbo die quietly like every other filter tool)
+    #[cfg(unix)]
+    unsafe {
+        libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
     let argv: Vec<String> = std::env::args().collect();
     let argv0 = argv.first().cloned().unwrap_or_else(|| "par2".into());
     let args: Vec<String> = argv.into_iter().skip(1).collect();
