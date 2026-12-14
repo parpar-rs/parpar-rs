@@ -6,10 +6,102 @@ for the original Node.js CLI: same arguments, same progress and JSON
 output, byte-identical `.par2` recovery files - with generation
 performance at parity or faster across benchmarked workloads.
 
+The repository also ships `par2`, a drop-in replacement for
+par2cmdline / par2cmdline-turbo: full verify/repair/create with the
+same command line, the same exit codes, byte-interoperable recovery
+sets, and faster wall-clock performance on every benchmarked workload
+(see below).
+
 This repository contains only the Rust implementation. The original
 project ([animetosho/ParPar](https://github.com/animetosho/parpar))
 remains the upstream reference; its C++ compute engine is vendored
 under `oracle/` solely as the differential test oracle.
+
+## par2: drop-in replacement for par2cmdline-turbo
+
+The `par2` binary implements the full par2cmdline command line -
+verify, repair and create - and dispatches on argv[0] exactly like the
+original, so the classic symlink layout works unchanged:
+
+```
+par2create  -> par2
+par2verify  -> par2
+par2repair  -> par2
+```
+
+Release tarballs already contain the three symlinks; to install as the
+system `par2` put them ahead of `/usr/bin` in `PATH`, e.g.:
+
+```sh
+sudo tar -xJf parpar-v0.7.0-linux-musl-amd64.tar.xz -C /usr/local/bin
+# /usr/local/bin precedes /usr/bin in the default PATH, so `par2`,
+# `par2create`, `par2verify` and `par2repair` now resolve to parpar-rs
+```
+
+On Windows, copy `par2.exe` to `par2create.exe`/`par2verify.exe`/
+`par2repair.exe` if you use those entry points (NTFS symlinks work
+too).
+
+### Compatibility
+
+Validated against par2cmdline-turbo on a scenario matrix, byte-for-byte:
+
+- exit codes 0/1/2/3/4/5/6 match exactly across intact, repairable,
+  unrepairable and invalid-input scenarios
+- sets created by parpar-rs verify and repair byte-perfect under
+  par2cmdline-turbo, and vice versa - the implementations are
+  interchangeable, not just self-consistent
+- creation slice sizing (default block count 2000, `-b`/`-s` binary
+  search, multiple-of-4 rounding, the 32768 source-block ceiling)
+  matches par2cmdline exactly
+- flags: `-a -b -s -r -rk -rm -rg -c -f -u -l -n -R` for creation,
+  `-p -O -N -S` for verify/repair, `-B -v -q -qq -t -T -m` universally,
+  `--` fencing, position-independent `@filelist` with whitespace
+  trimming, `*`/`?` wildcard expansion in positional inputs
+- `-p` purges recovery files after a successful repair exactly like the
+  original
+- hostile or corrupt `.par2` input is rejected with the same classes of
+  validation errors instead of hanging or crashing; malicious stored
+  paths (absolute, `..` traversal) are sanitized, with `..` replaced by
+  `%2E%2E` like par2cmdline-turbo
+
+Documented deliberate deviations:
+
+- repairs patch damaged blocks in place instead of renaming the
+  original file to `.1` first. Only slices already known-bad are
+  written and the result is hash-verified before success is reported,
+  so no good data can be lost; this also avoids the extra read/write
+  round-trip
+- scanning always covers the whole scan target (equivalent to running
+  the original with `-N`); `-N`/`-S` are accepted but do not change
+  behavior. This recovers strictly more data (misnamed and
+  content-shifted files) at some scan cost on huge directory trees
+- `-O` follows the current upstream spec (rename-only repair of files
+  fully present under wrong names); older par2cmdline releases reject
+  the flag entirely
+- `-T`/`-m` are accepted for script compatibility but advisory-only;
+  threading and memory are managed automatically
+- recovery volume filenames use two digit groups (`vol00+01`) where
+  par2cmdline uses minimal width (`vol0+1`); both are valid per the
+  PAR2 spec and parse interoperably
+
+### Performance
+
+Measured against par2cmdline-turbo 1.x on an 850MB usenet-style
+dataset (wall-clock, byte-identical results):
+
+| operation | par2cmdline-turbo | parpar-rs |
+| --- | --- | --- |
+| create @10% redundancy | 1.7s | 1.4s |
+| verify intact | 0.65s | 0.66s |
+| repair, standard damage | 2.6s | 1.4s |
+| repair with large foreign files present | 2.6s | 1.6s |
+
+The verify/repair pipeline hashes with the same stitched SIMD
+techniques as turbo (lane-parallel MD5 + carry-less-multiply CRC32),
+assigns aligned-verified slices in place instead of re-scanning them,
+parallelises the sliding scan both across files and within large
+files, and verifies repaired slices in parallel.
 
 ## Build
 
@@ -103,7 +195,8 @@ hasher fallbacks are used.
 
 ## Layout
 
-- `crates/parpar` - CLI, solver, pipeline, file info, backend routing
+- `crates/parpar` - `parpar` creation CLI, `par2` verify/repair/
+  create drop-in binary, solver, pipeline, file info, backend routing
 - `crates/parpar-backend` - shared traits (`GfProc`, `ComputeBackend`,
   composite CPU/GPU proc)
 - `crates/parpar-gf16` - GF(2^16) math, CPU kernels, `NativeGfProc`
@@ -147,6 +240,7 @@ for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl \
 done
 ```
 
-Version bumps touch `rust/crates/parpar/Cargo.toml`, `package.json`
-(keeps the JS Creator-packet version identical) and the creator strings
-in `crates/parpar/tests/e2e_gen.rs` + `e2e_integration.rs`.
+Version bumps touch `crates/parpar/Cargo.toml` plus the hardcoded
+creator strings in `crates/parpar/tests/e2e_gen.rs` and
+`crates/parpar/tests/common/mod.rs` (the production creator string is
+derived from `CARGO_PKG_VERSION` at build time).

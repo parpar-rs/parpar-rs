@@ -639,6 +639,9 @@ fn turbo_blocksize_for_count(sizes: &[u64], blockcount: u64) -> u64 {
             .sum()
     };
     let mut count;
+    // initial value never read: the loop's first statement always
+    // overwrites it; kept for parity with the par2cmdline control flow
+    #[allow(unused_assignments)]
     let mut size = lower;
     loop {
         size = (lower + upper) / 2;

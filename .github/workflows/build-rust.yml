@@ -46,14 +46,20 @@ jobs:
       - name: smoke test
         if: matrix.cross != true
         shell: bash
-        run: target/${{ matrix.target }}/release/parpar${{ runner.os == 'Windows' && '.exe' || '' }} --help | head -3
+        run: |
+          target/${{ matrix.target }}/release/parpar${{ runner.os == 'Windows' && '.exe' || '' }} --help | head -3
+          target/${{ matrix.target }}/release/par2${{ runner.os == 'Windows' && '.exe' || '' }} -h | head -3
       - name: package (unix)
         if: runner.os != 'Windows'
         env:
           ASSET: parpar-${{ env.TAG }}-${{ matrix.slug }}
         run: |
           cp target/${{ matrix.target }}/release/parpar parpar
-          tar -cJf "${ASSET}.tar.xz" parpar
+          cp target/${{ matrix.target }}/release/par2 par2
+          ln -s par2 par2create
+          ln -s par2 par2verify
+          ln -s par2 par2repair
+          tar -cJf "${ASSET}.tar.xz" parpar par2 par2create par2verify par2repair
       - name: package (windows)
         if: runner.os == 'Windows'
         shell: pwsh
@@ -61,7 +67,8 @@ jobs:
           ASSET: parpar-${{ env.TAG }}-${{ matrix.slug }}
         run: |
           Copy-Item target/${{ matrix.target }}/release/parpar.exe parpar.exe
-          7z a -t7z -mx=9 "${env:ASSET}.7z" parpar.exe
+          Copy-Item target/${{ matrix.target }}/release/par2.exe par2.exe
+          7z a -t7z -mx=9 "${env:ASSET}.7z" parpar.exe par2.exe
       - uses: actions/upload-artifact@v7
         with:
           name: rust-bin-${{ matrix.slug }}

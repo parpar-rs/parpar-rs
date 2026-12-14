@@ -273,7 +273,7 @@ fn scan_error_simulation(items: &[SimItem]) -> Option<String> {
         Readdir { level: usize, idx: usize },
         Open { level: usize, idx: usize },
         Read { level: usize, idx: usize },
-        Close { level: usize, idx: usize },
+        Close { level: usize },
     }
 
     let mut levels: Vec<Level> = vec![Level {
@@ -486,10 +486,10 @@ fn scan_error_simulation(items: &[SimItem]) -> Option<String> {
                 if let Some(text) = fail {
                     complete_leaf!(level, Some(text));
                 } else {
-                    ops.push_back(Op::Close { level, idx });
+                    ops.push_back(Op::Close { level });
                 }
             }
-            Op::Close { level, idx: _ } => {
+            Op::Close { level } => {
                 complete_leaf!(level, None);
             }
         }
