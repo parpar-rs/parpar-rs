@@ -35,16 +35,21 @@ fn main() -> ExitCode {
             println!("{}", text);
             ExitCode::SUCCESS
         }
+        // downstream consumers feature-detect the binary through -V: sabnzbd
+        // greps for "par2cmdline-turbo" (its turbo capability check), and
+        // version parsers key off the first x.y.z - leading with the emulated
+        // turbo version makes both correct, the parenthetical stays honest
+        // about the real implementation
         ParseOutcome::Version => {
             println!(
-                "par2-rs version {} (par2cmdline-compatible)",
+                "par2cmdline-turbo version 1.5.0 compatible (par2-rs {})",
                 env!("CARGO_PKG_VERSION")
             );
             ExitCode::SUCCESS
         }
         ParseOutcome::VersionFull => {
             println!(
-                "par2-rs version {} (par2cmdline-compatible)",
+                "par2cmdline-turbo version 1.5.0 compatible (par2-rs {})",
                 env!("CARGO_PKG_VERSION")
             );
             println!("Copyright (C) 2024-2026 parpar-rs contributors.");
