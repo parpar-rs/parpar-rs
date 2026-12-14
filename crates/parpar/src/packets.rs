@@ -151,6 +151,35 @@ fn md5_of(data: &[u8]) -> [u8; 16] {
 /// `validate_recovery_md5`: when false (the default), recovery-slice packet
 /// MD5s are not verified at scan time - validating them means reading the
 /// full recovery payload, which verify-only operations should not pay for.
+
+/// Sanitize a PAR2-stored filename for local use, following par2cmdline's
+/// TranslateFilenameFromPar2ToLocal on unix: backslashes become forward
+/// slashes, control characters are %-encoded, a leading slash is encoded,
+/// and parent-directory components are neutralized. par2cmdline's own
+/// substring search misses a trailing ".." (or a name that is exactly
+/// ".."); encoding per-component closes that escape as well.
+pub fn sanitize_par2_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for ch in name.chars() {
+        match ch {
+            '\\' => out.push('/'),
+            c if (c as u32) < 32 => {
+                out.push('%');
+                out.push_str(&format!("{:02X}", c as u32));
+            }
+            c => out.push(c),
+        }
+    }
+    if out.starts_with('/') {
+        out = format!("%2F{}", &out[1..]);
+    }
+    // neutralize every exact ".." path component (leading, middle, trailing)
+    out.split('/')
+        .map(|comp| if comp == ".." { "%2E%2E" } else { comp })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 pub fn scan_file(
     path: &Path,
     validate_recovery_md5: bool,

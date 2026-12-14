@@ -444,6 +444,13 @@ pub fn repair_set(
 
         let desc = &set.files[&fv.file_id];
         let target = target_path(base_dir, desc);
+        // nested stored paths need their parent directories - a fully
+        // missing file in a missing subdirectory is unwriteable otherwise
+        if let Some(parent) = target.parent() {
+            if !parent.as_os_str().is_empty() && !parent.exists() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
         // Decide the write plan before touching the file. Two safe shapes:
         //
         // A) file exists at target with correct size and its in-place
@@ -688,7 +695,9 @@ fn target_path(base_dir: &Path, desc: &crate::packets::FileDescEntry) -> PathBuf
         Some(u) => u.clone(),
         None => String::from_utf8_lossy(&desc.name).into_owned(),
     };
-    base_dir.join(name)
+    // sanitize before joining: a raw "../x" or absolute stored name would
+    // otherwise write reconstructed data outside the base directory
+    base_dir.join(crate::packets::sanitize_par2_name(&name))
 }
 
 fn wait_progress(proc: &mut NativeGfProc) -> Option<()> {

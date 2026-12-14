@@ -77,6 +77,10 @@ fn candidate_paths(base: &Path, stored: &[u8], unicode: &Option<String>) -> Vec<
         None => vec![String::from_utf8_lossy(stored).into_owned()],
     };
     for name in raw_names {
+        // stored names become local paths only after sanitization - a
+        // hostile set must neither scan nor write outside the base
+        // directory (par2cmdline does the same percent-encoding)
+        let name = crate::packets::sanitize_par2_name(&name);
         // as stored (may include directories)
         out.push(base.join(&name));
         // bare filename fallback
