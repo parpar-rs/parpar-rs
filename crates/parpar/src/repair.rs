@@ -489,8 +489,19 @@ pub fn repair_set(
             }
         }
         if wrote_any {
-            // verify the rewritten file against the description hash
-            if verify_file_hash(&target, desc.size, &desc.md5)? {
+            // verify the rewritten file per-slice in parallel: same coverage
+            // as the whole-file hash (slices tile the file zero-padded) but
+            // multi-core, plus it localizes any corruption to a slice
+            let ok = match set.ifsc.get(&fv.file_id) {
+                Some(ifsc) => verify_file_slices_parallel(
+                    &target,
+                    desc.size,
+                    slice_size as u64,
+                    &ifsc.entries,
+                )?,
+                None => verify_file_hash(&target, desc.size, &desc.md5)?,
+            };
+            if ok {
                 report.files_repaired.push(fv.name.clone());
                 report.blocks_reconstructed += file_missing.len() as u64;
             } else {
@@ -514,6 +525,91 @@ fn read_block(source: &Path, offset: u64, len: usize) -> std::io::Result<Vec<u8>
 }
 
 /// md5 of the whole file, streaming, through the hardware-ported Md5Ctx.
+/// Parallel per-slice verification of a repaired file: slices hash
+/// independently, so a multi-hundred-MB file verifies across all cores in
+/// a fraction of the time a serial whole-file MD5 pass would take.
+/// Semantics match IFSC verification exactly: slice N covers
+/// [N*slice_size, min((N+1)*slice_size, size)) with the tail zero-padded.
+/// Returns false on any mismatch or unexpected file size.
+fn verify_file_slices_parallel(
+    path: &Path,
+    size: u64,
+    slice_size: u64,
+    entries: &[([u8; 16], u32)],
+) -> std::io::Result<bool> {
+    let n_slices = entries.len() as u64;
+    if n_slices == 0 {
+        return Ok(size == 0);
+    }
+    // size must be consistent with the slice count: ceil(size/slice)
+    // slices exactly, otherwise the file cannot be the described content
+    if size.div_ceil(slice_size) != n_slices {
+        return Ok(false);
+    }
+    let workers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(16);
+    let failed = std::sync::atomic::AtomicUsize::new(0);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let chunk = 4u64; // slices per work unit - balances io size vs scheduling
+    let units = n_slices.div_ceil(chunk);
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| loop {
+                let u = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as u64;
+                if u >= units {
+                    break;
+                }
+                let first = u * chunk;
+                let last = (first + chunk).min(n_slices);
+                // read the contiguous byte run covering these slices in one go
+                let start_byte = first * slice_size;
+                let end_byte = (last * slice_size).min(size);
+                let mut f = match File::open(path) {
+                    Ok(f) => f,
+                    Err(_) => {
+                        failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        continue;
+                    }
+                };
+                if f.seek(SeekFrom::Start(start_byte)).is_err() {
+                    failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    continue;
+                }
+                let want = (end_byte - start_byte) as usize;
+                let mut buf = vec![0u8; want];
+                if f.read_exact(&mut buf).is_err() {
+                    failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    continue;
+                }
+                for idx in first..last {
+                    let off = (idx * slice_size - start_byte) as usize;
+                    let avail = (size - idx * slice_size).min(slice_size) as usize;
+                    let data = &buf[off..off + avail];
+                    let mut h = parpar_hasher::md5::Md5Ctx::new();
+                    h.update(data);
+                    let pad = slice_size as usize - avail;
+                    if pad > 0 {
+                        const ZEROS: [u8; 4096] = [0u8; 4096];
+                        let mut left = pad;
+                        while left > 0 {
+                            let take = left.min(4096);
+                            h.update(&ZEROS[..take]);
+                            left -= take;
+                        }
+                    }
+                    if &h.finish() != &entries[idx as usize].0 {
+                        failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        break;
+                    }
+                }
+            });
+        }
+    });
+    Ok(failed.load(std::sync::atomic::Ordering::Relaxed) == 0)
+}
+
 fn verify_file_hash(path: &Path, size: u64, expect: &[u8; 16]) -> std::io::Result<bool> {
     let mut f = File::open(path)?;
     let mut h = parpar_hasher::md5::Md5Ctx::new();
