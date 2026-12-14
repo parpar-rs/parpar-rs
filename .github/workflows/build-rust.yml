@@ -244,7 +244,7 @@ jobs:
           node-version: 22
       - uses: actions/download-artifact@v8
         with:
-          pattern: rust-bin-*
+          pattern: rust-bin-linux-musl-amd64,rust-bin-linux-musl-arm64,rust-bin-macos-amd64,rust-bin-macos-arm64,rust-bin-windows-amd64
           merge-multiple: true
       - name: assemble packages
         run: |

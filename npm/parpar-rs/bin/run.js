@@ -51,7 +51,7 @@ function resolveBinary(binary) {
   );
 }
 
-function run(command, binary, subcommand) {
+function run(binary, subcommand) {
   let binPath;
   try {
     binPath = resolveBinary(binary);
