@@ -387,6 +387,30 @@ pub fn repair_set(
     let write_start = std::time::Instant::now();
     let _ = write_start;
 
+    // Pre-buffer every displaced copy before ANY writes land. Unlike
+    // in-place blocks (whose bytes sit at their final positions in files
+    // that are buffered per-file before truncation), a displaced block's
+    // validated bytes can live inside ANOTHER target file's rewrite
+    // region - repairing that file first destroys the copy source, so a
+    // live read during this file's write would copy post-repair bytes.
+    // Keyed by global slice position; memory is bounded by the volume of
+    // displaced data, which has to be written out anyway.
+    let mut displaced_data: HashMap<usize, Vec<u8>> = HashMap::new();
+    for fv in &verification.files {
+        if fv.status == FileStatus::Complete {
+            continue;
+        }
+        for (idx, slice) in fv.slices.iter().enumerate() {
+            if slice.state != SliceState::Displaced {
+                continue;
+            }
+            let global = (fv.first_slice + idx as u64) as usize;
+            let (_, _, len) = pos_info[&global];
+            let data = read_block_padded(&slice.source, slice.offset, slice.len, len)?;
+            displaced_data.insert(global, data);
+        }
+    }
+
     // ---- phase 2: write target files ----
     for fv in &verification.files {
         if fv.status == FileStatus::Complete {
@@ -449,8 +473,7 @@ pub fn repair_set(
                 match slice.state {
                     SliceState::InPlace => {}
                     SliceState::Displaced => {
-                        let data = read_block_padded(&slice.source, slice.offset, slice.len, len)?;
-                        pending_writes.push((out_off, data));
+                        pending_writes.push((out_off, displaced_data[&global].clone()));
                         report.blocks_copied += 1;
                     }
                     SliceState::Missing => {
@@ -472,11 +495,14 @@ pub fn repair_set(
                 let global = (fv.first_slice + idx as u64) as usize;
                 let (_, _, len) = pos_info[&global];
                 match slice.state {
-                    SliceState::InPlace | SliceState::Displaced => {
+                    SliceState::InPlace => {
                         buffered.insert(
                             idx,
                             read_block_padded(&slice.source, slice.offset, slice.len, len)?,
                         );
+                    }
+                    SliceState::Displaced => {
+                        buffered.insert(idx, displaced_data[&global].clone());
                     }
                     SliceState::Missing => {}
                 }

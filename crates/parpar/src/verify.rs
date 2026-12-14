@@ -198,39 +198,53 @@ pub fn verify_set(
     // parallel aligned verification: one thread per file (file counts are
     // small; IO is the shared bottleneck anyway)
     let aligned_results: Vec<([u8; 16], PathBuf, Option<AlignedVerify>)> = {
-        let mut results = Vec::new();
+        // flat work queue over a capped worker pool: one thread per file
+        // explodes on large-filecount sets (hundreds of threads with
+        // multi-MB IO buffers each thrashing the same disks)
+        let nworkers = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(4)
+            .min(16)
+            .min(aligned_jobs.len().max(1));
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let results: Vec<std::sync::Mutex<Vec<([u8; 16], PathBuf, Option<AlignedVerify>)>>> =
+            (0..nworkers).map(|_| std::sync::Mutex::new(Vec::new())).collect();
         std::thread::scope(|scope| {
-            let mut handles = Vec::new();
-            for job in aligned_jobs {
-                let set_ref = set;
-                handles.push(scope.spawn(move || {
-                    let desc = &set_ref.files[&job.id];
+            for wi in 0..nworkers {
+                let next = &next;
+                let out = &results[wi];
+                let jobs = &aligned_jobs;
+                scope.spawn(move || loop {
+                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                    if i >= jobs.len() {
+                        break;
+                    }
+                    let job = &jobs[i];
+                    let desc = &set.files[&job.id];
                     let empty = Vec::new();
-                    let ifsc = set_ref
+                    let ifsc = set
                         .ifsc
                         .get(&job.id)
                         .map(|e| &e.entries)
                         .unwrap_or(&empty);
                     let r = verify_file_aligned(
                         &job.path,
-                        set_ref.slice_size,
+                        set.slice_size,
                         ifsc,
                         desc.size,
                         &desc.md5,
                     )
                     .ok()
                     .flatten();
-                    (job.id, job.path.clone(), r)
-                }));
-            }
-            for h in handles {
-                results.push(
-                    h.join()
-                        .unwrap_or_else(|_| panic!("aligned verify worker panicked")),
-                );
+                    out.lock().unwrap().push((job.id, job.path.clone(), r));
+                });
             }
         });
-        results
+        let mut merged = Vec::new();
+        for m in results {
+            merged.extend(m.into_inner().unwrap());
+        }
+        merged
     };
 
     // slices verified in the aligned pass plus per-file scan skip ranges
