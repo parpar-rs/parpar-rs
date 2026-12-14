@@ -13,6 +13,7 @@ pub mod fileinfo;
 pub mod generate;
 pub mod native_backend;
 pub mod outfile;
+pub mod packets;
 pub mod par2;
 pub mod pipeline;
 pub mod present;

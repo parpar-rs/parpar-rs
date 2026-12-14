@@ -123,6 +123,7 @@ version = "0.6.0"
 dependencies = [
  "libc",
  "md-5",
+ "memchr",
  "parpar-backend",
  "parpar-ffi",
  "parpar-gf16",
