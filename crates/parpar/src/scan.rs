@@ -144,6 +144,11 @@ pub struct BlockTarget {
 pub struct BlockIndex {
     pub by_crc: HashMap<u32, Vec<BlockTarget>>,
     pub slice_size: u64,
+    /// 2^16-bit presence filter over crc low bits: a scan position whose
+    /// crc has no bit set can never match any target, so the HashMap probe
+    /// is skipped for the overwhelming majority of positions. 8 KiB -
+    /// L1-resident even under sustained scan load.
+    pub crc_filter: Box<[u64; 1024]>,
 }
 
 impl BlockIndex {
@@ -160,9 +165,15 @@ impl BlockIndex {
                 });
             }
         }
+        let mut crc_filter = Box::new([0u64; 1024]);
+        for &crc in by_crc.keys() {
+            let bit = (crc & 0xffff) as usize;
+            crc_filter[bit / 64] |= 1u64 << (bit % 64);
+        }
         BlockIndex {
             by_crc,
             slice_size: set.slice_size,
+            crc_filter,
         }
     }
 }
@@ -237,8 +248,8 @@ fn scan_reader_impl(
         buf_start: 0,
         buf_len: 0,
         windowtable,
-        file_md5: Md5::new(),
-        md5_16k: Md5::new(),
+        file_md5: parpar_hasher::md5::Md5Ctx::new(),
+        md5_16k: parpar_hasher::md5::Md5Ctx::new(),
         hashed: 0,
         skip,
     };
@@ -254,8 +265,8 @@ struct Scanner<'a> {
     buf_start: u64,
     buf_len: usize,
     windowtable: [u32; 256],
-    file_md5: Md5,
-    md5_16k: Md5,
+    file_md5: parpar_hasher::md5::Md5Ctx,
+    md5_16k: parpar_hasher::md5::Md5Ctx,
     /// Absolute bytes hashed into file_md5 so far.
     hashed: u64,
     /// Sorted byte ranges to jump over (aligned-verified regions).
@@ -370,13 +381,16 @@ impl<'a> Scanner<'a> {
         self.ensure(0)?;
         let mut crc = self.fresh_window_crc(0);
         let mut pos = 0u64;
+        // sorted skip ranges for bounding bulk runs
+        let mut skips = self.skip.clone();
+        skips.sort_unstable();
         while pos < self.file_size {
             // jump over aligned-verified regions: no hashing, no sliding.
             // the stream hashes cannot cover skipped bytes, but scan-level
             // file hashes are only used for rename detection where partial
             // coverage is pointless anyway - see note in outcome()
             let mut jumped = false;
-            for &(s, e) in &self.skip {
+            for &(s, e) in &skips {
                 if pos >= s && pos < e {
                     pos = e;
                     jumped = true;
@@ -393,33 +407,98 @@ impl<'a> Scanner<'a> {
             }
             // ensure window data available
             self.ensure(pos)?;
-            if let Some(targets) = index.by_crc.get(&crc) {
-                // confirm with md5 (the window data must be present, which
-                // ensure() guarantees for in-file bytes; tail is zero-padded)
-                let mut matched: Option<(BlockTarget, usize)> = None;
-                for t in targets {
-                    if self.window_md5(pos) == t.md5 {
-                        let remaining = self.file_size - pos;
-                        let len = (self.slice_size as u64).min(remaining) as usize;
-                        matched = Some((*t, len));
+
+            // ---- bulk fast path ----
+            // tight loop over positions whose window AND incoming byte are
+            // fully inside the buffer and inside the file, bounded before
+            // the next skip range. per-position cost is one bit test, two
+            // indexed byte reads and the rolling update - no calls.
+            {
+                let slice_sz = self.slice_size as u64;
+                let buf_start = self.buf_start;
+                let buf_end = buf_start + self.buf_len as u64;
+                // positions are bulk-valid while both pos and pos+slice_size
+                // are real in-file buffered bytes
+                let mut bulk_end = buf_end
+                    .saturating_sub(slice_sz + 1)
+                    .min(self.file_size.saturating_sub(slice_sz + 1));
+                // never slide into a skip range: bound the run at the start
+                // of the first skip range beginning at or after pos
+                for &(s, _e) in &skips {
+                    if s > pos {
+                        bulk_end = bulk_end.min(s);
                         break;
                     }
                 }
-                if let Some((t, len)) = matched {
-                    found.push(FoundBlock {
-                        file_id: t.file_id,
-                        slice_index: t.slice_index,
-                        offset: pos,
-                        len,
-                    });
-                    // jump past the consumed data and restart the window
-                    pos += len as u64;
-                    if pos >= self.file_size {
-                        break;
+                if pos < bulk_end && pos >= buf_start {
+                    let buf: &[u8] = &self.buf;
+                    let wt = &self.windowtable;
+                    let filter = &index.crc_filter;
+                    let base = buf_start;
+                    let start = (pos - base) as usize;
+                    let n = (bulk_end - pos) as usize;
+                    // zip iteration compiles to plain pointer bumps with no
+                    // per-byte bounds checks; the two windows are exactly
+                    // slice_size apart and both fully inside the buffer by
+                    // the bulk_end construction above
+                    let outgoing = &buf[start..start + n];
+                    let incoming = &buf[start + self.slice_size..start + self.slice_size + n];
+                    let mut hit = false;
+                    let mut consumed = 0usize;
+                    for (&outch, &inch) in outgoing.iter().zip(incoming.iter()) {
+                        let bit = (crc & 0xffff) as usize;
+                        if (filter[bit / 64] >> (bit % 64)) & 1 != 0 {
+                            // candidate: leave the bulk loop and confirm in
+                            // the slow path where self methods are available
+                            hit = true;
+                            break;
+                        }
+                        crc = crc_slide_char(crc, inch, outch, wt);
+                        consumed += 1;
                     }
-                    self.ensure(pos)?;
-                    crc = self.fresh_window_crc(pos);
-                    continue;
+                    pos += consumed as u64;
+                    if !hit {
+                        // ran to the region boundary; re-loop for refill,
+                        // skip handling or the tail slow path
+                        continue;
+                    }
+                    // else fall through to the probe below at this position
+                }
+            }
+
+            // ---- probe + slow single-step path ----
+            let bit = (crc & 0xffff) as usize;
+            let maybe = (index.crc_filter[bit / 64] >> (bit % 64)) & 1 != 0;
+            if maybe {
+                if let Some(targets) = index.by_crc.get(&crc) {
+                    // confirm with md5 (the window data must be present,
+                    // which ensure() guarantees for in-file bytes; tail is
+                    // zero-padded)
+                    let mut matched: Option<(BlockTarget, usize)> = None;
+                    for t in targets {
+                        if self.window_md5(pos) == t.md5 {
+                            let remaining = self.file_size - pos;
+                            let len = (self.slice_size as u64).min(remaining) as usize;
+                            matched = Some((*t, len));
+                            break;
+                        }
+                    }
+                    if let Some((t, len)) = matched {
+                        found.push(FoundBlock {
+                            file_id: t.file_id,
+                            slice_index: t.slice_index,
+                            offset: pos,
+                            len,
+                        });
+                        // jump past the consumed data and restart the window
+                        pos += len as u64;
+                        if pos >= self.file_size {
+                            break;
+                        }
+                        self.ensure(pos)?;
+                        crc = self.fresh_window_crc(pos);
+                        continue;
+                    }
                 }
             }
             // slide one byte
@@ -435,9 +514,10 @@ impl<'a> Scanner<'a> {
         // if the scan never streamed the whole file (early break on jump at
         // end), hashes may be incomplete; scan always covers the stream
         // except when breaking out exactly at EOF, which is complete anyway
-        let file_md5 = std::mem::take(&mut self.file_md5).finalize().into();
+        let file_md5 =
+            std::mem::replace(&mut self.file_md5, parpar_hasher::md5::Md5Ctx::new()).finish();
         let file_md5_16k = if self.file_size > 0 {
-            Some(std::mem::take(&mut self.md5_16k).finalize().into())
+            Some(std::mem::replace(&mut self.md5_16k, parpar_hasher::md5::Md5Ctx::new()).finish())
         } else {
             None
         };
