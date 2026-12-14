@@ -7,7 +7,7 @@
 //! `NativeHasherOutput` is the MD5Multi equivalent: N independent MD5
 //! streams over equal-length regions.
 
-mod crc32;
+pub mod crc32;
 mod md5;
 #[cfg(target_arch = "aarch64")]
 mod md5_neon;
