@@ -364,13 +364,25 @@ pub fn parse(argv0_op: Option<Operation>, args: &[String]) -> ParseOutcome {
                             "Cannot specify first block number unless creating.".into(),
                         );
                     }
-                    match parse_u32_strict(val) {
-                        Some(n) if n <= 32768 => out.firstblock = n,
-                        _ => {
-                            return ParseOutcome::Error(format!(
-                                "Invalid first block option: {}",
-                                a
-                            ))
+                    // par2cmdline treats bare `-f` as `-f0` (its digit loop
+                    // simply never runs) and only rejects a second -f when the
+                    // first was nonzero
+                    if out.firstblock > 0 {
+                        return ParseOutcome::Error(
+                            "Cannot specify first block twice.".into(),
+                        );
+                    }
+                    if val.is_empty() {
+                        out.firstblock = 0;
+                    } else {
+                        match parse_u32_strict(val) {
+                            Some(n) if n <= 32768 => out.firstblock = n,
+                            _ => {
+                                return ParseOutcome::Error(format!(
+                                    "Invalid first block option: {}",
+                                    a
+                                ))
+                            }
                         }
                     }
                 }

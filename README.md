@@ -84,6 +84,13 @@ Documented deliberate deviations:
 - recovery volume filenames use two digit groups (`vol00+01`) where
   par2cmdline uses minimal width (`vol0+1`); both are valid per the
   PAR2 spec and parse interoperably
+- recovery *slice counts* match par2cmdline exactly for every sizing
+  flag combination (`-r`/`-rk`/`-rm`/`-rg`/`-c`, including the packet-
+  overhead-aware absolute-size math), but the distribution of slices
+  across volume files can differ from par2cmdline's exact pow2 series,
+  and explicit `-n` file counts are approximated rather than exact.
+  The resulting sets are valid PAR2 and repair byte-perfect under
+  either implementation
 
 ### Performance
 

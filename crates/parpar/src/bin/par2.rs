@@ -93,24 +93,6 @@ fn run_create(args: &CompatArgs) -> ExitCode {
     // slice sizing is computed after input resolution (see below) because
     // par2cmdline derives it from actual file sizes
 
-    // recovery amount
-    if args.recoveryblockcount_set {
-        pargv.push("-r".into());
-        pargv.push(format!("{}", args.recoveryblockcount));
-    } else if args.redundancysize > 0 {
-        pargv.push("-r".into());
-        pargv.push(format!("{}B", args.redundancysize));
-    } else {
-        // explicit or default percent redundancy (par2cmdline default 5%)
-        let pct = if args.redundancy_set {
-            args.redundancy
-        } else {
-            5
-        };
-        pargv.push("-r".into());
-        pargv.push(format!("{}%", pct));
-    }
-
     if args.firstblock > 0 {
         pargv.push("-e".into());
         pargv.push(format!("{}", args.firstblock));
@@ -126,17 +108,6 @@ fn run_create(args: &CompatArgs) -> ExitCode {
             pargv.push("-d".into());
             pargv.push("pow2".into());
         }
-    }
-
-    // file count limiting: approximate via slices-per-file when the exact
-    // recovery count is known; otherwise leave the pow2 scheme to decide
-    if args.recoveryfilecount > 0 && args.recoveryblockcount_set {
-        let per_file = args
-            .recoveryblockcount
-            .div_ceil(args.recoveryfilecount)
-            .max(1);
-        pargv.push("-p".into());
-        pargv.push(format!("{}", per_file));
     }
 
     if args.recurse {
@@ -231,6 +202,95 @@ fn run_create(args: &CompatArgs) -> ExitCode {
     pargv.push("-s".into());
     pargv.push(format!("{}B", blocksize.max(4)));
 
+    // recovery amount - computed after input resolution because the
+    // redundancysize path needs the real source block count and slice size
+    let blocksize = blocksize.max(4);
+    let mut resolved_count: Option<u32> = None;
+    // par2cmdline errors when the redundancy spec resolves to nothing:
+    // explicit -r0 (or -rk0 etc.) without -c means zero recovery blocks
+    // requested through the size/percent paths
+    if !args.recoveryblockcount_set
+        && args.redundancy_set
+        && args.redundancy == 0
+        && args.redundancysize == 0
+    {
+        eprintln!("Redundancy and Redundancysize not set.");
+        return ExitCode::from(E_INVALID_ARGS);
+    }
+    if args.recoveryblockcount_set {
+        resolved_count = Some(args.recoveryblockcount);
+    } else if args.redundancysize > 0 {
+        // exact port of par2cmdline's ComputeRecoveryBlockCount for the
+        // absolute-size form: the packet overhead of every recovery file
+        // (21 bytes per source block) eats into the size budget, and the
+        // file count is derived from the pow2 series unless -n fixes it
+        let sourceblockcount: u64 = sizes.iter().map(|sz| sz.div_ceil(blocksize)).sum();
+        let largestfilesize: u64 = sizes.iter().copied().max().unwrap_or(0);
+        let overhead_per_file = sourceblockcount * 21;
+        let packet_size = blocksize + 70;
+        let filecount = if args.recoveryfilecount > 0 {
+            args.recoveryfilecount
+        } else {
+            let est_overhead = 15u64.saturating_mul(overhead_per_file);
+            let est = if est_overhead > args.redundancysize {
+                1u64
+            } else {
+                (args.redundancysize - est_overhead) / packet_size
+            };
+            match turbo_recovery_filecount(args.scheme, est, largestfilesize, blocksize) {
+                Ok(fc) => fc,
+                Err(msg) => {
+                    eprintln!("{}", msg);
+                    return ExitCode::from(E_INVALID_ARGS);
+                }
+            }
+        };
+        let overhead = u64::from(filecount).saturating_mul(overhead_per_file);
+        let count = if overhead > args.redundancysize {
+            1u64
+        } else {
+            (args.redundancysize - overhead) / packet_size
+        };
+        if count > 65536 {
+            eprintln!("Too many recovery blocks requested.");
+            return ExitCode::from(E_INVALID_ARGS);
+        }
+        if u64::from(args.firstblock) + count >= 65536 {
+            eprintln!("First recovery block number is too high.");
+            return ExitCode::from(E_INVALID_ARGS);
+        }
+        resolved_count = Some(count as u32);
+        // the filecount turbo derives also shapes the volume layout
+        if args.recoveryfilecount == 0 && count > 0 {
+            let per_file = (count as u32).div_ceil(filecount).max(1);
+            pargv.push("-p".into());
+            pargv.push(format!("{}", per_file));
+        }
+    }
+    if let Some(count) = resolved_count {
+        pargv.push("-r".into());
+        pargv.push(format!("{}", count));
+    } else {
+        // explicit or default percent redundancy (par2cmdline default 5%)
+        let pct = if args.redundancy_set {
+            args.redundancy
+        } else {
+            5
+        };
+        pargv.push("-r".into());
+        pargv.push(format!("{}%", pct));
+    }
+
+    // file count limiting: approximate via slices-per-file whenever the
+    // exact recovery count is known (explicit -c or resolved -rk/-rm/-rg)
+    if args.recoveryfilecount > 0 {
+        if let Some(count) = resolved_count {
+            let per_file = count.div_ceil(args.recoveryfilecount).max(1);
+            pargv.push("-p".into());
+            pargv.push(format!("{}", per_file));
+        }
+    }
+
     pargv.push("--".into());
     pargv.extend(files);
 
@@ -249,6 +309,49 @@ fn run_create(args: &CompatArgs) -> ExitCode {
         Err(e) => {
             eprintln!("{}", e);
             ExitCode::from(E_FILE_IO_ERROR)
+        }
+    }
+}
+
+/// Port of par2cmdline's ComputeRecoveryFileCount (libpar2.cpp): how many
+/// recovery volumes a given recovery block count is spread over, per scheme.
+fn turbo_recovery_filecount(
+    scheme: RecoveryScheme,
+    recoveryblockcount: u64,
+    largestfilesize: u64,
+    blocksize: u64,
+) -> Result<u32, String> {
+    if recoveryblockcount == 0 {
+        return Ok(0);
+    }
+    match scheme {
+        RecoveryScheme::Uniform | RecoveryScheme::Variable => {
+            // roughly log2(blockcount): one file per bit
+            let mut fc: u32 = 0;
+            let mut blocks = recoveryblockcount;
+            while blocks > 0 {
+                fc += 1;
+                blocks >>= 1;
+            }
+            if u64::from(fc) > recoveryblockcount {
+                return Err("Too many recovery files specified.".into());
+            }
+            Ok(fc)
+        }
+        RecoveryScheme::Limited => {
+            // no file holds more blocks than reconstructing the largest
+            // source file takes; the rest is distributed exponentially
+            let largest = largestfilesize.div_ceil(blocksize).max(1);
+            let mut whole = recoveryblockcount / largest;
+            whole = if whole >= 1 { whole - 1 } else { 0 };
+            let extra = recoveryblockcount - whole * largest;
+            let mut fc = whole as u32;
+            let mut blocks = extra;
+            while blocks > 0 {
+                fc += 1;
+                blocks >>= 1;
+            }
+            Ok(fc)
         }
     }
 }
