@@ -1,5 +1,5 @@
 {
-  "name": "parpar-rs",
+  "name": "@parpar-js/parpar",
   "version": "0.0.0-PLACEHOLDER",
   "description": "High performance PAR2 creation, verification and repair - drop-in replacement for the ParPar and par2cmdline-turbo CLIs",
   "keywords": [
@@ -23,11 +23,11 @@
     "par2repair": "bin/par2repair.js"
   },
   "optionalDependencies": {
-    "parpar-rs-linux-x64": "0.0.0-PLACEHOLDER",
-    "parpar-rs-linux-arm64": "0.0.0-PLACEHOLDER",
-    "parpar-rs-darwin-x64": "0.0.0-PLACEHOLDER",
-    "parpar-rs-darwin-arm64": "0.0.0-PLACEHOLDER",
-    "parpar-rs-win32-x64": "0.0.0-PLACEHOLDER"
+    "@parpar-js/linux-x64": "0.0.0-PLACEHOLDER",
+    "@parpar-js/linux-arm64": "0.0.0-PLACEHOLDER",
+    "@parpar-js/darwin-x64": "0.0.0-PLACEHOLDER",
+    "@parpar-js/darwin-arm64": "0.0.0-PLACEHOLDER",
+    "@parpar-js/win32-x64": "0.0.0-PLACEHOLDER"
   },
   "engines": {
     "node": ">=14"

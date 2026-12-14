@@ -122,12 +122,12 @@ From [crates.io](https://crates.io/crates/parpar) - installs both the
 cargo install parpar
 ```
 
-From [npm](https://www.npmjs.com/package/parpar-rs) - prebuilt binaries
-for linux x64/arm64, macOS x64/arm64 and windows x64, including the
-`par2create` / `par2verify` / `par2repair` entry points:
+From [npm](https://www.npmjs.com/package/@parpar-js/parpar) - prebuilt
+binaries for linux x64/arm64, macOS x64/arm64 and windows x64, including
+the `par2create` / `par2verify` / `par2repair` entry points:
 
 ```sh
-npm install -g parpar-rs
+npm install -g @parpar-js/parpar
 ```
 
 For Debian-based systems there is an APT repository with packages for
@@ -246,8 +246,8 @@ Publishing a GitHub release runs two independent pipelines:
 the assets, repackages the linux-musl builds into `.deb` files,
 publishes them to the APT repository on the `gh-pages` branch
 (via [apt-repo-action](https://github.com/smeinecke/apt-repo-action))
-and publishes the npm platform packages plus the main `parpar-rs`
-package. `publish-crates.yml` publishes the five workspace crates to
+and publishes the npm platform packages plus the main
+`@parpar-js/parpar` package. `publish-crates.yml` publishes the five workspace crates to
 crates.io in dependency order. All three channels are idempotent -
 versions already present are skipped, so a re-run resumes partial
 failures - and both refuse tags that do not match the crate versions.
