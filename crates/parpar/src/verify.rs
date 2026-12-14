@@ -59,6 +59,10 @@ pub struct VerificationResult {
     pub total_slices: u64,
     pub missing_slices: u64,
     pub displaced_slices: u64,
+    /// Files that could not be scanned (IO errors). An unreadable file is
+    /// not evidence of absence: missing-slice counts may overstate the
+    /// true damage, and callers should surface these.
+    pub scan_errors: Vec<(PathBuf, String)>,
 }
 
 impl VerificationResult {
@@ -353,12 +357,15 @@ pub fn verify_set(
         }
     }
 
+    let mut scan_error_sink: Vec<(PathBuf, String)> = Vec::new();
     let per_source: Vec<(PathBuf, Vec<FoundBlock>)> = {
         use std::sync::atomic::{AtomicUsize, Ordering as AOrd};
         let next = AtomicUsize::new(0);
         let results: Vec<std::sync::Mutex<Vec<(usize, Vec<FoundBlock>)>>> = (0..total_cores)
             .map(|_| std::sync::Mutex::new(Vec::new()))
             .collect();
+        let scan_errors: std::sync::Mutex<Vec<(PathBuf, String)>> =
+            std::sync::Mutex::new(Vec::new());
         std::thread::scope(|scope| {
             for wi in 0..total_cores {
                 let next = &next;
@@ -367,6 +374,7 @@ pub fn verify_set(
                 let scan_skip = &scan_skip;
                 let index_ref = &index;
                 let out = &results[wi];
+                let scan_errors = &scan_errors;
                 scope.spawn(move || loop {
                     let i = next.fetch_add(1, AOrd::Relaxed);
                     if i >= segments.len() {
@@ -375,9 +383,16 @@ pub fn verify_set(
                     let (fi, start, end) = segments[i];
                     let path = &scan_targets[fi];
                     let skip = scan_skip.get(path).cloned().unwrap_or_default();
-                    if let Ok(o) = crate::scan::scan_file_segment(path, index_ref, skip, start, end)
-                    {
-                        out.lock().unwrap().push((fi, o.found));
+                    match crate::scan::scan_file_segment(path, index_ref, skip, start, end) {
+                        Ok(o) => {
+                            out.lock().unwrap().push((fi, o.found));
+                        }
+                        Err(e) => {
+                            scan_errors
+                                .lock()
+                                .unwrap()
+                                .push((path.clone(), e.to_string()));
+                        }
                     }
                 });
             }
@@ -390,6 +405,8 @@ pub fn verify_set(
                 merged[*fi].extend(found.iter().cloned());
             }
         }
+        let errs = scan_errors.into_inner().unwrap();
+        scan_error_sink.extend(errs);
         scan_targets.iter().cloned().zip(merged).collect()
     };
 
@@ -487,6 +504,7 @@ pub fn verify_set(
         total_slices,
         missing_slices,
         displaced_slices,
+        scan_errors: scan_error_sink,
     })
 }
 

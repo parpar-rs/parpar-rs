@@ -317,6 +317,11 @@ fn run_verify(args: &CompatArgs, repair: bool) -> ExitCode {
             return ExitCode::from(E_FILE_IO_ERROR);
         }
     };
+    if !silent {
+        for (path, err) in &verification.scan_errors {
+            eprintln!("Could not scan {}: {}", path.display(), err);
+        }
+    }
 
     if !repair {
         return report_verify(&verification, &set, quiet, silent, &set_files, args.purge);

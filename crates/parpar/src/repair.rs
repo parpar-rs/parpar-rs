@@ -129,6 +129,7 @@ pub fn filter_rename_only(v: &VerificationResult) -> VerificationResult {
         total_slices: v.total_slices,
         missing_slices: 0,
         displaced_slices: displaced_total,
+        scan_errors: v.scan_errors.clone(),
     }
 }
 

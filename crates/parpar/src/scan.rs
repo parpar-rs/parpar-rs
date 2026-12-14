@@ -448,10 +448,15 @@ impl<'a> Scanner<'a> {
         if want > 0 {
             let at = self.buf_start + self.buf_len as u64;
             self.file.seek(SeekFrom::Start(at))?;
-            let n = self
-                .file
-                .read(&mut self.buf[self.buf_len..self.buf_len + want as usize])?;
-            self.buf_len += n;
+            // read_exact: a bare read() may legally return short on
+            // regular files (signal interruption) and the scanner would
+            // then hash zero-fill as if it were file content, silently
+            // missing blocks. EOF cannot arrive early since want is
+            // clamped to the file size - an error means concurrent
+            // truncation and rightly propagates
+            self.file
+                .read_exact(&mut self.buf[self.buf_len..self.buf_len + want as usize])?;
+            self.buf_len += want as usize;
         }
         Ok(())
     }
