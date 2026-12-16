@@ -832,26 +832,42 @@ impl FileSeqReader {
 
             // JS readNext file selection: open_files[0] if its hash queue
             // isn't full, else the file with the shortest queue gets moved
-            // to front, else open a new file, else wait/finish
+            // to front, else open a new file, else wait/finish.
+            // Deviation: open eagerly. Per-file MD5 chains are serial, so
+            // aggregate hash throughput scales with concurrently open files;
+            // the JS lazy open (only once every open file's queue is full)
+            // leaves most of that parallelism unharvested on multi-file
+            // inputs. Single-file inputs are unaffected (nothing more to
+            // open) and read-ahead depth is unchanged, so the single-file
+            // pipeline keeps its overlap.
+            let lane_target = self.lane_worker_count();
+            let eager_open = !st.file_queue.is_empty()
+                && !matches!(self.lane_mode, LaneMode::Off)
+                && st.open_files.len() < lane_target;
             let mut picked: Option<usize> = None;
-            if !st.open_files.is_empty()
-                && st.open_files[0].hash_queue
-                    < self.inner.max_queue_per_file.load(Ordering::Relaxed)
-            {
-                picked = Some(0);
-            } else {
-                let mut shortest = self.inner.max_queue_per_file.load(Ordering::Relaxed);
-                let mut idx = 0usize;
-                for i in 1..st.open_files.len() {
+            if eager_open {
+                // fall through to the open-a-new-file branch below
+            } else if !st.open_files.is_empty() {
+                // round-robin across open files: pick the file with the
+                // fewest queued chunks rather than preferring the current
+                // one. Per-file MD5 chains are serial, so pipeline
+                // throughput scales with the number of chains advancing in
+                // parallel; filling one file's queue before moving to the
+                // next serializes emission order per file and strands the
+                // lane parallelism. Interleaving reads across files keeps
+                // every lane fed while per-file queues still provide the
+                // same read-ahead depth.
+                let maxq = self.inner.max_queue_per_file.load(Ordering::Relaxed);
+                let mut shortest = maxq;
+                let mut idx = usize::MAX;
+                for i in 0..st.open_files.len() {
                     if st.open_files[i].hash_queue < shortest {
                         shortest = st.open_files[i].hash_queue;
                         idx = i;
                     }
                 }
-                if idx > 0 && (shortest == 0 || st.file_queue.is_empty()) {
-                    let f = st.open_files.remove(idx);
-                    st.open_files.insert(0, f);
-                    picked = Some(0);
+                if idx != usize::MAX {
+                    picked = Some(idx);
                 }
             }
 
@@ -935,6 +951,7 @@ impl FileSeqReader {
             }
 
             let mut buffer = buffer;
+            let pr_t = std::time::Instant::now();
             let n = match read_at(&fd, &mut buffer[..rs as usize], pos) {
                 Ok(n) => n,
                 Err(e) => {
@@ -952,6 +969,7 @@ impl FileSeqReader {
                 }
             };
 
+            PERF_PRODUCER_PREAD.fetch_add(pr_t.elapsed().as_nanos() as u64, Ordering::Relaxed);
             let new_pos = pos + n as u64;
             let fsize = self.files[info].size;
             if new_pos > fsize {
@@ -1097,7 +1115,11 @@ impl FileSeqReader {
         use std::collections::HashMap;
         let mut lanes: HashMap<u64, LaneProd> = HashMap::new();
         let mut _upd = std::time::Duration::ZERO;
-        for (seq, item) in rx {
+        loop {
+            let st_t = std::time::Instant::now();
+            let next = rx.recv();
+            PERF_LANE_STARVE.fetch_add(st_t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            let Ok((seq, item)) = next else { break };
             let item = match item {
                 Ok(mut data) => {
                     if !matches!(mode, LaneMode::Off) {
