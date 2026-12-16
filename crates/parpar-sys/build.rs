@@ -8,9 +8,20 @@ fn main() {
     let native_dir = manifest_dir.join("native");
     let shim_dir = manifest_dir.join("shim");
 
-    // rebuild if the build description or shim change
+    // rebuild if the build description or shim change; the oracle tree holds
+    // the vendored C++ sources cmake compiles, so it must invalidate too -
+    // otherwise oracle edits silently produce stale test binaries
     println!("cargo:rerun-if-changed={}", native_dir.display());
     println!("cargo:rerun-if-changed={}", shim_dir.display());
+    let oracle_dir = manifest_dir
+        .parent()
+        .and_then(|p| p.parent())
+        .map(|p| p.join("oracle"));
+    if let Some(oracle_dir) = oracle_dir {
+        if oracle_dir.is_dir() {
+            println!("cargo:rerun-if-changed={}", oracle_dir.display());
+        }
+    }
     println!("cargo:rerun-if-env-changed=PARPAR_NATIVE_SANITIZE");
     println!("cargo:rerun-if-env-changed=PARPAR_NATIVE_OPENCL");
     println!("cargo:rerun-if-env-changed=PARPAR_NATIVE_TUNING");
