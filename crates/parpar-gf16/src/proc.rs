@@ -188,8 +188,27 @@ fn resolve_tile_len(kernel: &dyn GfKernel, chunk_size: u32, len: usize) -> usize
     let block = kernel.block_len().max(1);
     let t = if chunk_size > 0 {
         chunk_size as usize
+    } else if cfg!(target_arch = "aarch64") {
+        // position-private iteration balances two opposed constraints:
+        // enough rounds per thread for work-stealing balance (small
+        // tiles) vs per-round input windows that stay L2-resident and
+        // per-task dispatch amortisation (large tiles). idealChunkSize
+        // floors the kernel's preferred granularity; ~5 rounds per
+        // thread caps the balance loss; 32KiB caps the input window
+        // growth for typical batch sizes.
+        let ideal = (crate::kernel::method_info(kernel.id()).target_chunk as usize)
+            .max(8 * 1024);
+        let threads = std::thread::available_parallelism()
+            .map(|v| v.get())
+            .unwrap_or(8);
+        let balance = (len / (5 * threads)).max(ideal);
+        balance.min(32 * 1024)
     } else {
-        (crate::kernel::method_info(kernel.id()).target_chunk as usize).max(64 * 1024)
+        // tile-major shared iteration (x86_64): input windows are served
+        // from the big shared L3 regardless of granularity, so tiles only
+        // amortise dispatch - keep them large
+        (crate::kernel::method_info(kernel.id()).target_chunk as usize)
+            .max(64 * 1024)
     };
     t.max(block).min(len.max(1)).div_ceil(block) * block
 }
@@ -211,6 +230,25 @@ fn resolve_tile_len(kernel: &dyn GfKernel, chunk_size: u32, len: usize) -> usize
 ///   thread, including ones with no work this round)
 /// - crew threads copy the payload addresses out of the mutex before
 ///   executing and never retain them across generations
+
+/// Total cpu nanoseconds burned inside crew multiply jobs (PARPAR_PERF
+/// attribution): separates kernel-side work from everything else in the
+/// pipeline when diagnosing in-context throughput.
+pub(crate) static CREW_CPU_NS: AtomicU64 = AtomicU64::new(0);
+
+#[cfg(unix)]
+fn thread_cpu_ns() -> u64 {
+    unsafe {
+        let mut ts = std::mem::zeroed::<libc::timespec>();
+        libc::clock_gettime(libc::CLOCK_THREAD_CPUTIME_ID, &mut ts);
+        ts.tv_sec as u64 * 1_000_000_000 + ts.tv_nsec as u64
+    }
+}
+#[cfg(not(unix))]
+fn thread_cpu_ns() -> u64 {
+    0
+}
+
 struct CrewShared {
     job: std::sync::Mutex<CrewJob>,
     job_cv: std::sync::Condvar,
@@ -289,9 +327,11 @@ impl Crew {
                         (job.fnptr, job.ctx)
                     };
                     let f: fn(usize, usize) = unsafe { std::mem::transmute(fp) };
+                    let cpu0 = thread_cpu_ns();
                     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                         f(ctx, tid);
                     }));
+                    CREW_CPU_NS.fetch_add(thread_cpu_ns() - cpu0, Ordering::Relaxed);
                     let panicked = result.is_err();
                     if let Err(payload) = result {
                         *sh.panic.lock().unwrap() = Some(payload);
@@ -539,31 +579,41 @@ impl Worker {
         let first_mul = !self.processing_add;
         let kernel_ref: &dyn GfKernel = &**kernel;
 
-        // tasks: (tile offset, tile len, output index, dst slice) -
-        // tile-major order so threads sweep the same tile range together.
-        // The flat region is chopped per round then per output: each
-        // round's output tiles are adjacent, so a thread's contiguous
-        // task group writes a contiguous dst span (C++ memProcessing
-        // layout) instead of jumping between per-output regions
+        // tasks: (tile offset, tile len, output start, output end) -
+        // position chunks with an output subrange. Iteration structure is
+        // memory-hierarchy dependent, tunable for A/B:
+        // - aarch64 default: whole output range per task. A round's input
+        //   window is only read by the one thread stealing the round, so it
+        //   sits in per-core L2 across all output passes instead of being
+        //   served shared from L3 (small L2, high L3 latency).
+        // - x86_64 default: one output per task (tile-major stealing). Big
+        //   shared L3 plus deeper memory-level parallelism make input
+        //   sharing cheap, while single-output tasks keep 32+ threads
+        //   balanced.
+        let ogroup: usize = if let Some(v) = std::env::var_os("PARPAR_TASK_OGROUP")
+            .and_then(|v| v.to_str().unwrap_or("").parse::<usize>().ok())
+        {
+            v.max(1)
+        } else if cfg!(target_arch = "aarch64") {
+            usize::MAX
+        } else {
+            1
+        };
         let nrounds = len.div_ceil(tile_len.max(1));
-        let mut tasks: Vec<Option<(usize, usize, usize, &mut [u8])>> =
+        let mut tasks: Vec<Option<(usize, usize, usize, usize)>> =
             Vec::with_capacity(nrounds * nouts);
         // packpf bound: prefetch targets must stay inside the flat buffer
-        // (captured before the mutable chunks_mut borrow below)
         let flat_end =
             self.outputs_flat.as_ptr().wrapping_add(self.outputs_flat.len()) as usize;
-        if nouts > 0 {
-            let mut round_iters: Vec<std::slice::ChunksMut<u8>> = self
-                .outputs_flat
-                .chunks_mut(nouts * tile_len)
-                .map(|r| r.chunks_mut(tile_len))
-                .collect();
-            for (t, ch) in round_iters.iter_mut().enumerate() {
-                let toff = t * tile_len;
-                let tl = (len - toff).min(tile_len);
-                for (o, dst) in ch.by_ref().enumerate() {
-                    tasks.push(Some((toff, tl, o, &mut dst[..tl])));
-                }
+        let outbase = self.outputs_flat.as_mut_ptr() as usize;
+        for t in 0..nrounds {
+            let toff = t * tile_len;
+            let tl = (len - toff).min(tile_len);
+            let mut o = 0;
+            while o < nouts {
+                let oend = (o + ogroup).min(nouts);
+                tasks.push(Some((toff, tl, o, oend)));
+                o = oend;
             }
         }
         let ntasks = tasks.len();
@@ -659,99 +709,113 @@ impl Worker {
         } else {
             staged.iter().map(|i| &i.packed[..]).collect()
         };
-        let work = |group: Vec<(usize, usize, usize, &mut [u8])>| {
-            for (toff, tl, o, dst) in group {
-                // general-coefficient inputs are accumulated in runs of up
-                // to 8 same-length sources (C++ procRegions /
-                // CLMUL_NUM_REGIONS): a fused muladd_multi does one dst
-                // sweep - and for clmul one reduction - per run. XOR
-                // accumulation commutes, so runs only break on a length
-                // change or the first-mul overwrite; coeff 0/1 keep their
-                // cheap dedicated paths without flushing
-                let mut run: Vec<(&[u8], u16)> = Vec::with_capacity(8);
-                // packpf: the first run of each task prefetches the next
-                // output tile - tiles are tile_len-strided in the flat
-                // layout (dst[..tl] may be a short tail), so the next
-                // output's tile is always at dst+tile_len; kernels
-                // without prefetch ignore it
-                let mut pf = dst.as_ptr().wrapping_add(tile_len);
-                if (pf as usize) >= flat_end {
-                    pf = std::ptr::null();
-                }
-                let mut flush = |run: &mut Vec<(&[u8], u16)>, dst: &mut [u8]| {
-                    kernel_ref.muladd_multi_pf(dst, run, pf);
-                    pf = std::ptr::null();
-                    run.clear();
+        let work = |group: Vec<(usize, usize, usize, usize)>| {
+            for (toff, tl, ostart, oend) in group {
+                let round = toff / tile_len;
+                for o in ostart..oend {
+                // dst tile for this (round, output) in the flat layout
+                // [round][output][tile] - raw pointer because tiles alias
+                // across the output loop only through disjoint offsets
+                let dst = unsafe {
+                    std::slice::from_raw_parts_mut(
+                        (outbase as *mut u8).wrapping_add(
+                            round * nouts * tile_len + o * tile_len,
+                        ),
+                        tl,
+                    )
                 };
-                if use_packed {
-                    // interleaved staging already encodes the groups;
-                    // coeff-0/1 members multiply like the rest (C++ pays
-                    // the same) and coeff gaps read as 0
-                    if first_mul {
-                        dst.fill(0);
-                    }
-                    let r = toff / tile_len;
-                    let buf = &stages[round_buf[r]];
-                    let round_base = round_local[r] * ninputs * tile_len;
-                    let vals = &coeffs_flat[o * ninputs..o * ninputs + ninputs];
-                    for g in 0..ngroups {
-                        let ng = (ninputs - g * 8).min(8);
-                        let base = round_base + g * 8 * tile_len;
-                        kernel_ref.muladd_multi_packed_pf(
-                            dst,
-                            &buf[base..base + ng * tl],
-                            ng,
-                            &vals[g * 8..g * 8 + ng],
-                            pf,
-                        );
+                    // general-coefficient inputs are accumulated in runs of up
+                    // to 8 same-length sources (C++ procRegions /
+                    // CLMUL_NUM_REGIONS): a fused muladd_multi does one dst
+                    // sweep - and for clmul one reduction - per run. XOR
+                    // accumulation commutes, so runs only break on a length
+                    // change or the first-mul overwrite; coeff 0/1 keep their
+                    // cheap dedicated paths without flushing
+                    let mut run: Vec<(&[u8], u16)> = Vec::with_capacity(8);
+                    // packpf: the first run of each task prefetches the next
+                    // output tile - tiles are tile_len-strided in the flat
+                    // layout (dst[..tl] may be a short tail), so the next
+                    // output's tile is always at dst+tile_len; kernels
+                    // without prefetch ignore it
+                    let mut pf = dst.as_ptr().wrapping_add(tile_len);
+                    if (pf as usize) >= flat_end {
                         pf = std::ptr::null();
                     }
-                    continue;
-                }
-                for (i, packed) in packed_inputs.iter().enumerate() {
-                    // a staged input may be shorter than tl if the slice
-                    // size grew after staging - treat the missing region as
-                    // zeros (it contributes c*0 = 0 to every output)
-                    let send = (toff + tl).min(packed.len());
-                    let src = &packed[toff.min(send)..send];
-                    // coeffs were captured at add_input time against the
-                    // then-current output count; a later SyncRecovery can
-                    // grow outputs - C++ zero-fills resized procCoeffs, so
-                    // missing entries act as coefficient 0 (skip)
-                    let coeff = coeffs[i].get(o).copied().unwrap_or(0);
-                    // C++ routes coefficient-0 outputs through add_multi and
-                    // skips them entirely; coefficient-1 is a plain XOR add
-                    // (exponent 0 -> GF element 1), no GF multiply needed
-                    match coeff {
-                        0 if i == 0 && first_mul => dst.fill(0),
-                        0 => {}
-                        1 if i == 0 && first_mul => {
-                            dst[..src.len()].copy_from_slice(src);
-                            dst[src.len()..].fill(0);
+                    let mut flush = |run: &mut Vec<(&[u8], u16)>, dst: &mut [u8]| {
+                        kernel_ref.muladd_multi_pf(dst, run, pf);
+                        pf = std::ptr::null();
+                        run.clear();
+                    };
+                    if use_packed {
+                        // interleaved staging already encodes the groups;
+                        // coeff-0/1 members multiply like the rest (C++ pays
+                        // the same) and coeff gaps read as 0
+                        if first_mul {
+                            dst.fill(0);
                         }
-                        1 => {
-                            for (d, s) in dst.iter_mut().zip(src) {
-                                *d ^= s;
+                        let r = toff / tile_len;
+                        let buf = &stages[round_buf[r]];
+                        let round_base = round_local[r] * ninputs * tile_len;
+                        let vals = &coeffs_flat[o * ninputs..o * ninputs + ninputs];
+                        for g in 0..ngroups {
+                            let ng = (ninputs - g * 8).min(8);
+                            let base = round_base + g * 8 * tile_len;
+                            kernel_ref.muladd_multi_packed_pf(
+                                dst,
+                                &buf[base..base + ng * tl],
+                                ng,
+                                &vals[g * 8..g * 8 + ng],
+                                pf,
+                            );
+                            pf = std::ptr::null();
+                        }
+                        continue;
+                    }
+                    for (i, packed) in packed_inputs.iter().enumerate() {
+                        // a staged input may be shorter than tl if the slice
+                        // size grew after staging - treat the missing region as
+                        // zeros (it contributes c*0 = 0 to every output)
+                        let send = (toff + tl).min(packed.len());
+                        let src = &packed[toff.min(send)..send];
+                        // coeffs were captured at add_input time against the
+                        // then-current output count; a later SyncRecovery can
+                        // grow outputs - C++ zero-fills resized procCoeffs, so
+                        // missing entries act as coefficient 0 (skip)
+                        let coeff = coeffs[i].get(o).copied().unwrap_or(0);
+                        // C++ routes coefficient-0 outputs through add_multi and
+                        // skips them entirely; coefficient-1 is a plain XOR add
+                        // (exponent 0 -> GF element 1), no GF multiply needed
+                        match coeff {
+                            0 if i == 0 && first_mul => dst.fill(0),
+                            0 => {}
+                            1 if i == 0 && first_mul => {
+                                dst[..src.len()].copy_from_slice(src);
+                                dst[src.len()..].fill(0);
                             }
-                        }
-                        c if i == 0 && first_mul => {
-                            kernel_ref.mul(dst, src, c);
-                            dst[src.len()..].fill(0);
-                        }
-                        c => {
-                            if run.len() == 8
-                                || run.first().is_some_and(|(s, _)| s.len() != src.len())
-                            {
-                                flush(&mut run, &mut *dst);
+                            1 => {
+                                for (d, s) in dst.iter_mut().zip(src) {
+                                    *d ^= s;
+                                }
                             }
-                            run.push((src, c));
+                            c if i == 0 && first_mul => {
+                                kernel_ref.mul(dst, src, c);
+                                dst[src.len()..].fill(0);
+                            }
+                            c => {
+                                if run.len() == 8
+                                    || run.first().is_some_and(|(s, _)| s.len() != src.len())
+                                {
+                                    flush(&mut run, &mut *dst);
+                                }
+                                run.push((src, c));
+                            }
                         }
                     }
+                    if !run.is_empty() {
+                        flush(&mut run, dst);
+                    }
                 }
-                if !run.is_empty() {
-                    flush(&mut run, dst);
-                }
-            }
+    }
         };
         let _workt = std::time::Instant::now();
         if nthreads > 1 && ntasks > 1 {
@@ -1107,8 +1171,9 @@ impl NativeGfProc {
                 let flush = w_shared.perf_flush_ns.load(Ordering::Relaxed) as f64 / 1e9;
                 let idle = w_shared.perf_recv_idle_ns.load(Ordering::Relaxed) as f64 / 1e9;
                 let nflush = w_shared.perf_flush_count.load(Ordering::Relaxed);
+                let crew = CREW_CPU_NS.load(Ordering::Relaxed) as f64 / 1e9;
                 eprintln!(
-                    "[perf] proc{proc_id}: prepare={prep:.2}s full_events={full} flush={flush:.2}s/{nflush} recv_idle={idle:.2}s"
+                    "[perf] proc{proc_id}: prepare={prep:.2}s full_events={full} flush={flush:.2}s/{nflush} recv_idle={idle:.2}s crew_cpu={crew:.2}s"
                 );
             }
             });
