@@ -197,15 +197,22 @@ void PAR2ProcCPU::freeProcessingMem() {
 	}
 }
 void PAR2ProcCPU::_deinit() {
-	for(auto& worker : thWorkers)
-		worker.end();
+	// stop the source of compute work first: the transfer thread submits
+	// to the worker queues from run_kernel, and MessageThread::send()
+	// revives a worker whose end() already fired (threadActive cleared).
+	// Ending workers first opens a window where a late transfer send
+	// resurrects a thread that will never see a sentinel (deadlock), or
+	// races the joins below so freeGf() releases the staging areas under
+	// a still-running kernel (use-after-free).
 	transferThread.end();
+	transferThread.join();
 	// threads must finish before the memory they work on is freed:
 	// end() only posts the sentinel, and freeGf() releasing the staging
 	// areas underneath a still-running worker is a use-after-free
 	for(auto& worker : thWorkers)
+		worker.end();
+	for(auto& worker : thWorkers)
 		worker.join();
-	transferThread.join();
 	
 	freeGf();
 }

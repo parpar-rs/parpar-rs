@@ -196,16 +196,20 @@ fn cancel_mid_run_and_shutdown() {
     // events for the dead proc may still be queued; drain them
     drain(&mut be);
 
-    // free_mem during running is a real rejection; allowed once ended
+    // free_mem during running is a real rejection; allowed once ended.
+    // end_input is withheld until after the rejection check: isRunning only
+    // clears in the endInput completion callback, so with it posted a fast
+    // run can legitimately finish before free_mem evaluates - a timing race,
+    // not a state violation. Without it the running state is deterministic.
     let mut p2 = make_proc(&mut be, 2048);
     p2.set_recovery_slices(None, 2).unwrap();
     let buf = SliceBuf::new(vec![7u8; 2048].into_boxed_slice(), 2048);
     let _ = p2.add_input(buf, 0, 100);
-    p2.end_input(101).unwrap();
     let e = p2
         .free_mem()
         .expect_err("free_mem whilst running must fail");
     assert!(e.message.contains("Cannot free memory whilst running"));
+    p2.end_input(101).unwrap();
     run_to_output_drain(&mut be);
     p2.free_mem().unwrap();
     p2.close().unwrap();
