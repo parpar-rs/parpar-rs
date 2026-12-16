@@ -119,7 +119,7 @@ checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
 
 [[package]]
 name = "parpar"
-version = "0.7.4"
+version = "0.8.0"
 dependencies = [
  "libc",
  "md-5",
@@ -134,7 +134,7 @@ dependencies = [
 
 [[package]]
 name = "parpar-backend"
-version = "0.7.4"
+version = "0.8.0"
 
 [[package]]
 name = "parpar-e2e-native"
@@ -155,7 +155,7 @@ dependencies = [
 
 [[package]]
 name = "parpar-gf16"
-version = "0.7.4"
+version = "0.8.0"
 dependencies = [
  "libc",
  "parpar-backend",
@@ -164,14 +164,14 @@ dependencies = [
 
 [[package]]
 name = "parpar-hasher"
-version = "0.7.4"
+version = "0.8.0"
 dependencies = [
  "parpar-backend",
 ]
 
 [[package]]
 name = "parpar-ocl"
-version = "0.7.4"
+version = "0.8.0"
 dependencies = [
  "parpar-backend",
  "parpar-ffi",

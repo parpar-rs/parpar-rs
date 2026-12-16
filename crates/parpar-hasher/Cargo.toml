@@ -3,9 +3,9 @@ name = "parpar-hasher"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-version = "0.7.4"
+version = "0.8.0"
 repository.workspace = true
 description = "Native Rust hashing for ParPar (MD5 x2 input hasher, multi-buffer MD5 output hasher, CRC32 zero-pad)"
 
 [dependencies]
-parpar-backend = { version = "0.7.4", path = "../parpar-backend" }
+parpar-backend = { version = "0.8.0", path = "../parpar-backend" }

@@ -3,13 +3,13 @@ name = "parpar-ocl"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
-version = "0.7.4"
+version = "0.8.0"
 repository.workspace = true
 description = "Minimal OpenCL FFI bindings for ParPar (dlopen-based, optional)"
 
 [dependencies]
-parpar-backend = { version = "0.7.4", path = "../parpar-backend" }
-parpar-gf16 = { version = "0.7.4", path = "../parpar-gf16" }
+parpar-backend = { version = "0.8.0", path = "../parpar-backend" }
+parpar-gf16 = { version = "0.8.0", path = "../parpar-gf16" }
 
 # FFI oracle links only on x86_64-gnu targets
 [target.'cfg(all(target_env = "gnu", target_arch = "x86_64"))'.dev-dependencies]
