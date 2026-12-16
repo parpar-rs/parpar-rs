@@ -89,7 +89,7 @@ jobs:
             ver=$(sed -n 's/^version = "\(.*\)"/\1/p' "crates/$crate/Cargo.toml" | head -1)
             echo "::group::$crate $ver"
             code=$(curl -s -o /dev/null -w '%{http_code}' \
-              -A 'parpar-rs-ci (github.com/smeinecke/parpar-rs)' \
+              -A 'parpar-rs-ci (github.com/parpar-rs/parpar-rs)' \
               "https://crates.io/api/v1/crates/$crate/$ver")
             if [ "$code" = "200" ]; then
               echo "$crate $ver already on crates.io - skipping"
@@ -102,7 +102,7 @@ jobs:
             for i in $(seq 1 60); do
               sleep 5
               code=$(curl -s -o /dev/null -w '%{http_code}' \
-                -A 'parpar-rs-ci (github.com/smeinecke/parpar-rs)' \
+                -A 'parpar-rs-ci (github.com/parpar-rs/parpar-rs)' \
                 "https://crates.io/api/v1/crates/$crate/$ver")
               [ "$code" = "200" ] && break
             done

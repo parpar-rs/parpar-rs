@@ -9,10 +9,10 @@
     "reed-solomon",
     "error-correction"
   ],
-  "homepage": "https://github.com/smeinecke/parpar-rs",
+  "homepage": "https://github.com/parpar-rs/parpar-rs",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/smeinecke/parpar-rs.git"
+    "url": "git+https://github.com/parpar-rs/parpar-rs.git"
   },
   "license": "CC0-1.0",
   "bin": {

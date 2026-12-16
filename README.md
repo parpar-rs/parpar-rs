@@ -5,7 +5,7 @@ recovery volume creator. The `parpar` binary is a drop-in replacement
 for the original Node.js CLI: same arguments, same progress and JSON
 output, `.par2` recovery files byte-identical to upstream except for
 the creator packet, which names the producing implementation
-(`[https://github.com/smeinecke/parpar-rs]`) - with generation
+(`[https://github.com/parpar-rs/parpar-rs]`) - with generation
 performance at parity or faster across benchmarked workloads.
 
 The repository also ships `par2`, a drop-in replacement for
@@ -137,8 +137,8 @@ provides `par2`, so sabnzbd-style dependencies resolve:
 
 ```sh
 apt-get install software-properties-common
-apt-add-repository 'deb [arch=amd64] https://smeinecke.github.io/parpar-rs/repo trixie main'
-wget -O ~/parpar.key https://smeinecke.github.io/parpar-rs/public.key
+apt-add-repository 'deb [arch=amd64] https://parpar-rs.github.io/parpar-rs/repo trixie main'
+wget -O ~/parpar.key https://parpar-rs.github.io/parpar-rs/public.key
 gpg --no-default-keyring --keyring ./parpar_keyring.gpg --import parpar.key
 gpg --no-default-keyring --keyring ./parpar_keyring.gpg --export > ./parpar.gpg
 mv ./parpar.gpg /etc/apt/trusted.gpg.d/

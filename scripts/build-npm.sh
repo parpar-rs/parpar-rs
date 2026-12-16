@@ -67,7 +67,7 @@ for slug in "${!PLATFORMS[@]}"; do
     cat > "$dest/README.md" <<EOF2
 # $pkg
 
-Native $pname binaries for [parpar](https://github.com/smeinecke/parpar-rs).
+Native $pname binaries for [parpar](https://github.com/parpar-rs/parpar-rs).
 You do not install this package directly - install
 [@parpar-rs/parpar](https://www.npmjs.com/package/@parpar-rs/parpar) and
 npm resolves the correct platform package automatically.

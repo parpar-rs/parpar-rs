@@ -2,10 +2,10 @@
   "name": "@parpar-rs/PLATFORM-NAME",
   "version": "0.0.0-PLACEHOLDER",
   "description": "PLATFORM-NAME binary for parpar-rs (PAR2 creation/verification/repair)",
-  "homepage": "https://github.com/smeinecke/parpar-rs",
+  "homepage": "https://github.com/parpar-rs/parpar-rs",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/smeinecke/parpar-rs.git"
+    "url": "git+https://github.com/parpar-rs/parpar-rs.git"
   },
   "license": "CC0-1.0",
   "os": [

@@ -45,7 +45,7 @@ done
 
 cat > "$root/usr/share/doc/parpar-rs/copyright" <<EOF
 parpar-rs - high performance PAR2 creation, verification and repair
-https://github.com/smeinecke/parpar-rs
+https://github.com/parpar-rs/parpar-rs
 
 License: CC0-1.0
 EOF
@@ -70,7 +70,7 @@ Description: high performance PAR2 creation, verification and repair
  for par2cmdline / par2cmdline-turbo with matching command line, exit
  codes and byte-interoperable recovery sets - including the classic
  par2create/par2verify/par2repair entry points.
-Homepage: https://github.com/smeinecke/parpar-rs
+Homepage: https://github.com/parpar-rs/parpar-rs
 EOF
 
 # normalize permissions regardless of caller umask: dirs 755, the

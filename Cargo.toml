@@ -13,7 +13,7 @@ members = [
 
 [workspace.package]
 edition = "2021"
-repository = "https://github.com/smeinecke/parpar-rs"
+repository = "https://github.com/parpar-rs/parpar-rs"
 # floor is the AVX512 intrinsics stabilization release (1.89); aarch64
 # feature detection and NEON sha3 intrinsics are stable well below it
 rust-version = "1.89"
