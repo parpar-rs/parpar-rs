@@ -296,12 +296,22 @@ pub fn repair_set(
             chunk_size: 0,
             slice_offset: 0,
             slice_size: 0,
-            flush_threads: std::thread::available_parallelism()
-                .map(|n| n.get() as u32)
+            flush_threads: max_workers
+                .map(|c| c.max(1) as u32)
+                .or_else(|| {
+                    std::thread::available_parallelism()
+                        .map(|n| n.get() as u32)
+                        .ok()
+                })
                 .unwrap_or(0),
         };
         let mut proc = NativeGfProc::new(0, queues, slice_size as u64, Some(&cpu), 8)
             .map_err(|e| RepairError::Backend(e.message))?;
+        if let Some(cap) = max_workers {
+            // the -t contract bounds the whole repair, engine crew included
+            proc.set_num_threads(cap.max(1) as i32)
+                .map_err(|e| RepairError::Backend(e.message))?;
+        }
         proc.set_recovery_slices(None, num_missing)
             .map_err(|e| RepairError::Backend(e.message))?;
 
@@ -317,9 +327,13 @@ pub fn repair_set(
         let timing = std::env::var("PAR2_TIME").is_ok();
         let feed_start = std::time::Instant::now();
         let nfeeds = feeds.len();
-        let nreaders = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4)
+        let nreaders = max_workers
+            .unwrap_or_else(|| {
+                std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(4)
+            })
+            .max(1)
             .min(16)
             .min(nfeeds.max(1));
         {

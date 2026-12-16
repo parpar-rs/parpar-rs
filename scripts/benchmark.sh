@@ -149,20 +149,26 @@ rm -rf rtest
 echo "--- scan" >&2
 rm -rf scan && mkdir scan && cd scan
 for i in $(seq 1 20); do cp ../multi/file$i.bin .; done
-cp file5.bin ref.bin
 $PP -s1M -r10% -o set -- $FILES >/dev/null 2>&1
-MISALIGN="cp ref.bin file5.bin; python3 -c \"
-with open('file5.bin','r+b') as f:
-    f.seek(40*1024*1024)
-    tail = f.read()
-    f.seek(40*1024*1024+100)
-    f.write(tail)
-    f.truncate(40*1024*1024+100+len(tail))
+# a 7.5 MiB region cut out mid-file: interior slices are lost, everything
+# after shifts misaligned. the pristine source stays OUTSIDE the scan tree
+# (a backup inside it would trivially satisfy the scanner and measure
+# nothing), damage re-applied fresh per run, output validated at the end.
+MISALIGN="cp ../multi/file5.bin file5.bin; python3 -c \"
+data = open('file5.bin','rb').read()
+cut0 = 40*1024*1024
+cut1 = 47*1024*1024 + 512*1024
+open('file5.bin','wb').write(data[:cut0] + data[cut1:])
 \""
 timeit "scan-misalign-parpar" "$MISALIGN" $PP2 r set.par2
 if [ -n "$TURBO" ]; then
   timeit "scan-misalign-turbo" "$MISALIGN" $TURBO r -q -q set.par2
 fi
+$MISALIGN >/dev/null 2>&1
+$PP2 r -q set.par2 >/dev/null 2>&1
+for i in $(seq 1 20); do
+  cmp -s "file$i.bin" "../multi/file$i.bin" || echo "WARNING: scan-repair output file$i.bin not byte-identical" >&2
+done
 cd ..
 rm -rf scan
 echo "DONE|$TAG"
