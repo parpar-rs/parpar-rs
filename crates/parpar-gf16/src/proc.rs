@@ -81,6 +81,48 @@ struct Shared {
     /// when a batch flushes so add_input avoids a 4MB alloc+memset per
     /// slice (C++ keeps fixed staging slots instead)
     packed_pool: Mutex<Vec<Vec<u8>>>,
+    /// PARPAR_PERF instrumentation: nanoseconds accumulated per stage
+    perf_prepare_ns: AtomicU64,
+    perf_full_events: AtomicU64,
+    perf_flush_ns: AtomicU64,
+    perf_recv_idle_ns: AtomicU64,
+    perf_flush_count: AtomicU64,
+}
+
+/// A slice awaiting packing. Packing (byte rearrangement into kernel
+/// layout) is a pure function of the input bytes, so it runs on dedicated
+/// pack threads instead of the caller thread - the caller only enqueues.
+/// Inputs may consequently reach the worker out of order across pack
+/// threads; multiplication order within a batch is irrelevant because the
+/// coefficient travels with the input and XOR accumulation is commutative.
+/// The only real ordering constraint is that every Input precedes End,
+/// which end_input enforces by draining the in-flight count first.
+struct PackJob {
+    buf: SliceBuf,
+    input_index: i64,
+    coeffs: Vec<u16>,
+    token: u64,
+    plen: usize,
+    seq: u64,
+}
+
+/// Inputs must reach the worker in submission order (the reference backend
+/// packs them in order on its transfer thread, and InputDone completion
+/// order is observable at the pipeline layer). Pack jobs finish out of
+/// order across the pack threads, so whichever thread finishes inserts its
+/// result here and flushes the contiguous run starting at next_seq; sends
+/// are serialized by the mutex, restoring order.
+struct PackDispatch {
+    next_seq: u64,
+    ready: std::collections::BTreeMap<u64, StagedInput>,
+}
+
+/// In-flight pack jobs for the end_input drain: incremented when the job
+/// is enqueued (so end_input can never observe a premature zero), decremented
+/// after the packed input has been handed to the worker channel.
+struct PackSync {
+    inflight: Mutex<usize>,
+    cv: std::sync::Condvar,
 }
 
 enum Cmd {
@@ -478,7 +520,7 @@ impl Worker {
             inp.buf = buf;
         }
 
-        let nthreads = (shared.num_threads.load(Ordering::Relaxed) as usize).clamp(1, 32);
+        let nthreads = (shared.num_threads.load(Ordering::Relaxed) as usize).clamp(1, 256);
         let nouts = self.exponents.len();
         // scale the fan-out to the demand: low-redundancy feed-bound
         // passes must not oversubscribe cores against the feed threads,
@@ -819,6 +861,13 @@ pub struct NativeGfProc {
     /// post-end event pump drains staging
     #[allow(dead_code)]
     input_ended: bool,
+    /// one unbounded channel per pack thread, round-robin dispatch; each
+    /// receiver is exclusively owned so there is no queue-lock convoy
+    pack_txs: Vec<Sender<PackJob>>,
+    pack_threads: Vec<JoinHandle<()>>,
+    pack_sync: Arc<PackSync>,
+    pack_dispatch: Arc<Mutex<PackDispatch>>,
+    pack_seq: u64,
 }
 
 impl NativeGfProc {
@@ -865,6 +914,11 @@ impl NativeGfProc {
             closed: AtomicBool::new(false),
             worker_dead: AtomicBool::new(false),
             packed_pool: Mutex::new(Vec::new()),
+        perf_prepare_ns: AtomicU64::new(0),
+        perf_full_events: AtomicU64::new(0),
+        perf_flush_ns: AtomicU64::new(0),
+        perf_recv_idle_ns: AtomicU64::new(0),
+        perf_flush_count: AtomicU64::new(0),
         });
 
         let (tx, rx) = channel::<Cmd>();
@@ -940,18 +994,29 @@ impl NativeGfProc {
                 }
             }
             let _crew_guard = CrewShutdown(&crew);
-            while let Ok(cmd) = rx.recv() {
+            loop {
+                let recv_t = std::time::Instant::now();
+                let Ok(cmd) = rx.recv() else { break };
+                w_shared
+                    .perf_recv_idle_ns
+                    .fetch_add(recv_t.elapsed().as_nanos() as u64, Ordering::Relaxed);
                 match cmd {
                     Cmd::Input(si) => {
                         w.maybe_discard();
                         w.batch.push(si);
                         if w.batch.len() >= w.effective_batch(&*w_kernel) {
+                            let ft = std::time::Instant::now();
                             w.flush_batch(&crew, &w_kernel, &w_shared, &emit, false);
+                            w_shared.perf_flush_ns.fetch_add(ft.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                            w_shared.perf_flush_count.fetch_add(1, Ordering::Relaxed);
                         }
                     }
                     Cmd::End { token } => {
                         w.maybe_discard();
+                        let ft = std::time::Instant::now();
                         w.flush_batch(&crew, &w_kernel, &w_shared, &emit, true);
+                        w_shared.perf_flush_ns.fetch_add(ft.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                        w_shared.perf_flush_count.fetch_add(1, Ordering::Relaxed);
                         w.finalize_cksums(&*w_kernel);
                         emit(ProcEvent::Ended { token });
                         w.needs_discard = true;
@@ -1036,8 +1101,115 @@ impl NativeGfProc {
                     Cmd::Close => break,
                 }
             }
+            if std::env::var_os("PARPAR_PERF").is_some() {
+                let prep = w_shared.perf_prepare_ns.load(Ordering::Relaxed) as f64 / 1e9;
+                let full = w_shared.perf_full_events.load(Ordering::Relaxed);
+                let flush = w_shared.perf_flush_ns.load(Ordering::Relaxed) as f64 / 1e9;
+                let idle = w_shared.perf_recv_idle_ns.load(Ordering::Relaxed) as f64 / 1e9;
+                let nflush = w_shared.perf_flush_count.load(Ordering::Relaxed);
+                eprintln!(
+                    "[perf] proc{proc_id}: prepare={prep:.2}s full_events={full} flush={flush:.2}s/{nflush} recv_idle={idle:.2}s"
+                );
+            }
             });
         });
+
+        // pack threads: packing is memory-streaming rearrangement work
+        // (~4GB/s per core) that previously ran inline on the caller thread
+        // inside stage_input, serially extending the input feed. Two threads
+        // cover steady-state feed rates with burst headroom; more would only
+        // compete with the multiply crew for memory bandwidth.
+        let pack_sync = Arc::new(PackSync {
+            inflight: Mutex::new(0),
+            cv: std::sync::Condvar::new(),
+        });
+        let pack_dispatch = Arc::new(Mutex::new(PackDispatch {
+            next_seq: 0,
+            ready: std::collections::BTreeMap::new(),
+        }));
+        let mut pack_txs = Vec::new();
+        let mut pack_threads = Vec::new();
+        for _ in 0..2 {
+            let (ptx, prx) = channel::<PackJob>();
+            let pk_kernel = kernel.clone();
+            let pk_shared = shared.clone();
+            let pk_tx = tx.clone();
+            let pk_sync = pack_sync.clone();
+            let pk_dispatch = pack_dispatch.clone();
+            pack_txs.push(ptx);
+            pack_threads.push(std::thread::spawn(move || {
+                while let Ok(job) = prx.recv() {
+                    let mut packed = pk_shared.packed_pool.lock().unwrap().pop().unwrap_or_default();
+                    // pooled vectors keep their length, so this is normally
+                    // only a length adjustment (mirrors stage_input's pool use)
+                    if packed.len() < job.plen {
+                        packed.resize(job.plen, 0);
+                    } else {
+                        packed.truncate(job.plen);
+                    }
+                    let prep_t = std::time::Instant::now();
+                    // a panic here must not deadlock end_input: flag the
+                    // worker dead (callers error out) and still decrement
+                    // the in-flight count so the drain terminates
+                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        pk_kernel.prepare(&mut packed, job.buf.as_bytes());
+                    }));
+                    pk_shared
+                        .perf_prepare_ns
+                        .fetch_add(prep_t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                    let mut job = job;
+                    if r.is_ok() {
+                        // the raw input is packed now - return the storage
+                        // to the origin pool here instead of at InputDone so
+                        // the pool can't starve on the way
+                        job.buf.release_storage();
+                        let staged = StagedInput {
+                            buf: job.buf,
+                            input_index: job.input_index,
+                            token: job.token,
+                            coeffs: job.coeffs,
+                            packed,
+                        };
+                        // ordered dispatch: park by seq, then send the
+                        // contiguous run. The in-flight count decrements
+                        // only when the input is actually sent so end_input's
+                        // drain implies every Input precedes End.
+                        let mut disp = pk_dispatch.lock().unwrap();
+                        disp.ready.insert(job.seq, staged);
+                        loop {
+                            let seq = disp.next_seq;
+                            let Some(st) = disp.ready.remove(&seq) else {
+                                break;
+                            };
+                            disp.next_seq += 1;
+                            if pk_tx.send(Cmd::Input(st)).is_err() {
+                                // the input never reaches the worker, so its
+                                // pending count never flushes - undo it here
+                                pk_shared.pending.fetch_sub(1, Ordering::AcqRel);
+                                pk_shared.worker_dead.store(true, Ordering::Release);
+                            }
+                            let mut n = pk_sync.inflight.lock().unwrap();
+                            *n -= 1;
+                            if *n == 0 {
+                                pk_sync.cv.notify_all();
+                            }
+                        }
+                    } else {
+                        // packing failed: the input never reaches the worker.
+                        // The dispatch sequence can no longer advance past
+                        // this seq, but the proc is dead anyway - callers
+                        // error out via worker_dead rather than completing.
+                        pk_shared.pending.fetch_sub(1, Ordering::AcqRel);
+                        pk_shared.worker_dead.store(true, Ordering::Release);
+                        let mut n = pk_sync.inflight.lock().unwrap();
+                        *n -= 1;
+                        if *n == 0 {
+                            pk_sync.cv.notify_all();
+                        }
+                    }
+                }
+            }));
+        }
 
         Ok(NativeGfProc {
             proc_id,
@@ -1054,6 +1226,11 @@ impl NativeGfProc {
             slice_size: sz,
             exponents: Vec::new(),
             input_ended: false,
+            pack_txs,
+            pack_threads,
+            pack_sync,
+            pack_dispatch,
+            pack_seq: 0,
         })
     }
 
@@ -1122,6 +1299,13 @@ impl NativeGfProc {
 
 impl Drop for NativeGfProc {
     fn drop(&mut self) {
+        // drop the pack senders first so the pack threads observe closed
+        // channels and exit after draining; they must finish before the
+        // worker close because their sends target the worker channel
+        self.pack_txs.clear();
+        for h in self.pack_threads.drain(..) {
+            let _ = h.join();
+        }
         if let Some(tx) = self.tx.take() {
             let _ = tx.send(Cmd::Close);
             drop(tx);
@@ -1166,45 +1350,49 @@ impl NativeGfProc {
             return Err(BackendError::new("proc worker stopped"));
         }
         if !self.has_staging_room() {
+            self.shared.perf_full_events.fetch_add(1, Ordering::Relaxed);
             return Ok(AddResult::Full(buf));
         }
-        // pack on the caller thread (mirrors prepare_packed inside the C++
-        // addInput) so the worker only does the multiply. Stage at the max
+        // enqueue for packing on the pack threads (see PackJob). The C++
+        // backend packs inside addInput on its transfer thread, which is
+        // likewise off the caller's critical path. Stage at the max
         // allocated slice size like C++ staging; the work loop additionally
         // clamps reads to packed.len() for grows after staging.
         let plen = packed_len(&*self.kernel, self.slice_size as usize);
-        let mut packed = self
-            .shared
-            .packed_pool
-            .lock()
-            .unwrap()
-            .pop()
-            .unwrap_or_default();
-        // Pooled vectors keep their length, so this is normally only a
-        // length adjustment. Never use set_len here: a fresh vector's
-        // allocation is uninitialized and prepare() runs only after the
-        // slice has been exposed to safe Rust.
-        if packed.len() < plen {
-            packed.resize(plen, 0);
-        } else {
-            packed.truncate(plen);
+        if self.pack_txs.is_empty() {
+            return Err(BackendError::new("proc worker stopped"));
         }
-        self.kernel.prepare(&mut packed, buf.as_bytes());
-        // the raw input is packed now - the storage isn't needed by the
-        // worker; return it to the origin pool (e.g. reader buffers) here
-        // instead of at InputDone so the pool can't starve on the way
-        let mut buf = buf;
-        buf.release_storage();
+        // count the job in-flight before enqueueing so end_input's drain
+        // can never observe a premature zero. `pending` likewise increments
+        // here rather than after packing: inputs waiting in the pack queue
+        // still occupy memory, so they must count against the staging cap
+        // immediately or the queue itself becomes an unbounded buffer.
+        {
+            let mut n = self.pack_sync.inflight.lock().unwrap();
+            *n += 1;
+        }
         self.shared.pending.fetch_add(1, Ordering::AcqRel);
-        if let Err(e) = self.send(Cmd::Input(StagedInput {
-            buf,
-            input_index,
-            token,
-            coeffs,
-            packed,
-        })) {
+        let seq = self.pack_seq;
+        self.pack_seq = self.pack_seq.wrapping_add(1);
+        let slot = (seq as usize) % self.pack_txs.len();
+        if self.pack_txs[slot]
+            .send(PackJob {
+                buf,
+                input_index,
+                coeffs,
+                token,
+                plen,
+                seq,
+            })
+            .is_err()
+        {
             self.shared.pending.fetch_sub(1, Ordering::AcqRel);
-            return Err(e);
+            let mut n = self.pack_sync.inflight.lock().unwrap();
+            *n -= 1;
+            if *n == 0 {
+                self.pack_sync.cv.notify_all();
+            }
+            return Err(BackendError::new("proc worker stopped"));
         }
         Ok(AddResult::Accepted)
     }
@@ -1316,6 +1504,15 @@ impl GfProc for NativeGfProc {
         if self.shared.closed.load(Ordering::Acquire) {
             return Err(BackendError::new("Cannot end input after proc closed"));
         }
+        // drain in-flight packing: every Input must reach the worker channel
+        // before End. Pack jobs are counted in-flight at enqueue time, so a
+        // zero here means their sends have completed; channel ordering then
+        // guarantees the worker sees all inputs before this End.
+        let mut n = self.pack_sync.inflight.lock().unwrap();
+        while *n > 0 {
+            n = self.pack_sync.cv.wait(n).unwrap();
+        }
+        drop(n);
         self.send(Cmd::End { token })?;
         self.input_ended = true;
         Ok(())

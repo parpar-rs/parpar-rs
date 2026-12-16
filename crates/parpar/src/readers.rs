@@ -11,7 +11,7 @@
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::ErrorKind;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use crate::fileinfo::FileInfo;
@@ -570,6 +570,16 @@ struct SeqInner {
     max_queue_per_file: AtomicU32,
 }
 
+/// PARPAR_PERF pipeline stage timing: each counter accumulates nanoseconds
+/// spent in the named state, printed at the end of a read pass.
+pub static PERF_PRODUCER_PREAD: AtomicU64 = AtomicU64::new(0);
+pub static PERF_PRODUCER_SEND: AtomicU64 = AtomicU64::new(0);
+pub static PERF_PRODUCER_WAIT: AtomicU64 = AtomicU64::new(0);
+pub static PERF_LANE_UPDATE: AtomicU64 = AtomicU64::new(0);
+pub static PERF_LANE_STARVE: AtomicU64 = AtomicU64::new(0);
+pub static PERF_LANE_SEND: AtomicU64 = AtomicU64::new(0);
+pub static PERF_REORDER_BLOCK: AtomicU64 = AtomicU64::new(0);
+
 /// Lane-split producer mode.
 #[derive(Clone, Copy)]
 pub enum LaneMode {
@@ -746,20 +756,50 @@ impl FileSeqReader {
             } else {
                 s.spawn(move || me.hash_lane_parallel(mode, lane_workers, rx, tx2))
             };
-            for item in rx2 {
+            let perf = std::env::var_os("PARPAR_PERF").is_some();
+            let feed_start = std::time::Instant::now();
+            let mut starve = std::time::Duration::ZERO;
+            let mut cbtime = std::time::Duration::ZERO;
+            loop {
+                let wt = std::time::Instant::now();
+                let item = match rx2.recv() {
+                    Ok(i) => i,
+                    Err(_) => break,
+                };
+                starve += wt.elapsed();
                 let is_err = item.is_err();
                 if let Err(e) = &item {
                     if first_err.is_none() {
                         first_err = Some(e.clone());
                     }
                 }
+                let ct = std::time::Instant::now();
                 cb(item);
+                cbtime += ct.elapsed();
                 if is_err {
                     break;
                 }
             }
+            if perf {
+                let ns = |a: &AtomicU64| a.load(Ordering::Relaxed) as f64 / 1e9;
+                eprintln!(
+                    "[perf] consumer: total={:.2}s starve={:.2}s cb={:.2}s",
+                    feed_start.elapsed().as_secs_f64(),
+                    starve.as_secs_f64(),
+                    cbtime.as_secs_f64(),
+                );
+            }
             let _ = producer.join();
             let _ = hasher.join();
+            if std::env::var_os("PARPAR_PERF").is_some() {
+                let ns = |a: &AtomicU64| a.load(Ordering::Relaxed) as f64 / 1e9;
+                eprintln!(
+                    "[perf] stages: prod_pread={:.2}s prod_send={:.2}s lane_starve(sum)={:.2}s",
+                    ns(&PERF_PRODUCER_PREAD),
+                    ns(&PERF_PRODUCER_SEND),
+                    ns(&PERF_LANE_STARVE),
+                );
+            }
         });
         match first_err {
             Some(e) => Err(e),
@@ -954,9 +994,11 @@ impl FileSeqReader {
             // backing full-sized here as well; `len` is the view length.
             ret.buffer = buffer;
             drop(st);
+            let ps_t = std::time::Instant::now();
             if tx.send(Ok(ret)).is_err() {
                 return;
             }
+            PERF_PRODUCER_SEND.fetch_add(ps_t.elapsed().as_nanos() as u64, Ordering::Relaxed);
 
             if eof {
                 let mut st = self.inner.state.lock().unwrap();
