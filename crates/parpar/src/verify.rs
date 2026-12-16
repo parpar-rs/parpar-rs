@@ -226,7 +226,10 @@ fn verify_jobs_aligned(
                     let last = (first + st.chunk).min(st.n_slices);
                     let path = &jobs[job_idx].path;
                     let start_byte = first * set.slice_size;
-                    let end_byte = (last * set.slice_size).min(st.desc_size);
+                    // .max(start_byte): slice tables over-running the file
+                    // size are impossible after load-time validation, but
+                    // the subtraction below must not depend on that
+                    let end_byte = (last * set.slice_size).min(st.desc_size).max(start_byte);
 
                     let need_open = !matches!(&cache, Some((p, _)) if p == path);
                     if need_open {
@@ -252,6 +255,8 @@ fn verify_jobs_aligned(
                         st.io_error.fetch_add(1, Ordering::Relaxed);
                         continue;
                     }
+                    let empty = Vec::new();
+                    let ifsc = set.ifsc.get(&jobs[job_idx].id).map(|e| &e.entries).unwrap_or(&empty);
                     for idx in first..last {
                         let off = (idx * set.slice_size).saturating_sub(start_byte) as usize;
                         let slice_off = idx * set.slice_size;
@@ -263,8 +268,6 @@ fn verify_jobs_aligned(
                         }
                         let avail = (st.desc_size - slice_off).min(set.slice_size) as usize;
                         let data = &buf[off..off + avail];
-                        let empty = Vec::new();
-                        let ifsc = set.ifsc.get(&jobs[job_idx].id).map(|e| &e.entries).unwrap_or(&empty);
                         let (want_md5, want_crc) = ifsc[idx as usize];
                         // md5 with zero padding to full slice size
                         let mut h = parpar_hasher::md5::Md5Ctx::new();
