@@ -97,21 +97,27 @@ Documented deliberate deviations:
 
 ### Performance
 
-Measured against par2cmdline-turbo 1.x on an 850MB usenet-style
-dataset (wall-clock, byte-identical results):
+Measured against par2cmdline-turbo 1.3.0 (v0.8.1, 2 GiB sets on tmpfs,
+x86-64 Broadwell / aarch64 Neoverse-N1; full methodology, reproduction
+harness, and data in [BENCHMARKS.md](BENCHMARKS.md)):
 
-| operation | par2cmdline-turbo | parpar-rs |
+| operation | x86-64 | aarch64 |
 | --- | --- | --- |
-| create @10% redundancy | 1.7s | 1.4s |
-| verify intact | 0.65s | 0.66s |
-| repair, standard damage | 2.6s | 1.4s |
-| repair with large foreign files present | 2.6s | 1.6s |
+| verify, single 2 GiB file | **14.6x faster** | **8.7x faster** |
+| verify, multi-file 2 GiB | **7.4x faster** | **4.5x faster** |
+| repair, 15 MiB corruption | **5.8x faster** | **4.1x faster** |
+| repair, misaligned data | **4.3x faster** | **3.6x faster** |
 
-The verify/repair pipeline hashes with the same stitched SIMD
-techniques as turbo (lane-parallel MD5 + carry-less-multiply CRC32),
-assigns aligned-verified slices in place instead of re-scanning them,
-parallelises the sliding scan both across files and within large
-files, and verifies repaired slices in parallel.
+turbo verifies single files strictly single-threaded - cpu time equals
+wall time - so its single-file verify time cannot improve on any
+machine. parpar-rs verifies slices in parallel across all cores with
+near-linear scaling; `-t` controls verification threads, and `-t1`
+restores sequential io for spinning disks. The verify/repair pipeline
+hashes with the same stitched SIMD techniques as turbo (lane-parallel
+MD5 + carry-less-multiply CRC32), assigns aligned-verified slices in
+place instead of re-scanning them, parallelises the sliding scan both
+across files and within large files, and verifies repaired slices in
+parallel.
 
 ## Install
 
@@ -216,16 +222,19 @@ the AVX512/VBMI/GFNI kernels, and a no-C++-linkage check.
 
 ## Performance
 
-End-to-end generation matches or beats the reference implementation
-across the benchmarked workload matrix (single large files, many small
-files, multifile, mixed; slice sizes 256K-1M; redundancy 0-100%), with
-most workloads 1.5x-20x faster. The pipeline uses parallel per-file
-MD5 lane workers, zero-copy slice handoff to the compute backend, a
-persistent worker crew with atomic work-stealing tile distribution,
-and tile-major scheduling so input tiles stay cache-hot across
-recovery outputs. Input hashing uses a port of the reference x86
-MD5x2 assembly. On non-x86 targets the NEON GF16 kernels and scalar
-hasher fallbacks are used.
+End-to-end generation beats par2cmdline-turbo across the benchmarked
+workloads: 1.5-2.3x faster wall clock at 10% redundancy while burning
+**5-8x less total cpu** (v0.8.1, measured on x86-64 Broadwell and
+aarch64 Neoverse-N1; methodology and data in
+[BENCHMARKS.md](BENCHMARKS.md)). Because recovery computation overlaps
+the input pipeline, wall clock barely moves between 0% and 50%
+redundancy - redundancy is effectively free at typical levels. The pipeline uses parallel per-file MD5 lane
+workers, zero-copy slice handoff to the compute backend, a persistent
+worker crew with atomic work-stealing tile distribution, and
+tile-major scheduling so input tiles stay cache-hot across recovery
+outputs. Input hashing uses a port of the reference x86 MD5x2
+assembly. On non-x86 targets the NEON GF16 kernels and scalar hasher
+fallbacks are used.
 
 ## Layout
 
