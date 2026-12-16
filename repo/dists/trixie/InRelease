@@ -2,7 +2,7 @@
 Hash: SHA512
 
 Codename: trixie
-Date: Wed, 16 Dec 2026 11:13:41 UTC
+Date: Wed, 16 Dec 2026 11:13:43 UTC
 Architectures: amd64 arm64
 Components: main
 Description: smeinecke/parpar-rs
@@ -29,17 +29,17 @@ SHA256:
  48bdb7e7b637f1744a9fe2e640f4bbe65dd432091afa954a4f9db52e00dc0337 69 main/binary-arm64/Release
 -----BEGIN PGP SIGNATURE-----
 
-iQIzBAEBCgAdFiEEDFFbHJcTQ/ucxRxAp/sad7OSwO8FAmsicmUACgkQp/sad7OS
-wO93fA/+P/aO0LX2sVmUR1pntiQcCwy2tTL7dg0wQztkGvWrJqLEKNQVJPd0eXBX
-tfc/mLu9Wqd8bLZcodKtizXm3heo+1uMLjIXtN11qXMGi7tHEhC9LfwjiJ5QQM7w
-e+rz2rfOhwLEleNs+X3CLk6etDeW5y58koOIt72BoOOUYrv7eeA9J9d1uTud8KFa
-NAb17BafdNZfMltsdsoEj7nVh7TP6PcaCLJPeAWJ5fLpd1SfRRMHEIzeIJEyBTVr
-dkUtqbEIqo2cvEkSRcZQuxpbFRbtgnGqrbLkxSGnEdVdwrCkRCUZ+RcDli2fRq7U
-ocL2KIojp04/ms7kzfDWTtIAjxRw++4DNx0EOY565l4G1FW08xBCzO/VcQLf4CGV
-4fTmNOEDm346aAqpYRdHJhjhMwp6HcChLlI8ROzmSOLD/RN7rILNNiCnMr6dsr+L
-+upMFugXjD9BbkglvSgbED+w86NWwasv/PJ6bI6BpwJnIrSjfbDQewM+NR52j+AQ
-CKPykU3JEmV900+CscgZ8FNTuRyoypCWubuSHYvrfPkCHX1v79HEL6L75x4eJq/S
-A6c0VW8k4Yj6thCBOTqUuYI3mkOkVtLlPtEYA6sO69LhS/mNr17GnUt0+cD0zFuo
-pz/HEZiADq4dz/fyEqLYBNsckTFovHDzW/TWLqyJ7K//d5JEi88=
-=8+jN
+iQIzBAEBCgAdFiEEDFFbHJcTQ/ucxRxAp/sad7OSwO8FAmsicmcACgkQp/sad7OS
+wO8rkw/5AekLyTAszUeUvq/5NLsnvwwZ3si7vTfQL3ts4H23s9KNuKphX3UlLWMC
+m9CD0iJ7a8boRbeYSKrbV3vu8u4CfwZnWOf6XwGeQlt6kTjIhf0n8ojOWBcptfs/
+8LEM/Io92uvc2wgckQwTQING2VccCK75aTRK+Koeenzh+YAgV6B+WCWTnwrkc35S
+vphmg+kuC3rkTCdULkA8pYRXovYjy018AdeCKaRwch2L+mspheMMpbUk3YU7bS+9
+6PdMLdHONnWoyJtcsUDpUpAwNQ/ramKQEVcZ4jexFqEXdAUB7SB0PIAC1g7mmdv4
+555gEmEHJRQXVZVEBefPwSH/QP4s/1x91XnneP5Y9vgMRP1Q1RvwgoWwoWn5Smic
+WCwtl9OgdYbZwOu4fMX0J9TbIXlVt9VlM3TNrv9zb6IPHKc0mCT+S76491q/Ztfn
+0fXvPHHlcWO4aQ/rqaAmh0UmJIkOwud5L7JHPlC/gzagAxNHzKgkhM4FpdJInFHx
+LQ2TujsvAvRzm+thEAbNbybX9agExx++DNIwyiy5dF8JIfbqsTrjm/QEtg/9MZk4
+Vw+osgqJOLRyovB1hyvTrvKh2X11qSjfJHxQ6DorMmSmjQ+kzR4KUHyc7IDyq4s0
+4PWMbCvFbGOrV4SBmHAlFGlwBPEwJaoJOwZ2YwWNRiF8uNrlaVA=
+=0rd0
 -----END PGP SIGNATURE-----
