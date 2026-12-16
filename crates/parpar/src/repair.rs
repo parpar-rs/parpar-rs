@@ -137,6 +137,7 @@ pub fn repair_set(
     set: &Par2Set,
     verification: &VerificationResult,
     base_dir: &Path,
+    max_workers: Option<usize>,
 ) -> Result<RepairReport, RepairError> {
     let mut report = RepairReport::default();
     let slice_size = set.slice_size as usize;
@@ -543,6 +544,7 @@ pub fn repair_set(
                     desc.size,
                     slice_size as u64,
                     &ifsc.entries,
+                    max_workers,
                 )?,
                 None => verify_file_hash(&target, desc.size, &desc.md5)?,
             };
@@ -598,6 +600,7 @@ fn verify_file_slices_parallel(
     size: u64,
     slice_size: u64,
     entries: &[([u8; 16], u32)],
+    max_workers: Option<usize>,
 ) -> std::io::Result<bool> {
     let n_slices = entries.len() as u64;
     if n_slices == 0 {
@@ -608,10 +611,13 @@ fn verify_file_slices_parallel(
     if size.div_ceil(slice_size) != n_slices {
         return Ok(false);
     }
-    let workers = std::thread::available_parallelism()
+    let mut workers = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
         .min(16);
+    if let Some(cap) = max_workers {
+        workers = workers.min(cap.max(1));
+    }
     let failed = std::sync::atomic::AtomicUsize::new(0);
     let next = std::sync::atomic::AtomicUsize::new(0);
     let chunk = 4u64; // slices per work unit - balances io size vs scheduling

@@ -425,7 +425,8 @@ fn run_verify(args: &CompatArgs, repair: bool) -> ExitCode {
         }
     }
 
-    let verification = match verify_set(&set, &base_dir, &scan_extra) {
+    let max_workers = args.threads.map(|t| t as usize);
+    let verification = match verify_set(&set, &base_dir, &scan_extra, max_workers) {
         Ok(v) => v,
         Err(e) => {
             eprintln!("scan failed: {}", e);
@@ -474,7 +475,7 @@ fn run_verify(args: &CompatArgs, repair: bool) -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
-    match repair_set(&set, verification, &base_dir) {
+    match repair_set(&set, verification, &base_dir, max_workers) {
         Ok(report) => {
             if report.files_repaired.is_empty() && verification.missing_slices > 0 {
                 if !silent {

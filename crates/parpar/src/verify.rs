@@ -122,6 +122,7 @@ pub struct AlignedJob {
 fn verify_jobs_aligned(
     jobs: &[AlignedJob],
     set: &Par2Set,
+    max_workers: Option<usize>,
 ) -> Vec<([u8; 16], PathBuf, Option<AlignedVerify>)> {
     use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
@@ -178,11 +179,14 @@ fn verify_jobs_aligned(
         .enumerate()
         .filter_map(|(i, s)| s.as_ref().map(|st| (i, st.units_before)))
         .collect();
-    let nworkers = std::thread::available_parallelism()
+    let mut nworkers = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
         .min(16)
         .min((units_total as usize).max(1));
+    if let Some(cap) = max_workers {
+        nworkers = nworkers.min(cap.max(1));
+    }
     let next = AtomicUsize::new(0);
     let states = &states;
     let dense = &dense;
@@ -315,10 +319,16 @@ fn verify_jobs_aligned(
 /// Scan everything and build the verification result. `scan_extra` files
 /// are additional paths to search for displaced blocks (par2cmdline scans
 /// all files in the directory; callers pass the directory listing here).
+/// `max_workers` caps every worker pool below (aligned verification
+/// and the sliding scan). One worker means units and segments are
+/// processed strictly in order - sequential, contiguous io per file,
+/// the escape hatch for spinning disks or debugging. None means the
+/// host default (cores, capped at 16).
 pub fn verify_set(
     set: &Par2Set,
     base_dir: &Path,
     scan_extra: &[PathBuf],
+    max_workers: Option<usize>,
 ) -> std::io::Result<VerificationResult> {
     let timing = std::env::var("PAR2_TIME").is_ok();
     let t0 = std::time::Instant::now();
@@ -336,8 +346,8 @@ pub fn verify_set(
     let total_slices = offset;
 
     // phase 1: aligned fast-path verification of named files present at
-    // their target location with correct size - parallel across files,
-    // SIMD lane hashing, no sliding window. Files that fail any slice fall
+    // their target location with correct size - slice-parallel across one
+    // flat work queue, no sliding window. Files that fail any slice fall
     // back to the sliding scan in phase 2.
     let mut file_locations: HashMap<[u8; 16], PathBuf> = HashMap::new();
     let mut aligned_jobs: Vec<AlignedJob> = Vec::new();
@@ -359,10 +369,8 @@ pub fn verify_set(
 
     let mut assigned: HashMap<([u8; 16], u32), SliceLocation> = HashMap::new();
     let mut needs_scan: Vec<PathBuf> = Vec::new();
-    // parallel aligned verification: one thread per file (file counts are
-    // small; IO is the shared bottleneck anyway)
     let aligned_results: Vec<([u8; 16], PathBuf, Option<AlignedVerify>)> =
-        verify_jobs_aligned(&aligned_jobs, set);
+        verify_jobs_aligned(&aligned_jobs, set, max_workers);
 
     // slices verified in the aligned pass plus per-file scan skip ranges.
     // fully-verified files are tracked explicitly: they alone may be
@@ -452,10 +460,13 @@ pub fn verify_set(
     // ticket. large foreign files no longer serialize on one thread, small
     // files don't waste worker slots, and there is no oversubscription
     // regardless of the file count/size mix
-    let total_cores = std::thread::available_parallelism()
+    let mut total_cores = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(4)
         .min(16);
+    if let Some(cap) = max_workers {
+        total_cores = total_cores.min(cap.max(1));
+    }
 
     // build segment list: (file_index, pos_start, pos_end)
     let seg_size: u64 = 32 << 20;

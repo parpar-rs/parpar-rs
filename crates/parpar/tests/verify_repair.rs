@@ -84,12 +84,12 @@ impl Fixture {
 
     fn verify(&self) -> VerificationResult {
         let set = self.load();
-        verify_set(&set, &self.dir, &[]).unwrap()
+        verify_set(&set, &self.dir, &[], None).unwrap()
     }
 
     fn repair(&self, v: &VerificationResult) {
         let set = self.load();
-        repair_set(&set, v, &self.dir).unwrap();
+        repair_set(&set, v, &self.dir, None).unwrap();
     }
 
     /// Demand every input file is back to its original bytes.
