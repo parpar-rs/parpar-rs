@@ -96,60 +96,217 @@ fn candidate_paths(base: &Path, stored: &[u8], unicode: &Option<String>) -> Vec<
     out
 }
 
-/// Result of aligned verification: per-slice match flags plus whether
-/// the whole-file MD5 matched.
+/// Result of aligned verification: per-slice match flags. The whole-file
+/// MD5 is deliberately not computed - when every slice hash matches, the
+/// file content is determined exactly and the file MD5 is implied, so the
+/// serial chain would only cap parallelism.
 pub struct AlignedVerify {
     pub per_slice: Vec<bool>,
-    pub file_md5_match: bool,
 }
 
-/// Fast path: verify a file that exists at its target location with the
-/// correct size, using aligned per-slice hashing through the SIMD lane
-/// hasher (Md5X2 + clmul CRC) - no sliding window. Returns None when the
-/// file cannot be processed this way (wrong size etc).
-pub fn verify_file_aligned(
-    path: &Path,
-    slice_size: u64,
-    ifsc_entries: &[([u8; 16], u32)],
-    file_len: u64,
-    expect_md5: &[u8; 16],
-) -> std::io::Result<Option<AlignedVerify>> {
-    use parpar_backend::HasherInput;
-    use parpar_hasher::NativeHasherInput;
+pub struct AlignedJob {
+    id: [u8; 16],
+    path: PathBuf,
+}
 
-    let actual_len = std::fs::metadata(path)?.len();
-    if actual_len != file_len {
-        return Ok(None);
+/// Slice-parallel aligned verification of every job in one flat work
+/// queue. Slices of all eligible files are chunked into units of CHUNK
+/// slices and distributed across a capped worker pool, so even a single
+/// large file uses every core - unlike hashing, slice verification has no
+/// serial dependency: slices are independent by construction. Per slice the
+/// worker checks MD5+CRC32 against the IFSC entries (zero-padded to the full
+/// slice size, par2 semantics). A file comes back as None - meaning "fall
+/// back to the sliding scan" - when its size on disk does not match the
+/// recovery set or any unit hits an IO error, mirroring the streaming
+/// verifier's all-or-nothing semantics.
+fn verify_jobs_aligned(
+    jobs: &[AlignedJob],
+    set: &Par2Set,
+) -> Vec<([u8; 16], PathBuf, Option<AlignedVerify>)> {
+    use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+
+    // slices per work unit, adaptive: units should cover a few MB of
+    // contiguous io for efficiency without multiplying memory by the worker
+    // count for large-slice sets (16 workers x 4 x 32MB slices would pin
+    // 2GB of read buffers; capping at ~16MB/unit keeps worst case bounded)
+    const CHUNK: u64 = 4;
+    const UNIT_BYTES_CAP: u64 = 16 << 20;
+
+    struct JobState {
+        desc_size: u64,
+        n_slices: u64,
+        chunk: u64,
+        units_before: u64,
+        /// 0 = unwritten, 1 = match, 2 = mismatch/error
+        per_slice: Vec<AtomicU8>,
+        io_error: AtomicUsize,
     }
-    let num_slices = ifsc_entries.len();
-    let block_out = vec![0u8; num_slices * 20].into_boxed_slice();
-    let mut hasher = NativeHasherInput::new(slice_size, block_out);
-    let mut file = std::fs::File::open(path)?;
-    let mut buf = vec![0u8; 4 << 20];
-    loop {
-        let n = std::io::Read::read(&mut file, &mut buf)?;
-        if n == 0 {
-            break;
+
+    // probe eligibility and lay out the flat unit space
+    let mut states: Vec<Option<JobState>> = Vec::with_capacity(jobs.len());
+    let mut units_total = 0u64;
+    for job in jobs {
+        let desc = &set.files[&job.id];
+        let empty = Vec::new();
+        let ifsc = set.ifsc.get(&job.id).map(|e| &e.entries).unwrap_or(&empty);
+        let n_slices = ifsc.len() as u64;
+        let on_disk = std::fs::metadata(&job.path).map(|m| m.len()).unwrap_or(u64::MAX);
+        // slice_size 0 is possible in a malformed set and would divide by
+        // zero below; such files fall back to the scan path
+        if on_disk != desc.size || set.slice_size == 0 {
+            states.push(None);
+            continue;
         }
-        hasher
-            .update(&buf[..n])
-            .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.message))?;
+        let chunk = CHUNK.min((UNIT_BYTES_CAP / set.slice_size).max(1));
+        let units = n_slices.div_ceil(chunk);
+        states.push(Some(JobState {
+            desc_size: desc.size,
+            n_slices,
+            chunk,
+            units_before: units_total,
+            per_slice: (0..n_slices).map(|_| AtomicU8::new(0)).collect(),
+            io_error: AtomicUsize::new(0),
+        }));
+        units_total += units;
     }
-    let mut file_md5 = [0u8; 16];
-    let block_out = hasher
-        .end(&mut file_md5)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e.message))?;
-    let mut per_slice = Vec::with_capacity(num_slices);
-    for (i, &(md5, crc)) in ifsc_entries.iter().enumerate() {
-        let rec = &block_out[i * 20..i * 20 + 20];
-        let got_md5: [u8; 16] = rec[..16].try_into().unwrap();
-        let got_crc = u32::from_le_bytes(rec[16..20].try_into().unwrap());
-        per_slice.push(got_md5 == md5 && got_crc == crc);
-    }
-    Ok(Some(AlignedVerify {
-        per_slice,
-        file_md5_match: &file_md5 == expect_md5,
-    }))
+
+    // dense unit layout over eligible jobs only: the sparse states array
+    // is not monotonic (ineligible jobs own no units), so the binary
+    // search runs on this index and maps back to the sparse position
+    let dense: Vec<(usize, u64)> = states
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| s.as_ref().map(|st| (i, st.units_before)))
+        .collect();
+    let nworkers = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .min(16)
+        .min((units_total as usize).max(1));
+    let next = AtomicUsize::new(0);
+    let states = &states;
+    let dense = &dense;
+    let next = &next;
+    let units_total = &units_total;
+
+    std::thread::scope(|scope| {
+        for _ in 0..nworkers {
+            scope.spawn(move || {
+                use std::io::{Read, Seek, SeekFrom};
+                // per-worker file handle cache: consecutive units usually
+                // belong to the same file, so one open per file per worker
+                // amortizes the syscall cost of the chunked queue
+                let mut cache: Option<(PathBuf, std::fs::File)> = None;
+                let mut buf: Vec<u8> = Vec::new();
+                loop {
+                    let u = next.fetch_add(1, Ordering::Relaxed) as u64;
+                    if u >= *units_total {
+                        break;
+                    }
+                    // locate the job owning this unit: largest dense slot
+                    // whose units_before <= u, then map back to the sparse
+                    // job index
+                    let mut lo = 0usize;
+                    let mut hi = dense.len();
+                    while lo + 1 < hi {
+                        let mid = (lo + hi) / 2;
+                        if dense[mid].1 <= u {
+                            lo = mid;
+                        } else {
+                            hi = mid;
+                        }
+                    }
+                    let (job_idx, units_before) = dense[lo];
+                    let Some(st) = states[job_idx].as_ref() else { continue };
+                    if st.io_error.load(Ordering::Relaxed) != 0 {
+                        continue;
+                    }
+                    let local = u - units_before;
+                    let first = local * st.chunk;
+                    let last = (first + st.chunk).min(st.n_slices);
+                    let path = &jobs[job_idx].path;
+                    let start_byte = first * set.slice_size;
+                    let end_byte = (last * set.slice_size).min(st.desc_size);
+
+                    let need_open = !matches!(&cache, Some((p, _)) if p == path);
+                    if need_open {
+                        match std::fs::File::open(path) {
+                            Ok(f) => cache = Some((path.clone(), f)),
+                            Err(_) => {
+                                st.io_error.fetch_add(1, Ordering::Relaxed);
+                                continue;
+                            }
+                        }
+                    }
+                    let f = &mut cache.as_mut().unwrap().1;
+                    let want = (end_byte - start_byte) as usize;
+                    let io_ok = (|| {
+                        if f.seek(SeekFrom::Start(start_byte)).is_err() {
+                            return false;
+                        }
+                        buf.clear();
+                        buf.resize(want, 0);
+                        f.read_exact(&mut buf[..want]).is_ok()
+                    })();
+                    if !io_ok {
+                        st.io_error.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                    for idx in first..last {
+                        let off = (idx * set.slice_size).saturating_sub(start_byte) as usize;
+                        let slice_off = idx * set.slice_size;
+                        if slice_off >= st.desc_size {
+                            // slice table overruns the file: malformed set,
+                            // the content is definitionally not in place
+                            st.per_slice[idx as usize].store(2, Ordering::Relaxed);
+                            continue;
+                        }
+                        let avail = (st.desc_size - slice_off).min(set.slice_size) as usize;
+                        let data = &buf[off..off + avail];
+                        let empty = Vec::new();
+                        let ifsc = set.ifsc.get(&jobs[job_idx].id).map(|e| &e.entries).unwrap_or(&empty);
+                        let (want_md5, want_crc) = ifsc[idx as usize];
+                        // md5 with zero padding to full slice size
+                        let mut h = parpar_hasher::md5::Md5Ctx::new();
+                        h.update(data);
+                        let pad = set.slice_size as usize - avail;
+                        if pad > 0 {
+                            const ZEROS: [u8; 4096] = [0u8; 4096];
+                            let mut left = pad;
+                            while left > 0 {
+                                let take = left.min(4096);
+                                h.update(&ZEROS[..take]);
+                                left -= take;
+                            }
+                        }
+                        let got_md5 = h.finish();
+                        let got_crc = crate::scan::crc32_zero_padded(data, set.slice_size as usize);
+                        let ok = got_md5 == want_md5 && got_crc == want_crc;
+                        st.per_slice[idx as usize].store(if ok { 1 } else { 2 }, Ordering::Relaxed);
+                    }
+                }
+            });
+        }
+    });
+
+    jobs.iter()
+        .enumerate()
+        .map(|(i, job)| {
+            let r = states[i].as_ref().and_then(|st| {
+                if st.io_error.load(Ordering::Relaxed) != 0 {
+                    return None;
+                }
+                Some(AlignedVerify {
+                    per_slice: st
+                        .per_slice
+                        .iter()
+                        .map(|a| a.load(Ordering::Relaxed) == 1)
+                        .collect(),
+                })
+            });
+            (job.id, job.path.clone(), r)
+        })
+        .collect()
 }
 
 /// Scan everything and build the verification result. `scan_extra` files
@@ -180,10 +337,6 @@ pub fn verify_set(
     // SIMD lane hashing, no sliding window. Files that fail any slice fall
     // back to the sliding scan in phase 2.
     let mut file_locations: HashMap<[u8; 16], PathBuf> = HashMap::new();
-    struct AlignedJob {
-        id: [u8; 16],
-        path: PathBuf,
-    }
     let mut aligned_jobs: Vec<AlignedJob> = Vec::new();
     for id in &set.main_file_ids {
         let Some(desc) = set.files.get(id) else {
@@ -205,48 +358,8 @@ pub fn verify_set(
     let mut needs_scan: Vec<PathBuf> = Vec::new();
     // parallel aligned verification: one thread per file (file counts are
     // small; IO is the shared bottleneck anyway)
-    let aligned_results: Vec<([u8; 16], PathBuf, Option<AlignedVerify>)> = {
-        // flat work queue over a capped worker pool: one thread per file
-        // explodes on large-filecount sets (hundreds of threads with
-        // multi-MB IO buffers each thrashing the same disks)
-        let nworkers = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(4)
-            .min(16)
-            .min(aligned_jobs.len().max(1));
-        let next = std::sync::atomic::AtomicUsize::new(0);
-        let results: Vec<std::sync::Mutex<Vec<([u8; 16], PathBuf, Option<AlignedVerify>)>>> = (0
-            ..nworkers)
-            .map(|_| std::sync::Mutex::new(Vec::new()))
-            .collect();
-        std::thread::scope(|scope| {
-            for wi in 0..nworkers {
-                let next = &next;
-                let out = &results[wi];
-                let jobs = &aligned_jobs;
-                scope.spawn(move || loop {
-                    let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    if i >= jobs.len() {
-                        break;
-                    }
-                    let job = &jobs[i];
-                    let desc = &set.files[&job.id];
-                    let empty = Vec::new();
-                    let ifsc = set.ifsc.get(&job.id).map(|e| &e.entries).unwrap_or(&empty);
-                    let r =
-                        verify_file_aligned(&job.path, set.slice_size, ifsc, desc.size, &desc.md5)
-                            .ok()
-                            .flatten();
-                    out.lock().unwrap().push((job.id, job.path.clone(), r));
-                });
-            }
-        });
-        let mut merged = Vec::new();
-        for m in results {
-            merged.extend(m.into_inner().unwrap());
-        }
-        merged
-    };
+    let aligned_results: Vec<([u8; 16], PathBuf, Option<AlignedVerify>)> =
+        verify_jobs_aligned(&aligned_jobs, set);
 
     // slices verified in the aligned pass plus per-file scan skip ranges.
     // fully-verified files are tracked explicitly: they alone may be
