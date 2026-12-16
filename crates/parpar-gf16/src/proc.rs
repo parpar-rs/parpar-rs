@@ -235,6 +235,10 @@ fn resolve_tile_len(kernel: &dyn GfKernel, chunk_size: u32, len: usize) -> usize
 /// attribution): separates kernel-side work from everything else in the
 /// pipeline when diagnosing in-context throughput.
 pub(crate) static CREW_CPU_NS: AtomicU64 = AtomicU64::new(0);
+static OUT_GATHER_NS: AtomicU64 = AtomicU64::new(0);
+static OUT_CKSUM_NS: AtomicU64 = AtomicU64::new(0);
+static OUT_FINISH_NS: AtomicU64 = AtomicU64::new(0);
+static OUT_COUNT: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(unix)]
 fn thread_cpu_ns() -> u64 {
@@ -417,6 +421,127 @@ impl Worker {
             tmp[r * tile..r * tile + tb].copy_from_slice(&self.outputs_flat[off..off + tb]);
         }
         tmp
+    }
+
+    /// Parallel processing of a batch of output requests across the
+    /// crew: each output is gathered out of the interleaved layout,
+    /// checksum-verified and finished into its caller buffer. During the
+    /// write phase the compute crew is otherwise idle, and the outputs
+    /// complete in an end-clustered burst, so serial per-output processing
+    /// on the worker thread dominates the write tail.
+    #[allow(clippy::too_many_arguments)]
+    fn process_output_batch(
+        &self,
+        crew: &Crew,
+        kernel: &Arc<dyn GfKernel>,
+        nthreads: usize,
+        items: &mut Vec<(usize, SliceBuf, u64, bool)>,
+        emit: &dyn Fn(ProcEvent),
+    ) {
+        let len = self.layout_len;
+        let tile = self.out_tile.max(1);
+        let nouts = self.exponents.len().max(1);
+        let flat: &[u8] = &self.outputs_flat;
+        let cksums: &[u64] = &self.output_cksum;
+        let plen = self.aligned_size(&**kernel);
+        let sslice = self.current_slice_size as usize;
+        let live = self.processing_add;
+        // small batches don't amortise the crew-wide dispatch barrier -
+        // particularly on many-core machines where the barrier synchronises
+        // dozens of idle threads. process them inline on the worker thread;
+        // the worker is never the write-phase bottleneck at this size.
+        let parout_enabled = cfg!(target_arch = "aarch64")
+            && std::env::var_os("PARPAR_NO_PAROUT").is_none();
+        if !parout_enabled || items.len() * 4 < nthreads * 3 {
+            for (index, mut out, token, configured) in items.drain(..) {
+                let live = live && configured;
+                let mut valid = configured;
+                let avail = sslice.min(out.data.len());
+                if live {
+                    let mut g = vec![0u8; len];
+                    for r in 0..len.div_ceil(tile) {
+                        let tb = (len - r * tile).min(tile);
+                        let off = (r * nouts + index) * tile;
+                        g[r * tile..r * tile + tb].copy_from_slice(&flat[off..off + tb]);
+                    }
+                    if index < cksums.len() {
+                        valid = cksum_update(0, &g[..plen.min(g.len())]) == cksums[index];
+                    }
+                    kernel.finish(&mut out.data[..avail], &g);
+                    out.len = avail;
+                } else {
+                    out.data[..avail].fill(0);
+                    out.len = avail;
+                }
+                emit(ProcEvent::OutputDone {
+                    token,
+                    cksum_valid: valid,
+                    buf: out,
+                });
+            }
+            return;
+        }
+        let cell = ShareCell::new(
+            std::mem::take(items).into_iter().map(Some).collect::<Vec<_>>(),
+        );
+        let cellref = &cell;
+        let knl = &**kernel;
+        // partition whole outputs across crew threads: thread t handles
+        // items[t], items[t+nt], ... - disjoint indices make the shared
+        // mutable access safe. cksum chains are serial per output, so
+        // whole-output granularity is the natural unit.
+        crew.dispatch(&|tid: usize| {
+            let items_ptr = cellref.0.get();
+            let nthreads = nthreads.max(1);
+            let mut i = tid;
+            loop {
+                // scan this thread's share: indices tid, tid+nt, ...
+                let count = unsafe { (&*items_ptr).len() };
+                if i >= count {
+                    break;
+                }
+                let vec_ref = unsafe { &mut *items_ptr };
+                let slot = &mut vec_ref[i];
+                let taken = slot.take();
+                if let Some((index, mut out, token, configured)) = taken {
+                    let live = live && configured;
+                    let mut valid = configured;
+                    let n = sslice;
+                    let avail = n.min(out.data.len());
+                    if live {
+                        // single gather feeds both the checksum and the
+                        // finish transform
+                        let mut g = vec![0u8; len];
+                        for r in 0..len.div_ceil(tile) {
+                            let tb = (len - r * tile).min(tile);
+                            let off = (r * nouts + index) * tile;
+                            g[r * tile..r * tile + tb]
+                                .copy_from_slice(&flat[off..off + tb]);
+                        }
+                        if index < cksums.len() {
+                            valid = cksum_update(0, &g[..plen.min(g.len())])
+                                == cksums[index];
+                        }
+                        knl.finish(&mut out.data[..avail], &g);
+                        out.len = avail;
+                    } else {
+                        out.data[..avail].fill(0);
+                        out.len = avail;
+                    }
+                    slot.replace((index, out, token, valid));
+                }
+                i += nthreads;
+            }
+        });
+        let mut done = cell.0.into_inner();
+        for (_, out, token, valid) in done.drain(..).map(|o| o.unwrap()) {
+            emit(ProcEvent::OutputDone {
+                token,
+                cksum_valid: valid,
+                buf: out,
+            });
+        }
+        *items = Vec::new();
     }
 
     /// Rebuild `outputs_flat` for `nouts` outputs over `len` packed bytes,
@@ -1058,9 +1183,16 @@ impl NativeGfProc {
                 }
             }
             let _crew_guard = CrewShutdown(&crew);
+            let mut stash: Option<Cmd> = None;
             loop {
                 let recv_t = std::time::Instant::now();
-                let Ok(cmd) = rx.recv() else { break };
+                let cmd = match stash.take() {
+                    Some(c) => c,
+                    None => {
+                        let Ok(c) = rx.recv() else { break };
+                        c
+                    }
+                };
                 w_shared
                     .perf_recv_idle_ns
                     .fetch_add(recv_t.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -1087,41 +1219,40 @@ impl NativeGfProc {
                     }
                     Cmd::Output {
                         index,
-                        mut out,
+                        out,
                         token,
                     } => {
-                        // outputs can be empty after FreeMem even though the
-                        // caller-side index bound (outputs_count) still passes
+                        // batch-drain immediately-available Output commands:
+                        // the write phase prefetches a pool of fetches, so
+                        // several requests typically queue up - processing
+                        // them as one parallel crew job compresses the write
+                        // tail. a non-Output command in between is stashed
+                        // and handled on the next loop iteration.
+                        let mut batch: Vec<(usize, SliceBuf, u64, bool)> = Vec::new();
                         let configured =
                             index < w.exponents.len() && !w.outputs_flat.is_empty();
-                        // a round with no input flush leaves stale data in
-                        // outputs_flat (chunk passes only feed slices with
-                        // real bytes) - its recovery data is definitionally
-                        // zero, matching the composite's !has_added fill; the
-                        // proc is still valid so the checksum flag stays true
-                        let live = configured && w.processing_add;
-                        let valid = if live && index < w.output_cksum.len() {
-                            let plen = w.aligned_size(&*w_kernel);
-                            let g = w.gather_output(index);
-                            cksum_update(0, &g[..plen.min(g.len())]) == w.output_cksum[index]
-                        } else {
-                            configured
-                        };
-                        let n = w.current_slice_size as usize;
-                        let avail = n.min(out.data.len());
-                        if live {
-                            let src = w.gather_output(index);
-                            w_kernel.finish(&mut out.data[..avail], &src);
-                            out.len = avail;
-                        } else {
-                            out.data[..avail].fill(0);
-                            out.len = avail;
+                        batch.push((index, out, token, configured));
+                        loop {
+                            match rx.try_recv() {
+                                Ok(Cmd::Output {
+                                    index,
+                                    out,
+                                    token,
+                                }) => {
+                                    let configured = index < w.exponents.len()
+                                        && !w.outputs_flat.is_empty();
+                                    batch.push((index, out, token, configured));
+                                }
+                                Ok(other) => {
+                                    stash = Some(other);
+                                    break;
+                                }
+                                Err(_) => break,
+                            }
                         }
-                        emit(ProcEvent::OutputDone {
-                            token,
-                            cksum_valid: valid,
-                            buf: out,
-                        });
+                        let nthreads =
+                            (w_shared.num_threads.load(Ordering::Relaxed) as usize).clamp(1, 256);
+                        w.process_output_batch(&crew, &w_kernel, nthreads, &mut batch, &emit);
                     }
                     Cmd::SyncRecovery { exponents, count } => {
                         w.exponents = exponents;
@@ -1175,6 +1306,13 @@ impl NativeGfProc {
                 eprintln!(
                     "[perf] proc{proc_id}: prepare={prep:.2}s full_events={full} flush={flush:.2}s/{nflush} recv_idle={idle:.2}s crew_cpu={crew:.2}s"
                 );
+                if std::env::var_os("PARPAR_PERF").is_some() {
+                    let g = OUT_GATHER_NS.load(Ordering::Relaxed) as f64 / 1e9;
+                    let c = OUT_CKSUM_NS.load(Ordering::Relaxed) as f64 / 1e9;
+                    let f = OUT_FINISH_NS.load(Ordering::Relaxed) as f64 / 1e9;
+                    let n = OUT_COUNT.load(Ordering::Relaxed);
+                    eprintln!("[perf] outphase: gather={g:.2}s cksum={c:.2}s finish={f:.2}s n={n}");
+                }
             }
             });
         });

@@ -20,6 +20,7 @@ parpar-ocl = { version = "0.8.1", path = "../parpar-ocl" }
 parpar-hasher = { version = "0.8.1", path = "../parpar-hasher" }
 serde_json = { version = "1.0.154", features = ["preserve_order", "float_roundtrip"] }
 memchr = "=2.8.3"
+mimalloc = "=0.1.52"
 
 [target.'cfg(all(target_env = "gnu", target_arch = "x86_64"))'.dev-dependencies]
 # differential tests use the reference backend as oracle regardless of the

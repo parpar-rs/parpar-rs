@@ -555,11 +555,41 @@ impl HasherOutput for NativeHasherOutput {
             *s = true;
         }
         let unit = self.unit;
-        for (g, grp) in self.groups.iter_mut().enumerate() {
-            let base = g * unit;
-            match grp {
-                MbGroup::Mb8(m) => m.update(std::array::from_fn(|i| bufs[base + i])),
-                MbGroup::Mb4(m) => m.update(std::array::from_fn(|i| bufs[base + i])),
+        // parallelize independent lane groups across scoped threads: output
+        // hashing lands in an end-clustered burst where the compute crew is
+        // idle, and the groups share no state. below a size threshold the
+        // spawn cost outweighs the gain.
+        let ngroups = self.groups.len();
+        if ngroups > 1 && len >= 256 * 1024 && std::env::var_os("PARPAR_NO_PARHASH").is_none() {
+            let groups = &mut self.groups;
+            std::thread::scope(|sc| {
+                let mut handles = Vec::new();
+                for (g, grp) in groups.iter_mut().enumerate() {
+                    let base = g * unit;
+                    handles.push(sc.spawn(move || match grp {
+                        MbGroup::Mb8(m) => {
+                            m.update(std::array::from_fn(|i| bufs[base + i]))
+                        }
+                        MbGroup::Mb4(m) => {
+                            m.update(std::array::from_fn(|i| bufs[base + i]))
+                        }
+                    }));
+                }
+                for h in handles {
+                    h.join().unwrap();
+                }
+            });
+        } else {
+            for (g, grp) in self.groups.iter_mut().enumerate() {
+                let base = g * unit;
+                match grp {
+                    MbGroup::Mb8(m) => {
+                        m.update(std::array::from_fn(|i| bufs[base + i]))
+                    }
+                    MbGroup::Mb4(m) => {
+                        m.update(std::array::from_fn(|i| bufs[base + i]))
+                    }
+                }
             }
         }
         for (i, r) in self.rest.iter_mut().enumerate() {

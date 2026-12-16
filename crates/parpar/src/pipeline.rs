@@ -6,6 +6,14 @@
 //! `Progress` enum sink. The chunked path (`_chunker`) uses
 //! `Par2::start_chunking`, matching JS's PAR2Chunked.
 
+thread_local! {
+    static PULL_NS: std::cell::Cell<u64> = std::cell::Cell::new(0);
+    static SUBMIT_NS: std::cell::Cell<u64> = std::cell::Cell::new(0);
+    static FETCH_NS: std::cell::Cell<u64> = std::cell::Cell::new(0);
+    static COPY_NS: std::cell::Cell<u64> = std::cell::Cell::new(0);
+    static MD5_NS: std::cell::Cell<u64> = std::cell::Cell::new(0);
+}
+
 use crate::fileinfo::FileInfo;
 use crate::generate::{PacketType, Par2Gen};
 use crate::outfile::Par2OutFile;
@@ -272,12 +280,19 @@ impl<'a, C: GfCtx + Clone> GenDriver<'a, C> {
             }
             None => {
                 let g = &mut self.gen.par2.gen;
+                let _t0 = std::time::Instant::now();
                 let idx = g
                     .next_recovery()
                     .map_err(|e| e.to_string())?
                     .ok_or("Recovery data index mismatch")?;
+                let _t1 = std::time::Instant::now();
                 let d = g.recovery_data(idx).map_err(|e| e.to_string())?.to_vec();
+                let _t2 = std::time::Instant::now();
                 let md5 = g.recovery_md5(idx).map_err(|e| e.to_string())?;
+                let _t3 = std::time::Instant::now();
+                FETCH_NS.with(|c| c.set(c.get() + (_t1 - _t0).as_nanos() as u64));
+                COPY_NS.with(|c| c.set(c.get() + (_t2 - _t1).as_nanos() as u64));
+                MD5_NS.with(|c| c.set(c.get() + (_t3 - _t2).as_nanos() as u64));
                 let exp = g.recovery_slices[idx];
                 let hdr = self
                     .gen
@@ -335,7 +350,9 @@ impl<'a, C: GfCtx + Clone> GenDriver<'a, C> {
                     cpos += self.out_files[rfi].packets[pkt_i].size;
                     continue;
                 }
+                let _pt = std::time::Instant::now();
                 let (idx2, data, header) = self.next_recovery_data()?;
+                PULL_NS.with(|c| c.set(c.get() + _pt.elapsed().as_nanos() as u64));
                 let idx2 = idx2;
                 if pindex != slices[idx2] {
                     return Err(format!(
@@ -358,8 +375,10 @@ impl<'a, C: GfCtx + Clone> GenDriver<'a, C> {
             // callbacks, then queue this packet group - the pull loop
             // continues while the worker does the syscalls
             self.write_queue.check()?;
+            let _wt = std::time::Instant::now();
             let (job, _n) = self.out_files[rfi].take_write_job(pkt_i, cpos)?;
             self.write_queue.submit(job)?;
+            SUBMIT_NS.with(|c| c.set(c.get() + _wt.elapsed().as_nanos() as u64));
             if let Some(i) = rec_idx {
                 self.release_recovery(i)?;
             }
@@ -489,7 +508,15 @@ impl<'a, C: GfCtx + Clone> GenDriver<'a, C> {
         self.finish(first)?;
         self.write_files(cb_progress)?;
         if perf {
-            eprintln!("[perf] write_files={:.2}s", t0.elapsed().as_secs_f64());
+            let pull = PULL_NS.with(|c| c.get()) as f64 / 1e9;
+            let sub = SUBMIT_NS.with(|c| c.get()) as f64 / 1e9;
+            let fe = FETCH_NS.with(|c| c.get()) as f64 / 1e9;
+            let cp = COPY_NS.with(|c| c.get()) as f64 / 1e9;
+            let m5 = MD5_NS.with(|c| c.get()) as f64 / 1e9;
+            eprintln!("[perf] write_files={:.2}s pull={pull:.2}s submit={sub:.2}s fetchwait={fe:.2}s copy={cp:.2}s md5wait={m5:.2}s", t0.elapsed().as_secs_f64());
+            FETCH_NS.with(|c| c.set(0)); COPY_NS.with(|c| c.set(0)); MD5_NS.with(|c| c.set(0));
+            PULL_NS.with(|c| c.set(0));
+            SUBMIT_NS.with(|c| c.set(0));
         }
         cb_progress(Progress::ChunkPassComplete(
             self.pass_num,

@@ -5,6 +5,13 @@
 //! generation pipeline lands in Phase 1f. `parpar selftest` exercises the
 //! FFI backend end-to-end (GF round-trip + hashers).
 
+// mimalloc consistently outperforms both musl's malloc (which routes big
+// allocations through mmap/munmap syscalls, re-zeroing pages every time) and
+// glibc's for this workload's large-buffer churn in the staging and output
+// paths.
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 use parpar::args::{self, EarlyExit};
 use parpar::compat;
 use parpar_backend::*;

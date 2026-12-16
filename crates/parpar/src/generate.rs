@@ -2386,6 +2386,18 @@ impl GenOpts {
         if let Some(v) = ppo.cpu_min_chunk_size {
             o.cpu_min_chunk_size = v;
         }
+        // adaptive output-hash batching: the recovery MD5 groups land in an
+        // end-clustered burst where the compute crew is idle, and lane groups
+        // hash in parallel across scoped threads - more groups mean more
+        // parallelism. memory cost scales with rec_data_size (1.5x slots), so
+        // cap the default instead of tracking core counts exactly.
+        if ppo.hash_batch_size.is_none() {
+            let threads = o
+                .num_threads
+                .map(|t| t.max(1) as usize)
+                .unwrap_or_else(crate::sysinfo::num_cpus);
+            o.hash_batch_size = (4 * threads).clamp(8, 32) as f64;
+        }
         o
     }
 }
