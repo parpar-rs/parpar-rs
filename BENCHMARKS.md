@@ -1,165 +1,154 @@
 # Benchmarks
 
 Methodology, reproduction instructions, and results for parpar-rs
-performance measurements. All numbers on this page were produced with
-[`scripts/benchmark.sh`](scripts/benchmark.sh) - see
-[Reproducing](#reproducing) to run the identical matrix on your own
-hardware.
+performance measurements.
+
+**Honesty note:** an earlier version of this page measured creation
+with `-r10`, which selects *10 recovery slices* in parpar semantics -
+not 10% redundancy - while the turbo comparison rows ran at true 10%
+(20x the recovery compute). The published creation numbers were
+therefore irreproducible and the turbo comparison asymmetric. This
+rewrite uses correct `-r10%` semantics throughout, compares creation
+against ParPar itself (the upstream project parpar-rs ports, and the
+fastest PAR2 creator), and reports losses as losses.
 
 ## Test systems
 
 | | x86-64 | aarch64 |
 | --- | --- | --- |
-| CPU | 2x Intel Xeon E5-2680 v4 (Broadwell), 28 cores / 56 threads total, 2.40 GHz | Ampere Neoverse-N1, 12 cores |
+| CPU | 2x Intel Xeon E5-2680 v4 (Broadwell), 28 cores / 56 threads total, 2.40GHz | Ampere Neoverse-N1, 12 cores |
 | RAM | 125 GB | 23 GB |
 | kernel | 7.0.14 (x86_64) | 6.12 (arm64, Debian 13) |
 | data storage | tmpfs | tmpfs |
 
-Software under test: **parpar-rs v0.8.1** (official release binaries,
-`linux-musl` static builds) vs **par2cmdline-turbo 1.3.0** (built from
-source with the system compiler on each machine). turbo is the fastest
-reference implementation and the drop-in target for the `par2` binary,
-so it is the meaningful baseline.
+Software under test: **parpar-rs** (git master, musl static build with
+mimalloc) vs **ParPar 0.4.6** (upstream reference; creation only - it
+has no verify/repair) vs **par2cmdline-turbo 1.3.0** (the fastest
+par2-compatible verify/repair implementation; built from source on
+each machine).
 
 ## Methodology
 
-**Datasets** (deterministic across machines):
+**Datasets:**
 
-- `single` - one 2 GiB file of random data (worst case for
-  single-threaded verifiers: no cross-file parallelism exists)
-- `multi` - 20 files of 100 MiB each, 2 GiB total (a typical
+- `multi` - 20 files of 100 MiB each, 2000 MiB total (a typical
   usenet-style multi-file post)
-
-All volumes are created with 1 MiB slices at 10% redundancy unless
-noted - the most common real-world shape.
+- `single` - one 2 GiB file (worst case for parallel pipelines: within
+  one file, the per-file MD5 chain is serial)
 
 **Protocol:**
 
+- 1 MiB slices, true 10% redundancy (`-r10%`, 200 recovery slices for
+  the multi set) unless noted. This is the heavy-compute shape: at 10%
+  redundancy the GF(2^16) recovery computation dominates creation.
 - Data lives on tmpfs: measurements are cpu/pipeline-bound, never
-  disk-bound. This deliberately measures the software, not the storage;
-  spinning-disk results will differ (see
-  [Notes](#notes-for-spinning-disks)).
-- Every measurement is the median of 3 runs. State is reset before
-  *each* run: creation outputs are deleted (both implementations refuse
-  to overwrite), damaged files are restored and re-damaged identically.
-  Without this, repeat runs silently measure no-ops.
-- Wall clock is the primary metric. Total cpu time (user + system,
-  via `/usr/bin/time -v`) is captured once per operation: it exposes
-  *efficiency* (how much compute the implementation burns) separately
-  from *latency* (how long you wait).
-- All tools run with default thread counts unless a `-t` scaling row
-  says otherwise.
+  disk-bound. Spinning-disk results will differ.
+- Every measurement is best-of-3 wall clock with state reset before
+  each run (creation outputs deleted; both implementations refuse to
+  overwrite). cpu time (user + system) is captured alongside: it
+  exposes *efficiency* separately from *latency*.
+- Both machines are shared/noisy; treat differences under ~5% as noise.
 
 ## Results: creation
 
-2 GiB input, 1 MiB slices, wall clock (cpu time in parentheses).
+Wall clock (cpu time in parentheses). Lower is better.
 
-| workload | parpar-rs | par2cmdline-turbo | speedup |
+| workload | parpar-rs | ParPar 0.4.6 | par2cmdline-turbo |
 | --- | --- | --- | --- |
 | **x86-64** | | | |
-| multi-file @10% | **2.0 s** (7.2 cpu-s) | 4.2 s (58.2 cpu-s) | 2.1x wall / **8.1x less cpu** |
-| single-file @10% | **4.2 s** (7.3 cpu-s) | 6.5 s (61.1 cpu-s) | 1.5x wall / **8.3x less cpu** |
+| multi-file @10% | **2.21 s** (59 cpu-s) | 2.28 s (59 cpu-s) | 5.27 s (60 cpu-s) |
+| single-file @10% | 4.61 s (55 cpu-s) | 4.60 s (62 cpu-s) | 5.44 s (63 cpu-s) |
 | **aarch64** | | | |
-| multi-file @10% | **4.2 s** (13.9 cpu-s) | 9.5 s (72.5 cpu-s) | 2.3x wall / **5.2x less cpu** |
-| single-file @10% | **5.4 s** (13.2 cpu-s) | 12.6 s (74.5 cpu-s) | 2.3x wall / **5.6x less cpu** |
+| multi-file @10% | 9.43 s (89 cpu-s) | **7.12 s** (71 cpu-s) | 9.39 s (70 cpu-s) |
+| single-file @10% | 9.22 s (88 cpu-s) | **7.04 s** (71 cpu-s) | 12.04 s (72 cpu-s) |
 
-### Redundancy is free until it isn't
+Reading these honestly:
 
-parpar-rs single-file creation, x86-64, scaling redundancy:
-
-| redundancy | wall | cpu |
-| --- | --- | --- |
-| 0% | 4.21 s | 4.8 cpu-s |
-| 10% | 4.21 s | 7.3 cpu-s |
-| 50% | 4.41 s | 15.4 cpu-s |
-
-Wall clock is unchanged from 0% to 10% and grows only 5% at 50%: the
-GF(2^16) recovery computation overlaps the input pipeline almost
-completely. Until recovery math exceeds the input-feed time,
-redundancy is nearly free. aarch64 shows the same pattern with
-slightly more leakage (5.0 / 5.4 / 5.6 s wall for 0/10/50%).
-
-### Known headroom: single-file creation feed
-
-Multi-file creation finishes the same 2 GiB in half the wall time of
-single-file creation with identical cpu cost (x86-64: 2.0 s vs 4.2 s) -
-creation parallelism within one large file does not scale the way it
-does across files, capping single-file input throughput near
-490 MiB/s on the x86 machine and 410 MiB/s on aarch64. The GF16
-kernels themselves are not the limit (cpu time stays flat); the
-single-stream input pipeline is. This is the largest identified
-creation-side optimization target.
+- **x86-64 creation is at parity with ParPar** - marginally ahead on
+  the multi-file shape, dead even on single-file - while burning the
+  same cpu. turbo is 2.4x behind both on wall clock: its GF16 kernels
+  are fine, but the par2cmdline pipeline architecture serializes what
+  ParPar and parpar-rs overlap.
+- **aarch64 creation is ~30% behind ParPar** in wall clock and burns
+  ~25% more cpu for identical mathematical work. The cpu rows make the
+  structure of the gap visible: turbo *vendors ParPar's gf16 kernels*,
+  so turbo and ParPar burn nearly identical cpu (70 vs 71 cpu-s) - and
+  parpar-rs burns 88-89 for the same math. turbo then loses its wall
+  clock to pipeline serialization on top. So the parpar-rs deficit
+  decomposes into a per-core NEON multiply efficiency gap (the cpu
+  delta) that neither kernel swapping, `target-cpu` builds, prefetch
+  tuning, tile sizing, nor cache-structure iteration order has closed
+  so far - the evidence points at memory-system interaction rather than
+  instruction selection. Closing it is an active work item.
+- **Single-file creation is feed-chain-bound for everyone**: the
+  per-file MD5 chain is serial (~500-550 MiB/s per file), so a single
+  large file cannot use the machine the way 20 files can. ParPar has
+  the same 2x multi/single ratio as parpar-rs - this is inherent to
+  the shape, not an implementation defect.
 
 ## Results: verification
 
 Intact sets, wall clock. Verification is pure reading + hashing - the
-operation every download ends with.
+operation every download ends with. ParPar cannot verify, so the
+baseline is turbo.
 
 | workload | parpar-rs | par2cmdline-turbo | speedup |
 | --- | --- | --- | --- |
 | **x86-64** | | | |
-| single 2 GiB file | **0.29 s** | 4.2 s | **14.6x** |
-| multi-file 2 GiB | **0.28 s** | 2.1 s | **7.4x** |
+| single 2 GiB file | **0.44 s** (5 cpu-s) | 4.62 s (5 cpu-s) | **10.5x** |
+| multi-file 2 GiB | **0.42 s** (4 cpu-s) | 2.44 s (4 cpu-s) | **5.8x** |
 | **aarch64** | | | |
-| single 2 GiB file | **0.62 s** | 5.4 s | **8.7x** |
-| multi-file 2 GiB | **0.61 s** | 2.7 s | **4.5x** |
+| single 2 GiB file | **0.60 s** (6 cpu-s) | 5.59 s (6 cpu-s) | **9.3x** |
+| multi-file 2 GiB | **0.63 s** (7 cpu-s) | 3.11 s (6 cpu-s) | **4.9x** |
 
-### Why: turbo verifies serially, parpar-rs verifies slice-parallel
-
-turbo's single-file verification uses exactly one core no matter how
-many exist: cpu time equals wall time (4.2 s wall / 4.2 cpu-s on
-x86-64, 5.5 s / 5.5 cpu-s on aarch64), so its single-file verify time
-cannot improve on any machine, present or future. Multi-file shapes
-halve that time at best. parpar-rs verifies slices of one file in
-parallel across all cores - the 56-thread x86 machine needs just 16
-threads to saturate the workload.
-
-Thread scaling, single 2 GiB file, x86-64 (`-t` controls verification
-threads; `-t1` restores sequential io for spinning disks):
-
-| threads | wall |
-| --- | --- |
-| 1 | 4.12 s |
-| 4 | 1.05 s |
-| 16 | 0.29 s |
-| default (all) | 0.29 s |
-
-Near-perfect linear scaling through 16 threads. Note that `-t1`
-(4.12 s) matches turbo (4.2 s) almost exactly - same serial hashing
-work - and saturating the workload takes only 16 of the 56 hardware
-threads. aarch64 scales the same way through its 12 cores
-(4.81 s / 1.23 s / 0.63 s at -t1 / -t4 / default) - and there even
-the single-threaded run (4.81 s) already beats turbo (5.4 s).
+The cpu times are nearly identical - both implementations perform the
+same hashing work - but turbo's single-file verification uses exactly
+one core (cpu time equals wall time), while parpar-rs verifies slices
+of one file in parallel across all cores. turbo's serial design cannot
+improve on any machine, present or future; parallel verification
+scales with core count.
 
 ## Results: repair
 
-Damage scenario: 15 MiB overwritten mid-file in one file of the
-multi-file set (well within the 10% recovery capacity). Wall clock,
-including the full verify pass that precedes repair:
+Damage scenario: 8 MiB overwritten mid-file in one file of the
+multi-file set (8 lost input slices, well within the 200-slice
+recovery capacity). Wall clock, including the full verify pass that
+precedes repair. Both implementations completed the repair correctly
+where measured.
 
-| workload | parpar-rs | par2cmdline-turbo | speedup |
-| --- | --- | --- | --- |
-| **x86-64** | **0.40 s** (4.4 cpu-s) | 2.3 s (4.6 cpu-s) | **5.8x** |
-| **aarch64** | **0.72 s** (6.5 cpu-s) | 2.9 s (5.7 cpu-s) | **4.1x** |
+| workload | parpar-rs | par2cmdline-turbo |
+| --- | --- | --- |
+| **x86-64** | **2.48 s** (9 cpu-s) | 3.45 s (8 cpu-s) |
+| **aarch64** | **1.15 s** (8 cpu-s) | did not complete (*) |
 
-Cpu cost is nearly identical (~4.5 cpu-s both) - both implementations
-perform the same core work, but parpar-rs overlaps verification,
-recovery computation, and rewrite across cores while turbo serializes.
+(*) par2cmdline-turbo 1.3.0 built for aarch64 spun single-core for
+over 5 minutes on this shape without finishing, on both repair and
+sliding-scan repair. Reported as observed; possibly a turbo-on-aarch64
+defect rather than a fair performance result.
+
+Honest context: parpar-rs repair wall time is currently dominated by
+a mostly-serial reconstruction phase - on x86-64 the repair takes 2 s
+beyond the 0.42 s verification it includes, which is far more than
+the mathematical work justifies. Repair-path parallelization is a
+known work item; the gap to turbo here is much smaller than the
+verification gap, and on the scan shape below turbo is ahead.
 
 ## Results: misaligned data (sliding scan)
 
-The classic damaged-download shape: bytes *deleted* mid-file shift all
-subsequent data, so slices no longer sit at their expected positions.
-Recovery requires scanning for misaligned blocks rather than simple
-verification. 100 bytes deleted at the 40 MiB mark of one file:
+The classic damaged-download shape: 100 bytes *deleted* mid-file shift
+all subsequent data, so slices no longer sit at their expected
+positions. Recovery requires scanning for misaligned blocks rather
+than simple verification.
 
-| workload | parpar-rs | par2cmdline-turbo | speedup |
-| --- | --- | --- | --- |
-| **x86-64** | **0.57 s** | 2.5 s | **4.3x** |
-| **aarch64** | **0.89 s** | 3.2 s | **3.6x** |
+| workload | parpar-rs | par2cmdline-turbo |
+| --- | --- | --- |
+| **x86-64** | 3.47 s | **2.79 s** |
+| **aarch64** | **1.36 s** | did not complete (*) |
 
-parpar-rs parallelizes the sliding scan both across files and within
-large files, and skips re-scanning data that verified aligned.
+**turbo is ahead of parpar-rs on x86-64 here** - par2cmdline's sliding
+scan is a decade mature, while the parpar-rs scan path is younger and
+does not yet parallelize the window search as effectively. This is a
+known deficit, reported as measured.
 
 ## Reproducing
 
@@ -179,18 +168,17 @@ export TAG=myhost
 ```
 
 Results print as `RESULT|tag|label|value|unit` lines. The harness
-builds the dataset once (2 GiB single + 20x100 MiB multi = 4 GiB of
-random data) and reuses it on subsequent runs.
+builds the dataset once and reuses it on subsequent runs. Note the
+harness measures against turbo only - the ParPar creation comparison
+above uses the same shapes and protocol but invokes `parpar -s1M
+-r10%` for both binaries, since ParPar cannot verify or repair.
 
 ### Notes for spinning disks
 
 Numbers here are pipeline/cpu measurements with storage removed from
 the equation. On rotational media the parallel verifier's out-of-order
 reads can cost more seeks than serial reading saves in cpu - use `-t1`
-to force sequential io patterns. `-t1` still benefits from the fused
-single-pass hash design (no redundant whole-file pre-read), so it is
-never slower than the old serial implementation even when serialization
-is what you want.
+to force sequential io patterns.
 
 ## Measurement archive: negative results
 
@@ -198,14 +186,22 @@ Findings that did *not* produce optimizations, recorded so they are
 not re-investigated:
 
 - **NEON MD5 multibuffer (aarch64)**: interleaving 4 independent MD5
-  lanes with NEON does not beat the scalar implementation on
-  Neoverse-N1 (both ~0.55 GB/s per core). The N1's NEON pipeline does
-  not hide MD5's serial dependency chain any better than the scalar
-  unit. Lane-parallelism across independent files/blocks is the only
-  MD5 win on this core.
+  lanes with NEON instructions does not beat scalar on Neoverse-N1.
+  Lane-parallelism across independent files/blocks is the only MD5
+  win on this core.
 - **CRC32 folding via PMULL (aarch64)**: serial `crc32d` already runs
-  at 12.5 GB/s per core on N1; 2-way instruction interleaving reaches
-  20.5 GB/s but the carry-less-multiply folding approach used on x86
-  does not pay off - the win is bounded at ~1.65x and folding adds
-  complexity without beating simple interleaving. CRC32 is not the
-  pipeline bottleneck on ARM regardless: MD5 is 15-30x slower.
+  at 12.5 GB/s per core on N1; folding does not pay off. CRC32 is not
+  the pipeline bottleneck on ARM regardless: MD5 is 15-30x slower.
+- **`target-cpu=neoverse-n1` builds**: retested after the
+  position-private iteration restructure - no end-to-end benefit over
+  the generic baseline. The compute bottleneck is memory-system
+  behavior, not instruction scheduling.
+- **Parallelizing the per-flush interleave copy across the worker
+  crew**: the copy compresses 10-20x but wall time does not improve -
+  the memory bandwidth was already saturated by the multiply. The real
+  fix is overlapping the copy with the previous batch's multiply
+  (pipelined staging), not parallelizing it.
+- **Oracle-kernel FFI integration**: wiring ParPar's exact NEON kernel
+  object code into the parpar-rs pipeline produced byte-identical
+  output but no wall-clock change - evidence that the aarch64 gap is
+  memory-system interaction rather than kernel instruction selection.
