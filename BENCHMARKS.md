@@ -7,10 +7,16 @@ performance measurements.
 with `-r10`, which selects *10 recovery slices* in parpar semantics -
 not 10% redundancy - while the turbo comparison rows ran at true 10%
 (20x the recovery compute). The published creation numbers were
-therefore irreproducible and the turbo comparison asymmetric. This
-rewrite uses correct `-r10%` semantics throughout, compares creation
-against ParPar itself (the upstream project parpar-rs ports, and the
-fastest PAR2 creator), and reports losses as losses.
+therefore irreproducible and the turbo comparison asymmetric.
+Separately, the repair measurements kept backup copies of the damaged
+files inside the scan directory, so the verifier found the "destroyed"
+slices in the backups and the measured repair was copying, not
+reconstruction. This rewrite uses correct `-r10%` semantics throughout,
+measures repair with pristine copies re-damaged from scratch for every
+run (backups live outside the scan tree), compares creation against
+ParPar itself (the upstream project parpar-rs ports, and the fastest
+PAR2 creator), compares verify/repair against par2cmdline-turbo 1.5.0,
+and reports losses as losses.
 
 ## Test systems
 
@@ -23,7 +29,7 @@ fastest PAR2 creator), and reports losses as losses.
 
 Software under test: **parpar-rs** (git master, musl static build with
 mimalloc) vs **ParPar 0.4.6** (upstream reference; creation only - it
-has no verify/repair) vs **par2cmdline-turbo 1.3.0** (the fastest
+has no verify/repair) vs **par2cmdline-turbo 1.5.0** (the fastest
 par2-compatible verify/repair implementation; built from source on
 each machine).
 
@@ -95,11 +101,11 @@ baseline is turbo.
 | workload | parpar-rs | par2cmdline-turbo | speedup |
 | --- | --- | --- | --- |
 | **x86-64** | | | |
-| single 2 GiB file | **0.44 s** (5 cpu-s) | 4.62 s (5 cpu-s) | **10.5x** |
-| multi-file 2 GiB | **0.42 s** (4 cpu-s) | 2.44 s (4 cpu-s) | **5.8x** |
+| single 2 GiB file | **0.44 s** (5 cpu-s) | 4.56 s (5 cpu-s) | **10.4x** |
+| multi-file 2 GiB | **0.43 s** (5 cpu-s) | 2.44 s (5 cpu-s) | **5.7x** |
 | **aarch64** | | | |
-| single 2 GiB file | **0.60 s** (6 cpu-s) | 5.59 s (6 cpu-s) | **9.3x** |
-| multi-file 2 GiB | **0.63 s** (7 cpu-s) | 3.11 s (6 cpu-s) | **4.9x** |
+| single 2 GiB file | **0.60 s** (6 cpu-s) | 5.71 s (6 cpu-s) | **9.5x** |
+| multi-file 2 GiB | **0.61 s** (6 cpu-s) | 3.12 s (6 cpu-s) | **5.1x** |
 
 The cpu times are nearly identical - both implementations perform the
 same hashing work - but turbo's single-file verification uses exactly
@@ -110,52 +116,56 @@ scales with core count.
 
 ## Results: repair
 
-Damage scenario: 8 MiB overwritten mid-file in one file of the
-multi-file set (8 lost input slices, well within the 200-slice
-recovery capacity). Wall clock, including the full verify pass that
-precedes repair. Both implementations completed the repair correctly
-where measured.
+Damage scenario: 8 MiB overwritten with random data mid-file in one
+file of the multi-file set (8 lost input slices, well within the
+200-slice recovery capacity). The damage is re-applied fresh from
+pristine sources before every run, and no copies of the originals
+exist inside the scan tree - so the damaged slices can only be
+recovered by GF(2^16) reconstruction, not copied. Wall clock for the
+full repair invocation, including the verify pass that precedes it.
+Both implementations restored every file byte-identically.
 
-| workload | parpar-rs | par2cmdline-turbo |
-| --- | --- | --- |
-| **x86-64** | **2.48 s** (9 cpu-s) | 3.45 s (8 cpu-s) |
-| **aarch64** | **1.15 s** (8 cpu-s) | did not complete (*) |
+| workload | parpar-rs | par2cmdline-turbo | speedup |
+| --- | --- | --- | --- |
+| **x86-64** | **1.43 s** (14 cpu-s) | 3.41 s (8 cpu-s) | **2.4x** |
+| **aarch64** | **2.84 s** (16 cpu-s) | 5.15 s (12 cpu-s) | **1.8x** |
 
-(*) par2cmdline-turbo 1.3.0 built for aarch64 spun single-core for
-over 5 minutes on this shape without finishing, on both repair and
-sliding-scan repair. Reported as observed; possibly a turbo-on-aarch64
-defect rather than a fair performance result.
-
-Honest context: parpar-rs repair wall time is currently dominated by
-a mostly-serial reconstruction phase - on x86-64 the repair takes 2 s
-beyond the 0.42 s verification it includes, which is far more than
-the mathematical work justifies. Repair-path parallelization is a
-known work item; the gap to turbo here is much smaller than the
-verification gap, and on the scan shape below turbo is ahead.
+Structure of the win: verification contributes only ~0.4-0.6 s of the
+wall clock. Reconstruction feeds all 2000 input slices (2 GiB) to the
+recovery engine through a pool of parallel reader threads, and the
+multiply itself runs across the full crew - par2cmdline's repair path
+is largely serial in both phases. The higher cpu time is the price of
+that parallelism (memory-stalled cores still burn cpu); on the noisy
+shared aarch64 box the wall-clock margin is the more meaningful
+number.
 
 ## Results: misaligned data (sliding scan)
 
-The classic damaged-download shape: 100 bytes *deleted* mid-file shift
-all subsequent data, so slices no longer sit at their expected
-positions. Recovery requires scanning for misaligned blocks rather
-than simple verification.
+The damaged-download shape: a 7.5 MiB region cut out mid-file
+shifts all subsequent data to misaligned positions - 7 slices lost
+entirely, ~50 displaced but recoverable. Recovery requires scanning
+for misaligned blocks (the sliding CRC scan) plus reconstruction of
+the missing slices. Same measurement protocol as repair.
 
-| workload | parpar-rs | par2cmdline-turbo |
-| --- | --- | --- |
-| **x86-64** | 3.47 s | **2.79 s** |
-| **aarch64** | **1.36 s** | did not complete (*) |
+| workload | parpar-rs | par2cmdline-turbo | speedup |
+| --- | --- | --- | --- |
+| **x86-64** | **1.56 s** (14 cpu-s) | 3.28 s (8 cpu-s) | **2.1x** |
+| **aarch64** | **2.91 s** (16 cpu-s) | 4.84 s (11 cpu-s) | **1.7x** |
 
-**turbo is ahead of parpar-rs on x86-64 here** - par2cmdline's sliding
-scan is a decade mature, while the parpar-rs scan path is younger and
-does not yet parallelize the window search as effectively. This is a
-known deficit, reported as measured.
+An earlier measurement of this shape had turbo *ahead* on x86-64 -
+that result measured a degenerate dataset whose test files were
+byte-identical copies of each other, so "missing" slices were found
+in place in neighboring files and the scan never actually ran. With
+independent random file contents the scan does its real work, and
+parpar-rs's segment-parallel scan plus parallel reconstruction is
+ahead on both architectures.
 
 ## Reproducing
 
 ```sh
 # 1. get the binaries under test
 #    parpar-rs: release tarball or cargo install parpar
-#    turbo:     build par2cmdline-turbo 1.3.0 from source
+#    turbo:     build par2cmdline-turbo 1.5.0 from source
 
 # 2. on a machine with a tmpfs large enough for ~8 GiB:
 export WORKDIR=/tmp/bench          # must be tmpfs for comparable results
