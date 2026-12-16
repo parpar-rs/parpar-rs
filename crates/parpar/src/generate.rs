@@ -1489,6 +1489,7 @@ impl<C: GfCtx> Par2Gen<C> {
             chunk_size: o.loop_tile_size as u32,
             slice_offset: 0,
             slice_size: 0,
+            flush_threads: 0,
         };
         // JS arithmetic here is plain f64: an undefined ratio yields NaN
         // slice sizes/offsets (the layout JS later crashes on in gf_init).

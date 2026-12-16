@@ -178,6 +178,7 @@ struct Worker {
     current_slice_size: u64,
     input_batchsize: u32,
     chunk_size: u32,
+    flush_threads: u32,
 }
 
 /// Multiply-loop tile resolution (also `GfInfo.chunk_size`): user
@@ -695,6 +696,11 @@ impl Worker {
         // The tail flush runs once the feed is done and gets everything.
         let nthreads = if tail {
             nthreads
+        } else if self.flush_threads > 0 {
+            // caller-declared compute-heavy shape (reconstruction): the
+            // feed is cheap reads and the multiply is the bottleneck, so
+            // the creation-tuned output-count cap must not strangle it
+            nthreads.min(self.flush_threads as usize)
         } else {
             nthreads.min((nouts / 6 + 1).max(1))
         };
@@ -1067,7 +1073,7 @@ impl NativeGfProc {
         cpu: Option<&CpuSpec>,
         staging_areas: i32,
     ) -> Result<Self> {
-        let (batchsize, minbatch, chunk, off, sz) = match cpu {
+        let (batchsize, minbatch, chunk, off, sz, flushcap) = match cpu {
             Some(c) => (
                 c.input_batchsize.max(1),
                 c.input_minbatchsize,
@@ -1078,8 +1084,9 @@ impl NativeGfProc {
                 } else {
                     slice_size
                 },
+                c.flush_threads,
             ),
-            None => (1, 1, 0, 0, slice_size),
+            None => (1, 1, 0, 0, slice_size, 0),
         };
         // pick_explicit: unsupported/unimplemented methods error like the
         // C++ proc init rather than silently falling back
@@ -1131,6 +1138,7 @@ impl NativeGfProc {
             current_slice_size: sz,
             input_batchsize: batchsize,
             chunk_size: chunk,
+            flush_threads: flushcap,
         };
         let worker = std::thread::spawn(move || {
             // a panic inside the loop must still flag the worker dead -
@@ -1332,7 +1340,16 @@ impl NativeGfProc {
         }));
         let mut pack_txs = Vec::new();
         let mut pack_threads = Vec::new();
-        for _ in 0..2 {
+        // pack threads must cover both creation (feed-rate-limited) and
+        // repair reconstruction (bandwidth-limited, no feed chain): two
+        // threads saturate neither. scale with cores, capped - packing is
+        // memcpy-bound and additional threads stop paying off well before
+        // the machine is exhausted
+        let npack = std::thread::available_parallelism()
+            .map(|n| n.get())
+            .unwrap_or(2)
+            .clamp(2, 8);
+        for _ in 0..npack {
             let (ptx, prx) = channel::<PackJob>();
             let pk_kernel = kernel.clone();
             let pk_shared = shared.clone();
@@ -1804,6 +1821,7 @@ mod tests {
             chunk_size: 0,
             slice_offset: 0,
             slice_size: 0,
+            flush_threads: 0,
         };
         let mut p = NativeGfProc::new(0, q.clone(), 64, Some(&cpu), 2).unwrap();
         p.set_recovery_slices(None, 3).unwrap();
@@ -1846,6 +1864,7 @@ mod tests {
             chunk_size: 0,
             slice_offset: 0,
             slice_size: 0,
+            flush_threads: 0,
         };
         let words = 32usize; // 64 bytes, some values triggering reduction
         let mut p = NativeGfProc::new(0, q.clone(), 64, Some(&cpu), 2).unwrap();
@@ -1924,6 +1943,7 @@ mod tests {
             chunk_size: 0,
             slice_offset: 0,
             slice_size: 0,
+            flush_threads: 0,
         };
         let mut p = NativeGfProc::new(0, q.clone(), 64, Some(&cpu), 2).unwrap();
         p.set_recovery_slices(None, 3).unwrap();
@@ -1951,6 +1971,7 @@ mod tests {
             chunk_size: 0,
             slice_offset: 0,
             slice_size: 0,
+            flush_threads: 0,
         };
         let mk = || NativeGfProc::new(0, q.clone(), 64, Some(&cpu), 2).unwrap();
 
@@ -1987,6 +2008,7 @@ mod tests {
             chunk_size: 0,
             slice_offset: 0,
             slice_size: 0,
+            flush_threads: 0,
         };
         let mut p = NativeGfProc::new(0, q.clone(), 64, Some(&cpu), 2).unwrap();
         p.set_recovery_slices(None, 3).unwrap();
@@ -2019,6 +2041,7 @@ mod tests {
             chunk_size: 0,
             slice_offset: 0,
             slice_size: 0,
+            flush_threads: 0,
         };
         let mut p = NativeGfProc::new(0, q.clone(), 64, Some(&cpu), 2).unwrap();
         p.set_recovery_slices(None, 2).unwrap();
@@ -2078,6 +2101,7 @@ mod tests {
             chunk_size: 0,
             slice_offset: 0,
             slice_size: 0,
+            flush_threads: 0,
         };
         let mut p = NativeGfProc::new(0, q.clone(), 64, Some(&cpu), 2).unwrap();
         p.set_recovery_slices(None, 3).unwrap();

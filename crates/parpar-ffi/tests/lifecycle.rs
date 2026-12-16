@@ -18,6 +18,7 @@ fn cpu_default() -> CpuSpec {
         chunk_size: 0,
         slice_offset: 0,
         slice_size: 0,
+        flush_threads: 0,
     }
 }
 
