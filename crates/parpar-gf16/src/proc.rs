@@ -70,6 +70,15 @@ fn cksum_update(mut c: u64, data: &[u8]) -> u64 {
     c
 }
 
+fn output_cksums_disabled() -> bool {
+    static DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DISABLED.get_or_init(|| {
+        std::env::var("PARPAR_NO_CKSUM")
+            .map(|v| v != "0")
+            .unwrap_or(false)
+    })
+}
+
 /// Caller/worker shared configuration: caller methods validate against
 /// atomics while the worker owns the compute state. Config mutations go
 /// through the command channel so the worker sees them in FIFO order.
@@ -1742,6 +1751,10 @@ impl Worker {
     }
 
     fn finalize_cksums(&mut self, kernel: &dyn GfKernel) {
+        if output_cksums_disabled() {
+            self.output_cksum.clear();
+            return;
+        }
         let len = self.aligned_size(kernel);
         self.output_cksum = (0..self.exponents.len())
             .map(|o| {
