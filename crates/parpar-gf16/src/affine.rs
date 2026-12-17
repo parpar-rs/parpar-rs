@@ -98,7 +98,7 @@ fn muladd_scalar_1x(dst: &mut [u8], src: &[u8], coeff: u16, add: bool, plane: us
 
 macro_rules! affine1x {
     ($modn:ident, $name:ident, $id:expr, $nm:literal, $blk:expr, $plane:expr, $modp:ident,
-     $load:ident, $store:ident, $xor:ident, $aff:ident, $set1q:ident, $acc3:expr, $feat:literal) => {
+     $load:ident, $store:ident, $xor:ident, $aff:ident, $set1q:ident, $acc3:expr, $fuse:expr, $feat:literal) => {
         mod $modn {
             use super::*;
             pub struct $name;
@@ -251,9 +251,11 @@ macro_rules! affine1x {
                 }
             }
 
-            /// C++ fuses at most 6 sources per register-resident pass over
-            /// the tile; wider groups run successive <=6-input passes.
-            const PACK_FUSE: usize = 6;
+            /// C++ fuses 6 sources per register-resident pass on avx512
+            /// (4 matrix vectors per input in a 32-entry zmm file) but
+            /// only 3 on avx2/gfni (16 ymm/xmm registers); wider groups
+            /// run successive <=PACK_FUSE-input passes.
+            const PACK_FUSE: usize = $fuse;
 
             #[target_feature(enable = $feat)]
             unsafe fn muladd_multi_packed_run(
@@ -395,6 +397,7 @@ affine1x!(
     _mm_gf2p8affine_epi64_epi8,
     _mm_set1_epi64x,
     |a: __m128i, b: __m128i, c: __m128i| _mm_xor_si128(_mm_xor_si128(a, b), c),
+    3,
     "gfni,ssse3"
 );
 affine1x!(
@@ -411,6 +414,7 @@ affine1x!(
     _mm256_gf2p8affine_epi64_epi8,
     _mm256_set1_epi64x,
     |a: __m256i, b: __m256i, c: __m256i| _mm256_xor_si256(_mm256_xor_si256(a, b), c),
+    3,
     "gfni,avx2"
 );
 affine1x!(
@@ -427,6 +431,7 @@ affine1x!(
     _mm512_gf2p8affine_epi64_epi8,
     _mm512_set1_epi64,
     |a: __m512i, b: __m512i, c: __m512i| _mm512_ternarylogic_epi64(a, b, c, 0x96),
+    6,
     "gfni,avx512f,avx512bw"
 );
 

@@ -67,9 +67,10 @@ unsafe fn make_tables(coeff: u16) -> Tables {
     }
 }
 
+/// c*src for one packed block, as (lo-plane, hi-plane) vectors.
 #[inline]
 #[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
-unsafe fn muladd_block(dst: *mut u8, src: *const u8, t: &Tables, add: bool) {
+unsafe fn mul_plane(src: *const u8, t: &Tables) -> (__m512i, __m512i) {
     let ta = _mm512_loadu_si512(src as _); // hi bytes
     let tb = _mm512_loadu_si512(src.add(64) as _); // lo bytes
 
@@ -90,7 +91,13 @@ unsafe fn muladd_block(dst: *mut u8, src: *const u8, t: &Tables, add: bool) {
     tph = _mm512_xor_si512(tph, _mm512_permutexvar_epi8(idx1, t.hi[1]));
     tpl = _mm512_xor_si512(tpl, _mm512_permutexvar_epi8(idx2, t.lo[2]));
     tph = _mm512_xor_si512(tph, _mm512_permutexvar_epi8(idx2, t.hi[2]));
+    (tpl, tph)
+}
 
+#[inline]
+#[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
+unsafe fn muladd_block(dst: *mut u8, src: *const u8, t: &Tables, add: bool) {
+    let (mut tpl, mut tph) = mul_plane(src, t);
     if add {
         tpl = _mm512_xor_si512(tpl, _mm512_loadu_si512(dst.add(64) as _));
         tph = _mm512_xor_si512(tph, _mm512_loadu_si512(dst as _));
@@ -141,6 +148,110 @@ unsafe fn muladd_run(dst: &mut [u8], src: &[u8], coeff: u16, add: bool) {
     }
 }
 
+// C++ gf16_shuffle_muladd_x_vbmi fuses up to 4 sources per dst sweep:
+// 6 vpermb table registers per input x 4 = 24 of the 32-entry zmm file.
+#[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
+unsafe fn muladd_packed_pass<const N: usize>(
+    dst: &mut [u8],
+    region: &[u8],
+    interleave: usize,
+    coeffs: &[u16],
+    pf_dst: *const u8,
+    pf_in: *const u8,
+) {
+    let stride = interleave * BLK;
+    let c = |k: usize| -> u16 {
+        if k < N {
+            coeffs[k]
+        } else {
+            0
+        }
+    };
+    let t0 = (c(0) != 0).then(|| make_tables(c(0)));
+    let t1 = (c(1) != 0).then(|| make_tables(c(1)));
+    let t2 = (c(2) != 0).then(|| make_tables(c(2)));
+    let t3 = (c(3) != 0).then(|| make_tables(c(3)));
+    let nblocks = dst.len() / BLK;
+    let dptr = dst.as_mut_ptr();
+    let rbase = region.as_ptr();
+    for b in 0..nblocks {
+        let off = b * stride;
+        if !pf_dst.is_null() {
+            _mm_prefetch::<_MM_HINT_ET0>(pf_dst.add(b * BLK) as _);
+        }
+        if !pf_in.is_null() {
+            _mm_prefetch::<_MM_HINT_T0>(pf_in.add(off) as _);
+        }
+        let dp = dptr.add(b * BLK);
+        let mut tph = _mm512_loadu_si512(dp as _);
+        let mut tpl = _mm512_loadu_si512(dp.add(64) as _);
+        if let Some(t) = &t0 {
+            let (pl, ph) = mul_plane(rbase.add(off), t);
+            tpl = _mm512_xor_si512(tpl, pl);
+            tph = _mm512_xor_si512(tph, ph);
+        }
+        if let Some(t) = &t1 {
+            let (pl, ph) = mul_plane(rbase.add(off + BLK), t);
+            tpl = _mm512_xor_si512(tpl, pl);
+            tph = _mm512_xor_si512(tph, ph);
+        }
+        if let Some(t) = &t2 {
+            let (pl, ph) = mul_plane(rbase.add(off + 2 * BLK), t);
+            tpl = _mm512_xor_si512(tpl, pl);
+            tph = _mm512_xor_si512(tph, ph);
+        }
+        if let Some(t) = &t3 {
+            let (pl, ph) = mul_plane(rbase.add(off + 3 * BLK), t);
+            tpl = _mm512_xor_si512(tpl, pl);
+            tph = _mm512_xor_si512(tph, ph);
+        }
+        _mm512_storeu_si512(dp as _, tph);
+        _mm512_storeu_si512(dp.add(64) as _, tpl);
+    }
+    let i = nblocks * BLK;
+    if i < dst.len() {
+        // scalar tail: gather each lane's interleaved tail block
+        let rem = dst.len() - i;
+        let off = nblocks * stride;
+        for (k, &ck) in coeffs.iter().enumerate().take(interleave.min(N)) {
+            if ck == 0 {
+                continue;
+            }
+            let mut tail = [0u8; BLK];
+            let lo = off + k * BLK;
+            tail[..rem.min(BLK)].copy_from_slice(&region[lo..lo + rem.min(BLK)]);
+            crate::shuffle_avx512::muladd_scalar(&mut dst[i..], &tail[..BLK], ck, true);
+        }
+    }
+}
+
+#[target_feature(enable = "avx512f,avx512bw,avx512vbmi")]
+unsafe fn muladd_packed_run(
+    dst: &mut [u8],
+    region: &[u8],
+    interleave: usize,
+    coeffs: &[u16],
+    pf_dst: *const u8,
+    pf_in: *const u8,
+) {
+    let n = coeffs.len().min(interleave);
+    let mut lane = 0usize;
+    while lane < n {
+        let w = (n - lane).min(4);
+        let mut sub = [0u16; 4];
+        sub[..w].copy_from_slice(&coeffs[lane..lane + w]);
+        // shift the lane window into a group-local region view
+        let r = &region[lane * BLK..];
+        match w {
+            1 => muladd_packed_pass::<1>(dst, r, interleave, &sub[..1], pf_dst, pf_in),
+            2 => muladd_packed_pass::<2>(dst, r, interleave, &sub[..2], pf_dst, pf_in),
+            3 => muladd_packed_pass::<3>(dst, r, interleave, &sub[..3], pf_dst, pf_in),
+            _ => muladd_packed_pass::<4>(dst, r, interleave, &sub[..4], pf_dst, pf_in),
+        }
+        lane += w;
+    }
+}
+
 impl GfKernel for ShuffleVbmi {
     fn id(&self) -> i32 {
         14 // GF16_SHUFFLE_VBMI
@@ -172,6 +283,40 @@ impl GfKernel for ShuffleVbmi {
 
     fn mul(&self, dst: &mut [u8], src: &[u8], coeff: u16) {
         unsafe { muladd_run(dst, src, coeff, false) }
+    }
+
+    fn supports_packed(&self) -> bool {
+        true
+    }
+
+    /// Groups of 4 keep each fused pass inside the zmm register file
+    /// (6 vpermb tables per input) - C++ packs 4 sources per sweep here.
+    fn packed_interleave(&self) -> usize {
+        4
+    }
+
+    fn muladd_multi_packed(
+        &self,
+        dst: &mut [u8],
+        region: &[u8],
+        interleave: usize,
+        coeffs: &[u16],
+    ) {
+        unsafe {
+            muladd_packed_run(dst, region, interleave, coeffs, std::ptr::null(), std::ptr::null())
+        }
+    }
+
+    fn muladd_multi_packed_pf(
+        &self,
+        dst: &mut [u8],
+        region: &[u8],
+        interleave: usize,
+        coeffs: &[u16],
+        pf_dst: *const u8,
+        pf_in: *const u8,
+    ) {
+        unsafe { muladd_packed_run(dst, region, interleave, coeffs, pf_dst, pf_in) }
     }
 }
 
