@@ -21,7 +21,7 @@ const BLK: usize = 32; // packed block: 16 u16 words
 /// read-modify-write and Barrett-reduction passes of the reference width-8
 /// drive; coefficient spill reloads are load-pipe work on Neoverse cores.
 pub(crate) const PACKED_INTERLEAVE: usize = 16;
-pub(crate) const MAX_PACKED_INTERLEAVE: usize = 32;
+pub(crate) const MAX_PACKED_INTERLEAVE: usize = 64;
 
 fn configured_packed_interleave() -> usize {
     static WIDTH: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
@@ -586,7 +586,46 @@ pub(crate) unsafe fn muladd_multi_packed_expanded_run(
         xor_multi_packed_run(dst, canonical, interleave, n);
         return;
     }
-    if n == 32 {
+    if n == 64 {
+        muladd_multi_packed_pass::<64, true>(dst, expanded, interleave, coeffs, 0, pf_dst, pf_in);
+    } else if n > 32 {
+        muladd_multi_packed_pass::<32, true>(dst, expanded, interleave, coeffs, 0, pf_dst, pf_in);
+        let rem = n - 32;
+        if rem >= 16 {
+            muladd_multi_packed_pass::<16, true>(
+                dst,
+                expanded,
+                interleave,
+                &coeffs[32..48],
+                32,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+            if rem > 16 {
+                muladd_multi_packed_narrow::<true>(
+                    dst,
+                    expanded,
+                    interleave,
+                    &coeffs[48..n],
+                    rem - 16,
+                    48,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                );
+            }
+        } else {
+            muladd_multi_packed_narrow::<true>(
+                dst,
+                expanded,
+                interleave,
+                &coeffs[32..n],
+                rem,
+                32,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+        }
+    } else if n == 32 {
         muladd_multi_packed_pass::<32, true>(dst, expanded, interleave, coeffs, 0, pf_dst, pf_in);
     } else if n == 16 {
         muladd_multi_packed_pass::<16, true>(dst, expanded, interleave, coeffs, 0, pf_dst, pf_in);
@@ -692,7 +731,46 @@ pub(crate) unsafe fn muladd_multi_packed_run(
         xor_multi_packed_run(dst, region, interleave, n);
         return;
     }
-    if n == 32 {
+    if n == 64 {
+        muladd_multi_packed_pass::<64, false>(dst, region, interleave, coeffs, 0, pf_dst, pf_in);
+    } else if n > 32 {
+        muladd_multi_packed_pass::<32, false>(dst, region, interleave, coeffs, 0, pf_dst, pf_in);
+        let rem = n - 32;
+        if rem >= 16 {
+            muladd_multi_packed_pass::<16, false>(
+                dst,
+                region,
+                interleave,
+                &coeffs[32..48],
+                32,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+            if rem > 16 {
+                muladd_multi_packed_narrow::<false>(
+                    dst,
+                    region,
+                    interleave,
+                    &coeffs[48..n],
+                    rem - 16,
+                    48,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                );
+            }
+        } else {
+            muladd_multi_packed_narrow::<false>(
+                dst,
+                region,
+                interleave,
+                &coeffs[32..n],
+                rem,
+                32,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+        }
+    } else if n == 32 {
         muladd_multi_packed_pass::<32, false>(dst, region, interleave, coeffs, 0, pf_dst, pf_in);
     } else if n == 16 {
         muladd_multi_packed_pass::<16, false>(dst, region, interleave, coeffs, 0, pf_dst, pf_in);
@@ -1224,7 +1302,7 @@ mod tests {
             return;
         }
         let k = ClmulNeon;
-        for nsrcs in [1usize, 2, 5, 8, 9, 16, 24, 32] {
+        for nsrcs in [1usize, 2, 5, 8, 9, 16, 24, 32, 48, 64] {
             for len in [BLK, BLK * 8, 33usize, 100] {
                 let srcs: Vec<Vec<u8>> = (0..nsrcs)
                     .map(|i| {
