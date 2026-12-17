@@ -1514,8 +1514,8 @@ impl Worker {
                     };
                     if use_packed {
                         // interleaved staging already encodes the groups;
-                        // coeff-0/1 members multiply like the rest (C++ pays
-                        // the same) and coeff gaps read as 0
+                        // coeff gaps read as 0, and the packed kernel folds
+                        // an all-coefficient-1 group to a plain XOR pass
                         if first_mul {
                             dst.fill(0);
                         }
