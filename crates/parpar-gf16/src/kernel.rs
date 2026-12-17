@@ -35,6 +35,11 @@ pub trait GfKernel: Send + Sync {
     fn prepare_is_identity(&self) -> bool {
         false
     }
+    /// Output-side byte-copy finish; callers may skip materialising a
+    /// contiguous packed intermediate when this is true.
+    fn finish_is_identity(&self) -> bool {
+        self.prepare_is_identity()
+    }
     /// dst = linear form of packed src (dst.len() = src words*2 = region len).
     fn finish(&self, dst: &mut [u8], src: &[u8]);
     /// dst ^= src * coeff over a packed region.

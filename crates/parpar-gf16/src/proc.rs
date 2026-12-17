@@ -802,6 +802,66 @@ fn proc_packed_len(kernel: &dyn GfKernel, slice_size: usize) -> usize {
         }
 }
 
+/// Gather, checksum and finish one live output. Identity-finish kernels
+/// (the normal aarch64 CLMUL path) can stream the tile-interleaved
+/// output directly to the caller instead of paying an intermediate
+/// contiguous gather buffer plus another finish copy.
+fn finish_live_output(
+    kernel: &dyn GfKernel,
+    len: usize,
+    tile: usize,
+    nouts: usize,
+    flat: &[u8],
+    cksums: &[u64],
+    plen: usize,
+    sslice: usize,
+    index: usize,
+    out: &mut SliceBuf,
+) -> bool {
+    let tile = tile.max(1);
+    let plen = plen.min(len);
+    let avail = sslice.min(out.data.len());
+    let clen = plen;
+    let do_ck = index < cksums.len();
+    let mut c = 0;
+    let mut pos = 0usize;
+    if kernel.finish_is_identity() {
+        for r in 0..len.div_ceil(tile) {
+            let tb = (len - r * tile).min(tile);
+            let off = (r * nouts + index) * tile;
+            let src = &flat[off..off + tb];
+            if pos < avail {
+                let take = tb.min(avail - pos);
+                out.data[pos..pos + take].copy_from_slice(&src[..take]);
+            }
+            if do_ck && pos < clen {
+                let take = tb.min(clen - pos);
+                c = cksum_update(c, &src[..take]);
+            }
+            pos += tb;
+        }
+        out.len = avail;
+        return !do_ck || c == cksums[index];
+    }
+    let mut g = Vec::with_capacity(len);
+    unsafe { g.set_len(len) };
+    for r in 0..len.div_ceil(tile) {
+        let tb = (len - r * tile).min(tile);
+        let off = (r * nouts + index) * tile;
+        let src = &flat[off..off + tb];
+        g[r * tile..r * tile + tb].copy_from_slice(src);
+        if do_ck && pos < clen {
+            let take = tb.min(clen - pos);
+            c = cksum_update(c, &src[..take]);
+        }
+        pos += tb;
+    }
+    kernel.finish(&mut out.data[..avail], &g);
+    out.len = avail;
+    !do_ck || c == cksums[index]
+}
+
+
 impl Worker {
     fn aligned_size(&self, kernel: &dyn GfKernel) -> usize {
         proc_packed_len(kernel, self.current_slice_size as usize)
@@ -842,27 +902,10 @@ impl Worker {
                 let mut valid = configured;
                 let avail = sslice.min(out.data.len());
                 if live {
-                    let mut g = Vec::with_capacity(len);
-                    unsafe { g.set_len(len) };
-                    let mut c = 0;
-                    let mut seen = 0usize;
-                    let clen = plen.min(len);
-                    let do_ck = index < cksums.len();
-                    for r in 0..len.div_ceil(tile) {
-                        let tb = (len - r * tile).min(tile);
-                        let off = (r * nouts + index) * tile;
-                        g[r * tile..r * tile + tb].copy_from_slice(&flat[off..off + tb]);
-                        if do_ck && seen < clen {
-                            let take = tb.min(clen - seen);
-                            c = cksum_update(c, &flat[off..off + take]);
-                        }
-                        seen += tb;
-                    }
-                    if do_ck {
-                        valid = c == cksums[index];
-                    }
-                    kernel.finish(&mut out.data[..avail], &g);
-                    out.len = avail;
+                    valid = finish_live_output(
+                        &**kernel, len, tile, nouts, flat, cksums, plen, sslice, index,
+                        &mut out,
+                    );
                 } else {
                     out.data[..avail].fill(0);
                     out.len = avail;
@@ -903,30 +946,10 @@ impl Worker {
                     let n = sslice;
                     let avail = n.min(out.data.len());
                     if live {
-                        // single gather feeds both the checksum and the
-                        // finish transform
-                        let mut g = Vec::with_capacity(len);
-                        unsafe { g.set_len(len) };
-                        let mut c = 0;
-                        let mut seen = 0usize;
-                        let clen = plen.min(len);
-                        let do_ck = index < cksums.len();
-                        for r in 0..len.div_ceil(tile) {
-                            let tb = (len - r * tile).min(tile);
-                            let off = (r * nouts + index) * tile;
-                            g[r * tile..r * tile + tb]
-                                .copy_from_slice(&flat[off..off + tb]);
-                            if do_ck && seen < clen {
-                                let take = tb.min(clen - seen);
-                                c = cksum_update(c, &flat[off..off + take]);
-                            }
-                            seen += tb;
-                        }
-                        if do_ck {
-                            valid = c == cksums[index];
-                        }
-                        knl.finish(&mut out.data[..avail], &g);
-                        out.len = avail;
+                        valid = finish_live_output(
+                            knl, len, tile, nouts, flat, cksums, plen, sslice, index,
+                            &mut out,
+                        );
                     } else {
                         out.data[..avail].fill(0);
                         out.len = avail;
