@@ -160,6 +160,62 @@ independent random file contents the scan does its real work, and
 parpar-rs's segment-parallel scan plus parallel reconstruction is
 ahead on both architectures.
 
+## Results on additional CPUs
+
+The same harness and protocol were run on three more x86-64 machines.
+Two notes on comparability: the ParPar reference on these machines is
+**0.6.0** (git `v0.6.0-1-ga3c83f8`), not the 0.4.6 used in the primary
+table; and the Zen 5 row used a reduced dataset (1 GiB single +
+20x50 MiB multi) because the machine's tmpfs was 7.9 GiB - that row is
+internally consistent but its absolute numbers are not comparable to
+the other rows.
+
+| system | CPU | cores | kernel path selected |
+| --- | --- | --- | --- |
+| Ryzen 7 5800X (Zen 3) | 8C/16T | AVX2, VAES, VPCLMULQDQ | Shuffle (AVX2) |
+| EPYC Genoa, ntldes01 (Zen 4) | 8 vCPU | GFNI, AVX-512, VBMI | Affine (GFNI+AVX512) |
+| Ryzen 9 9950X, srv01 (Zen 5) | 4 vCPU | GFNI, AVX-512, VBMI | Affine (GFNI+AVX512) |
+
+### Creation (wall clock; cpu in parentheses)
+
+| workload | parpar-rs | ParPar ref | turbo |
+| --- | --- | --- | --- |
+| **Zen 3** | | | |
+| multi @10% | **2.61 s** (30) | 3.36 s (35) | 4.75 s (38) |
+| single @10% | 3.71 s (31) | 3.57 s (36) | 4.89 s (35) |
+| **Zen 4 (Genoa)** | | | |
+| multi @10% | 3.26 s (20) | **2.17 s** (12) | 4.26 s (13) |
+| single @10% | 4.26 s (21) | **3.98 s** (14) | 4.43 s (12) |
+| **Zen 5 (9950X, reduced dataset)** | | | |
+| multi @10% | 1.61 s (4) | **0.88 s** (3) | 1.41 s (3) |
+| single @10% | 1.62 s (4) | **~1.16 s** (3) | 1.41 s (3) |
+
+This is a loss, recorded honestly: **on GFNI-capable hardware the ParPar
+reference wins creation by ~25-35%, while on AVX2-only hardware
+parpar-rs wins or ties.** turbo vendors the same gf16 kernel library
+as ParPar, so on GFNI machines both competitors run the reference
+multiply - yet turbo still loses wall clock to its serial pipeline
+structure. The conclusion is that parpar-rs's GFNI-affine path (kernel
+or its integration) is measurably behind the reference gf16
+implementation, not merely its x86 pipeline. This is the same
+kernel-vs-context pattern that the aarch64 work resolved via layout
+and traffic changes rather than instruction choice.
+
+### Verify / repair / scan (wall clock; parpar-rs vs turbo)
+
+| workload | Zen 3 | Zen 4 (Genoa) | Zen 5 (reduced) |
+| --- | --- | --- | --- |
+| verify single | **0.53 s** vs 3.13 s (5.8x) | **0.51 s** vs 3.89 s (7.6x) | **0.33 s** vs 1.25 s (3.7x) |
+| verify multi | **0.55 s** vs 1.48 s (2.7x) | **0.50 s** vs 2.09 s (4.2x) | **0.38 s** vs 0.67 s (1.8x) |
+| repair corrupt | **1.62 s** vs 2.36 s (1.45x) | **1.97 s** vs 2.92 s (1.5x) | **0.90 s** vs 0.99 s (1.1x) |
+| scan misaligned | **1.68 s** vs 2.13 s (1.26x) | **2.07 s** vs 2.78 s (1.35x) | **0.87 s** vs 0.94 s (1.1x) |
+
+Verify and repair keep winning on every machine, but the margins
+compress as per-core throughput rises: turbo benefits from newer cores
+more than parpar-rs does, because parpar-rs is already parallel -
+fewer idle cores remain for a faster core to reclaim. The repair cpu
+tradeoff remains: on Zen 3, 11 cpu-s vs turbo's 6.
+
 ## Reproducing
 
 ```sh
