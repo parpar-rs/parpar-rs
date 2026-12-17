@@ -49,10 +49,11 @@ each machine).
   redundancy the GF(2^16) recovery computation dominates creation.
 - Data lives on tmpfs: measurements are cpu/pipeline-bound, never
   disk-bound. Spinning-disk results will differ.
-- Every measurement is best-of-3 wall clock with state reset before
-  each run (creation outputs deleted; both implementations refuse to
-  overwrite). cpu time (user + system) is captured alongside: it
-  exposes *efficiency* separately from *latency*.
+- Every measurement uses three interleaved repetitions with state reset
+  before each run (creation outputs deleted; both implementations refuse
+  to overwrite). Reported wall clocks are medians. cpu time (user +
+  system) is captured alongside: it exposes *efficiency* separately from
+  *latency*.
 - Both machines are shared/noisy; treat differences under ~5% as noise.
 
 ## Results: creation
@@ -65,8 +66,8 @@ Wall clock (cpu time in parentheses). Lower is better.
 | multi-file @10% | **2.21 s** (59 cpu-s) | 2.28 s (59 cpu-s) | 5.27 s (60 cpu-s) |
 | single-file @10% | 4.61 s (55 cpu-s) | 4.60 s (62 cpu-s) | 5.44 s (63 cpu-s) |
 | **aarch64** | | | |
-| multi-file @10% | 9.43 s (89 cpu-s) | **7.12 s** (71 cpu-s) | 9.39 s (70 cpu-s) |
-| single-file @10% | 9.22 s (88 cpu-s) | **7.04 s** (71 cpu-s) | 12.04 s (72 cpu-s) |
+| multi-file @10% | **6.43 s** (52 cpu-s) | 7.53 s (71 cpu-s) | 9.39 s (70 cpu-s) |
+| single-file @10% | **6.82 s** (55 cpu-s) | 8.07 s (76 cpu-s) | 12.04 s (72 cpu-s) |
 
 Reading these honestly:
 
@@ -75,22 +76,20 @@ Reading these honestly:
   same cpu. turbo is 2.4x behind both on wall clock: its GF16 kernels
   are fine, but the par2cmdline pipeline architecture serializes what
   ParPar and parpar-rs overlap.
-- **aarch64 creation is ~30% behind ParPar** in wall clock and burns
-  ~25% more cpu for identical mathematical work. The cpu rows make the
-  structure of the gap visible: turbo *vendors ParPar's gf16 kernels*,
-  so turbo and ParPar burn nearly identical cpu (70 vs 71 cpu-s) - and
-  parpar-rs burns 88-89 for the same math. turbo then loses its wall
-  clock to pipeline serialization on top. So the parpar-rs deficit
-  decomposes into a per-core NEON multiply efficiency gap (the cpu
-  delta) that neither kernel swapping, `target-cpu` builds, prefetch
-  tuning, tile sizing, nor cache-structure iteration order has closed
-  so far - the evidence points at memory-system interaction rather than
-  instruction selection. Closing it is an active work item.
-- **Single-file creation is feed-chain-bound for everyone**: the
-  per-file MD5 chain is serial (~500-550 MiB/s per file), so a single
-  large file cannot use the machine the way 20 files can. ParPar has
-  the same 2x multi/single ratio as parpar-rs - this is inherent to
-  the shape, not an implementation defect.
+- **aarch64 creation is ~15% ahead of ParPar** in wall clock and burns
+  ~27% less cpu for identical mathematical work. The win comes from the
+  ARM-specific data path rather than a compiler flag: expanded
+  low/high/low^high input planes avoid repeated LD2 deinterleaving and
+  middle-plane reconstruction, 32-input batches use width-32 packed
+  CLMUL passes, direct interleaved staging removes the old batch-time
+  copy, and the output tail streams checksums/gather/finish without
+  extra contiguous copies. Explicit source prefetch is disabled for the
+  expanded layout because it costs front-end throughput on
+  Neoverse-N1.
+- turbo *vendors ParPar's gf16 kernels*, so turbo and ParPar burn
+  nearly identical cpu on the multi-file shape (70 vs 71 cpu-s). turbo
+  then loses wall clock to pipeline serialization on top; parpar-rs now
+  beats both implementations on aarch64 creation.
 
 ## Results: verification
 
@@ -105,7 +104,7 @@ baseline is turbo.
 | multi-file 2 GiB | **0.43 s** (5 cpu-s) | 2.44 s (5 cpu-s) | **5.7x** |
 | **aarch64** | | | |
 | single 2 GiB file | **0.60 s** (6 cpu-s) | 5.71 s (6 cpu-s) | **9.5x** |
-| multi-file 2 GiB | **0.61 s** (6 cpu-s) | 3.12 s (6 cpu-s) | **5.1x** |
+| multi-file 2 GiB | **0.68 s** (6 cpu-s) | 3.08 s (6 cpu-s) | **4.5x** |
 
 The cpu times are nearly identical - both implementations perform the
 same hashing work - but turbo's single-file verification uses exactly
@@ -116,28 +115,29 @@ scales with core count.
 
 ## Results: repair
 
-Damage scenario: 8 MiB overwritten with random data mid-file in one
-file of the multi-file set (8 lost input slices, well within the
-200-slice recovery capacity). The damage is re-applied fresh from
-pristine sources before every run, and no copies of the originals
-exist inside the scan tree - so the damaged slices can only be
-recovered by GF(2^16) reconstruction, not copied. Wall clock for the
-full repair invocation, including the verify pass that precedes it.
-Both implementations restored every file byte-identically.
+Damage scenario: random data overwritten mid-file in one file of the
+multi-file set (8 MiB on the x86-64 row, 15 MiB on the final aarch64
+row; both are well within the 200-slice recovery capacity). The damage
+is re-applied fresh from pristine sources before every run, and no
+copies of the originals exist inside the scan tree - so the damaged
+slices can only be recovered by GF(2^16) reconstruction, not copied.
+Wall clock for the full repair invocation, including the verify pass
+that precedes it. Both implementations restored every file
+byte-identically.
 
 | workload | parpar-rs | par2cmdline-turbo | speedup |
 | --- | --- | --- | --- |
-| **x86-64** | **1.43 s** (14 cpu-s) | 3.41 s (8 cpu-s) | **2.4x** |
-| **aarch64** | **2.84 s** (16 cpu-s) | 5.15 s (12 cpu-s) | **1.8x** |
+| **x86-64**, 8 MiB damage | **1.43 s** (14 cpu-s) | 3.41 s (8 cpu-s) | **2.4x** |
+| **aarch64**, 15 MiB damage | **3.87 s** (20 cpu-s) | 5.34 s (15 cpu-s) | **1.4x** |
 
-Structure of the win: verification contributes only ~0.4-0.6 s of the
-wall clock. Reconstruction feeds all 2000 input slices (2 GiB) to the
-recovery engine through a pool of parallel reader threads, and the
-multiply itself runs across the full crew - par2cmdline's repair path
-is largely serial in both phases. The higher cpu time is the price of
-that parallelism (memory-stalled cores still burn cpu); on the noisy
-shared aarch64 box the wall-clock margin is the more meaningful
-number.
+Structure of the win: verification contributes only ~0.6 s of the
+aarch64 wall clock. Reconstruction feeds all 2000 input slices (2 GiB)
+to the recovery engine through a pool of parallel reader threads, and
+the multiply itself runs across the full crew - par2cmdline's repair
+path is largely serial in both phases. The aarch64 row is still a
+clear wall-clock win, but it is not free: parpar-rs burns more cpu and
+uses roughly 1.0-1.6 GiB RSS versus turbo's ~57 MiB. The wall-time
+margin is the headline; the memory tradeoff is the caveat.
 
 ## Results: misaligned data (sliding scan)
 
@@ -204,14 +204,16 @@ not re-investigated:
   the pipeline bottleneck on ARM regardless: MD5 is 15-30x slower.
 - **`target-cpu=neoverse-n1` builds**: retested after the
   position-private iteration restructure - no end-to-end benefit over
-  the generic baseline. The compute bottleneck is memory-system
-  behavior, not instruction scheduling.
+  the generic baseline. The eventual aarch64 win came from changing
+  data layout and pipeline traffic, not from target-cpu scheduling.
 - **Parallelizing the per-flush interleave copy across the worker
   crew**: the copy compresses 10-20x but wall time does not improve -
-  the memory bandwidth was already saturated by the multiply. The real
-  fix is overlapping the copy with the previous batch's multiply
-  (pipelined staging), not parallelizing it.
+  the memory bandwidth was already saturated by the multiply. The
+  eventual fix was eliminating that copy entirely with direct
+  interleaved input staging.
 - **Oracle-kernel FFI integration**: wiring ParPar's exact NEON kernel
   object code into the parpar-rs pipeline produced byte-identical
-  output but no wall-clock change - evidence that the aarch64 gap is
-  memory-system interaction rather than kernel instruction selection.
+  output but no wall-clock change - evidence that simply swapping in
+  the reference instruction sequence was insufficient. The final win
+  required the surrounding input/output layouts and pipeline traffic
+  to change as well.

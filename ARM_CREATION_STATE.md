@@ -1,8 +1,8 @@
 # ARM creation optimization - final session state (2026-12-17)
 
 Working document for continuing or reviewing the ARM performance work. The
-local `master` branch is at `14c50a7`, with nineteen unpushed commits on top
-of pushed base `615ec7b`.
+`master` is pushed at `901465a`; the measured ARM binaries came from
+`14c50a7`, and later commits only updated CI/workflow or documentation.
 
 ## Result
 
@@ -234,7 +234,6 @@ built before the output-path commits and before the measured default flip.
 
 ## Remaining work
 
-- Push the local commit stack if appropriate; nothing has been pushed.
 - The remote benchmark directories on web02 remain under `/tmp/bench` and
   `/tmp/turbo-src`; they can be cleaned when no longer needed.
 - If further optimization is desired, the next plausible target is reducing

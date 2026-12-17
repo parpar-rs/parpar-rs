@@ -97,16 +97,19 @@ Documented deliberate deviations:
 
 ### Performance
 
-Measured against par2cmdline-turbo 1.3.0 (v0.8.1, 2 GiB sets on tmpfs,
+Measured against par2cmdline-turbo 1.5.0 (v0.8.1, 2 GiB sets on tmpfs,
 x86-64 Broadwell / aarch64 Neoverse-N1; full methodology, reproduction
 harness, and data in [BENCHMARKS.md](BENCHMARKS.md)):
 
 | operation | x86-64 | aarch64 |
 | --- | --- | --- |
-| verify, single 2 GiB file | **14.6x faster** | **8.7x faster** |
-| verify, multi-file 2 GiB | **7.4x faster** | **4.5x faster** |
-| repair, 15 MiB corruption | **5.8x faster** | **4.1x faster** |
-| repair, misaligned data | **4.3x faster** | **3.6x faster** |
+| verify, single 2 GiB file | **10.4x faster** | **9.5x faster** |
+| verify, multi-file 2 GiB | **5.7x faster** | **4.5x faster** |
+| repair, random corruption | **2.4x faster** | **1.4x faster** |
+| repair, misaligned data | **2.1x faster** | **1.7x faster** |
+
+Against upstream ParPar 0.4.6, creation is at parity on x86-64 and
+about **15% faster** on Neoverse-N1.
 
 turbo verifies single files strictly single-threaded - cpu time equals
 wall time - so its single-file verify time cannot improve on any
