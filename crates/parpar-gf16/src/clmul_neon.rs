@@ -17,10 +17,10 @@ use std::arch::aarch64::*;
 pub struct ClmulNeon;
 
 const BLK: usize = 32; // packed block: 16 u16 words
-/// Inputs per block-interleaved packed pass. Sixteen halves the destination
-/// read-modify-write and Barrett-reduction passes of the reference width-8
-/// drive; coefficient spill reloads are load-pipe work on Neoverse cores.
-pub(crate) const PACKED_INTERLEAVE: usize = 16;
+/// Inputs per block-interleaved packed pass. On Neoverse-N1, width-32
+/// expanded passes measured fastest overall while staying well inside the
+/// coefficient/register working set; wider widths remain experiment controls.
+pub(crate) const PACKED_INTERLEAVE: usize = 32;
 pub(crate) const MAX_PACKED_INTERLEAVE: usize = 64;
 
 fn configured_packed_interleave() -> usize {
@@ -30,7 +30,18 @@ fn configured_packed_interleave() -> usize {
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
             .filter(|&w| (1..=MAX_PACKED_INTERLEAVE).contains(&w))
-            .unwrap_or(PACKED_INTERLEAVE)
+            .unwrap_or_else(|| {
+                // Explicitly opting out of expanded input preserves the old
+                // width-16 canonical shape for A/B diagnostics.
+                if std::env::var("PARPAR_EXPANDED_INPUT")
+                    .map(|v| v == "0")
+                    .unwrap_or(false)
+                {
+                    16
+                } else {
+                    PACKED_INTERLEAVE
+                }
+            })
     })
 }
 
@@ -377,13 +388,24 @@ unsafe fn muladd_multi_packed_pass<const N: usize, const EXPANDED: bool>(
     let len = dst.len();
     let base = region.as_ptr();
     let co = std::array::from_fn::<_, N, _>(|k| make_coeffs(coeffs[k]));
-    // Experiment escape hatch: unlike the reference kernel, this packed port
-    // has a sparse self-prefetch of the current interleaved source stream.
-    // Keep it default-on for continuity with the measured v6/v7 line, but
-    // allow the hardware-prefetcher hypothesis to be tested without a rebuild.
-    static NO_SRC_PREFETCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    let src_prefetch = !*NO_SRC_PREFETCH
-        .get_or_init(|| std::env::var_os("PARPAR_NO_SRC_PREFETCH").is_some());
+    // The expanded stream is already a single sequential 48-byte-per-lane
+    // walk and the explicit PRFM was a measured front-end loss on N1. Keep
+    // self-prefetch for the canonical stream; PARPAR_SRC_PREFETCH=1 restores
+    // it for expanded-input experiments, while PARPAR_NO_SRC_PREFETCH still
+    // disables it unconditionally.
+    static SRC_PREFETCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let src_prefetch = *SRC_PREFETCH.get_or_init(|| {
+        if std::env::var_os("PARPAR_NO_SRC_PREFETCH").is_some() {
+            false
+        } else if std::env::var("PARPAR_SRC_PREFETCH")
+            .map(|v| v != "0")
+            .unwrap_or(false)
+        {
+            true
+        } else {
+            !EXPANDED
+        }
+    });
     let ctrl_l1 = ctrl_prefetch_l1();
     let mut i = 0;
     while i + BLK <= len {

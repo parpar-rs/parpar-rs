@@ -1299,16 +1299,15 @@ impl Worker {
         static NO_CTRL_PREFETCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let no_ctrl_prefetch = *NO_CTRL_PREFETCH
             .get_or_init(|| std::env::var_os("PARPAR_NO_CTRL_PREFETCH").is_some());
-        // Experimental expanded-plane multiply input. Hoisting the LD2
-        // deinterleave and Karatsuba middle-plane XOR out of the per-output
-        // loop costs a 1.5x scratch stream once per round, but removes
-        // vector-pipe work from every output pass. Keep this opt-in until
-        // the Neoverse-N1 tradeoff is measured on hardware.
+        // Expanded-plane multiply input. Hoisting the LD2 deinterleave and
+        // Karatsuba middle-plane XOR out of the per-output loop costs a 1.5x
+        // scratch stream once per round, but measured faster than canonical
+        // input on Neoverse-N1 once source self-prefetch is disabled.
         static EXPANDED_INPUT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let expanded_input = *EXPANDED_INPUT.get_or_init(|| {
             std::env::var("PARPAR_EXPANDED_INPUT")
                 .map(|v| v != "0")
-                .unwrap_or(false)
+                .unwrap_or(cfg!(target_arch = "aarch64"))
         });
         // packed path (C++ INTERLEAVE_INPUTS): for kernels that can read
         // block-interleaved staging, input k of each pack_width-input group

@@ -1117,6 +1117,18 @@ impl<C: GfCtx> Par2Gen<C> {
         } else {
             let multiple = gf_info.target_grouping as f64;
             let mut pbs = compat::js_math_round(12.0 / multiple) * multiple;
+            let expanded_input = std::env::var("PARPAR_EXPANDED_INPUT")
+                .map(|v| v != "0")
+                .unwrap_or(true);
+            if cfg!(target_arch = "aarch64")
+                && expanded_input
+                && (gf_info.id == 28 || gf_info.id == 29)
+            {
+                // Neoverse-N1 measurements favour a 32-input expanded CLMUL
+                // pass: it halves destination/output sweeps without the large
+                // staging and preparation penalty observed at batch64+.
+                pbs *= 2.0;
+            }
             if input_slices > 0.0 {
                 let batches = (input_slices / pbs).ceil();
                 pbs = (input_slices / batches).ceil();
