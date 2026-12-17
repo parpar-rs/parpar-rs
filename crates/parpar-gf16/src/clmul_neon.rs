@@ -225,6 +225,21 @@ unsafe fn round(
     *high2 = veorq_p16(*high2, pmull_high(data.1, c.0[1]));
 }
 
+/// Controller-driven prefetches target data consumed one or more output
+/// passes later, far beyond L1 residency on Neoverse-class cores. The
+/// reference therefore uses L2 (`__builtin_prefetch(..., locality=2)`,
+/// visible as PLDL2/PSTL2); L1 remains available as a measurement escape
+/// hatch for the self-prefetch comparison matrix.
+#[inline]
+fn ctrl_prefetch_l1() -> bool {
+    static PF_L1: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PF_L1.get_or_init(|| {
+        std::env::var("PARPAR_CTRL_PF_L1")
+            .map(|v| v != "0")
+            .unwrap_or(false)
+    })
+}
+
 /// Fused multi-source muladd - port of C++ gf16_clmul_muladd_x with
 /// CLMUL_NUM_REGIONS=8: up to 8 srcs accumulate into one register set per
 /// 32B block, paying one Barrett reduction + one dst update for all of
@@ -252,14 +267,19 @@ pub(crate) unsafe fn muladd_multi_run(
     for (k, &(_, c)) in inputs[..n].iter().enumerate() {
         co[k] = make_coeffs(c);
     }
+    let ctrl_l1 = ctrl_prefetch_l1();
     let mut i = 0;
     while i + BLK <= len {
         // packpf: pull the next dst tile one 64B line per iteration
         let pfa = pf_dst.wrapping_add(i);
         if !pf_dst.is_null() && (pfa as usize) & 63 == 0 {
-            // PRFM PSTL1KEEP: prefetch-for-store, L1 - dst write target
+            // PRFM PSTL2KEEP: prefetch-for-store, L2 - dst write target
             // (std::arch::_prefetch is unstable on aarch64)
-            std::arch::asm!("prfm pstl1keep, [{p}]", p = in(reg) pfa, options(nostack));
+            if ctrl_l1 {
+                std::arch::asm!("prfm pstl1keep, [{p}]", p = in(reg) pfa, options(nostack));
+            } else {
+                std::arch::asm!("prfm pstl2keep, [{p}]", p = in(reg) pfa, options(nostack));
+            }
         }
         let (mut low1, mut low2, mut mid1, mut mid2, mut high1, mut high2) =
             round1(inputs[0].0.as_ptr().add(i), &co[0]);
@@ -341,15 +361,24 @@ unsafe fn muladd_multi_packed_pass<const N: usize>(
     static NO_SRC_PREFETCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let src_prefetch = !*NO_SRC_PREFETCH
         .get_or_init(|| std::env::var_os("PARPAR_NO_SRC_PREFETCH").is_some());
+    let ctrl_l1 = ctrl_prefetch_l1();
     let mut i = 0;
     while i + BLK <= len {
         let pfa = pf_dst.wrapping_add(i);
         if !pf_dst.is_null() && i & 63 == 0 {
-            std::arch::asm!("prfm pstl1keep, [{p}]", p = in(reg) pfa, options(nostack));
+            if ctrl_l1 {
+                std::arch::asm!("prfm pstl1keep, [{p}]", p = in(reg) pfa, options(nostack));
+            } else {
+                std::arch::asm!("prfm pstl2keep, [{p}]", p = in(reg) pfa, options(nostack));
+            }
         }
         let pfi = pf_in.wrapping_add(i);
         if !pf_in.is_null() && i & 63 == 0 {
-            std::arch::asm!("prfm pldl1keep, [{p}]", p = in(reg) pfi, options(nostack));
+            if ctrl_l1 {
+                std::arch::asm!("prfm pldl1keep, [{p}]", p = in(reg) pfi, options(nostack));
+            } else {
+                std::arch::asm!("prfm pldl2keep, [{p}]", p = in(reg) pfi, options(nostack));
+            }
         }
         // self-prefetch: keep ~1KB of the src stream in flight - the
         // interleaved walk is sequential so one stream prefetch covers
