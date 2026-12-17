@@ -246,6 +246,67 @@ unsafe fn muladd2_block(
     _mm256_storeu_si256(dst.add(32) as _, tpl);
 }
 
+/// dst ^= sum over the interleaved pair (src_a*ca ^ src_b*cb): one dst
+/// sweep per call like muladd2_run, but the two lanes are read strided
+/// out of the packed group region (input k's block j sits at
+/// BLK*(k + interleave*j)). interleave is 2 here - 8 pshufb tables per
+/// input already fill the 16 ymm file, so wider fusion would reload
+/// tables per block and cost more than the dst RMW it saves.
+#[target_feature(enable = "avx2")]
+unsafe fn muladd_packed_run(
+    dst: &mut [u8],
+    region: &[u8],
+    interleave: usize,
+    coeffs: &[u16],
+    pf_dst: *const u8,
+    pf_in: *const u8,
+) {
+    let stride = interleave * BLK;
+    let ca = coeffs.first().copied().unwrap_or(0);
+    let cb = coeffs.get(1).copied().unwrap_or(0);
+    let ta = if ca != 0 { Some(make_tables(ca)) } else { None };
+    let tb = if cb != 0 { Some(make_tables(cb)) } else { None };
+    let nblocks = dst.len() / BLK;
+    let dptr = dst.as_mut_ptr();
+    let rbase = region.as_ptr();
+    for b in 0..nblocks {
+        let off = b * stride;
+        if !pf_dst.is_null() {
+            _mm_prefetch::<_MM_HINT_ET0>(pf_dst.add(b * BLK) as _);
+        }
+        if !pf_in.is_null() {
+            _mm_prefetch::<_MM_HINT_T0>(pf_in.add(off) as _);
+        }
+        let sa = rbase.add(off);
+        let sb = rbase.add(off + BLK);
+        match (&ta, &tb) {
+            (Some(ta), Some(tb)) => {
+                muladd2_block(dptr.add(b * BLK), sa, ta, sb, tb);
+            }
+            (Some(ta), None) => muladd_block(dptr.add(b * BLK), sa, ta, true),
+            (None, Some(tb)) => muladd_block(dptr.add(b * BLK), sb, tb, true),
+            (None, None) => {}
+        }
+    }
+    let i = nblocks * BLK;
+    if i < dst.len() {
+        // scalar tail: gather the two interleaved tail blocks
+        let mut tail_a = [0u8; BLK];
+        let rem = dst.len() - i;
+        let off = nblocks * stride;
+        tail_a[..rem.min(BLK)].copy_from_slice(&region[off..off + rem.min(BLK)]);
+        if ca != 0 {
+            muladd_scalar(&mut dst[i..], &tail_a[..BLK], ca, true);
+        }
+        if cb != 0 && interleave > 1 {
+            let mut tail_b = [0u8; BLK];
+            tail_b[..rem.min(BLK)]
+                .copy_from_slice(&region[off + BLK..off + BLK + rem.min(BLK)]);
+            muladd_scalar(&mut dst[i..], &tail_b[..BLK], cb, true);
+        }
+    }
+}
+
 /// Scalar tail helpers - a partial packed block keeps the same plane
 /// layout as a full one: hi bytes at block[0..k], lo bytes at
 /// block[32..32+k] for k words (rest zero).
@@ -342,5 +403,40 @@ impl GfKernel for ShuffleAvx2 {
 
     fn mul(&self, dst: &mut [u8], src: &[u8], coeff: u16) {
         unsafe { muladd_run(dst, src, coeff, false) }
+    }
+
+    fn supports_packed(&self) -> bool {
+        true
+    }
+
+    /// Two lanes per group: one fused muladd2 pass reads the pair
+    /// sequentially out of the interleaved region (see muladd_packed_run
+    /// for why wider fusion loses to table reloads on 16 ymm).
+    fn packed_interleave(&self) -> usize {
+        2
+    }
+
+    fn muladd_multi_packed(
+        &self,
+        dst: &mut [u8],
+        region: &[u8],
+        interleave: usize,
+        coeffs: &[u16],
+    ) {
+        unsafe {
+            muladd_packed_run(dst, region, interleave, coeffs, std::ptr::null(), std::ptr::null())
+        }
+    }
+
+    fn muladd_multi_packed_pf(
+        &self,
+        dst: &mut [u8],
+        region: &[u8],
+        interleave: usize,
+        coeffs: &[u16],
+        pf_dst: *const u8,
+        pf_in: *const u8,
+    ) {
+        unsafe { muladd_packed_run(dst, region, interleave, coeffs, pf_dst, pf_in) }
     }
 }
