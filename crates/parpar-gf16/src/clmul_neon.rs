@@ -466,6 +466,38 @@ unsafe fn muladd_multi_packed_pass<const N: usize, const EXPANDED: bool>(
         add_src!(29);
         add_src!(30);
         add_src!(31);
+        add_src!(32);
+        add_src!(33);
+        add_src!(34);
+        add_src!(35);
+        add_src!(36);
+        add_src!(37);
+        add_src!(38);
+        add_src!(39);
+        add_src!(40);
+        add_src!(41);
+        add_src!(42);
+        add_src!(43);
+        add_src!(44);
+        add_src!(45);
+        add_src!(46);
+        add_src!(47);
+        add_src!(48);
+        add_src!(49);
+        add_src!(50);
+        add_src!(51);
+        add_src!(52);
+        add_src!(53);
+        add_src!(54);
+        add_src!(55);
+        add_src!(56);
+        add_src!(57);
+        add_src!(58);
+        add_src!(59);
+        add_src!(60);
+        add_src!(61);
+        add_src!(62);
+        add_src!(63);
         reduction(&mut low1, &mut low2, mid1, mid2, &mut high1, &mut high2);
         let d = vld2q_u8(dst.as_mut_ptr().add(i));
         vst2q_u8(
@@ -1256,7 +1288,7 @@ mod tests {
             return;
         }
         let k = ClmulNeon;
-        for nsrcs in [1usize, 2, 3, 5, 8, 9, 12, 16, 24, 32] {
+        for nsrcs in [1usize, 2, 3, 5, 8, 9, 12, 16, 24, 32, 48, 64] {
             for len in [BLK, BLK * 8, 33usize, 100] {
                 let srcs: Vec<Vec<u8>> = (0..nsrcs)
                     .map(|i| {
