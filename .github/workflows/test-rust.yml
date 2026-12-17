@@ -152,7 +152,7 @@ jobs:
           mkdir -p zcc
           for target in aarch64-unknown-linux-musl riscv64gc-unknown-linux-musl; do
             arch=$(echo "$target" | sed 's/-unknown.*//;s/riscv64gc/riscv64/')
-            zt=$(echo "$target" | sed 's/-unknown//')
+            zt=$(echo "$target" | sed 's/-unknown//;s/riscv64gc/riscv64/')
             w="zcc/${arch}-linux-musl-gcc"
             printf '%s\n' \
               '#!/bin/sh' \
@@ -274,7 +274,7 @@ jobs:
         run: |
           curl -sL https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz | tar xJ
           arch=$(echo "${{ matrix.target }}" | sed 's/-unknown.*//;s/riscv64gc/riscv64/')
-          zt=$(echo "${{ matrix.target }}" | sed 's/-unknown//')
+          zt=$(echo "${{ matrix.target }}" | sed 's/-unknown//;s/riscv64gc/riscv64/')
           mkdir -p zcc
           w="zcc/${arch}-linux-musl-gcc"
           printf '%s\n' \
