@@ -519,25 +519,34 @@ struct Worker {
 /// loopTileSize wins, else the kernel's idealChunkSize floored at 64KiB -
 /// per-task dispatch amortises over tile bytes and a 64KiB tile keeps the
 /// dst tile plus the batch's input window L2-resident.
-fn resolve_tile_len(kernel: &dyn GfKernel, chunk_size: u32, len: usize) -> usize {
+fn resolve_tile_len(
+    kernel: &dyn GfKernel,
+    chunk_size: u32,
+    len: usize,
+    configured_threads: usize,
+) -> usize {
     let block = kernel.block_len().max(1);
     let t = if chunk_size > 0 {
         chunk_size as usize
     } else if cfg!(target_arch = "aarch64") {
-        // position-private iteration balances two opposed constraints:
-        // enough rounds per thread for work-stealing balance (small
-        // tiles) vs per-round input windows that stay L2-resident and
-        // per-task dispatch amortisation (large tiles). idealChunkSize
-        // floors the kernel's preferred granularity; ~5 rounds per
-        // thread caps the balance loss; 32KiB caps the input window
-        // growth for typical batch sizes.
+        // Match the reference controller's chunk calculation for
+        // position-private iteration. It targets about idealChunkSize-sized
+        // rounds after distributing the slice evenly across the configured
+        // workers (roughly 8KiB tiles / 11 rounds per worker at the 1MiB,
+        // 12-core creation shape). The prior five-rounds-per-worker heuristic
+        // produced ~17KiB tiles there; cross-host measurements consistently
+        // favoured the reference-sized tile even though both fit in N1 L2.
         let ideal = (crate::kernel::method_info(kernel.id()).target_chunk as usize)
-            .max(8 * 1024);
-        let threads = std::thread::available_parallelism()
-            .map(|v| v.get())
-            .unwrap_or(8);
-        let balance = (len / (5 * threads)).max(ideal);
-        balance.min(32 * 1024)
+            .max(block);
+        let threads = configured_threads.max(1);
+        let target_thread_chunk = len.div_ceil(threads);
+        let num_chunks = if target_thread_chunk <= ideal / 2 {
+            (len + ideal / 2) / ideal
+        } else {
+            ((target_thread_chunk + ideal / 2) / ideal).max(1) * threads
+        }
+        .max(1);
+        len.div_ceil(num_chunks)
     } else {
         // tile-major shared iteration (x86_64): input windows are served
         // from the big shared L3 regardless of granularity, so tiles only
@@ -545,7 +554,8 @@ fn resolve_tile_len(kernel: &dyn GfKernel, chunk_size: u32, len: usize) -> usize
         (crate::kernel::method_info(kernel.id()).target_chunk as usize)
             .max(64 * 1024)
     };
-    t.max(block).min(len.max(1)).div_ceil(block) * block
+    let align = block.max(kernel.stride() as usize);
+    t.max(align).min(len.max(1)).div_ceil(align) * align
 }
 
 
@@ -925,8 +935,14 @@ impl Worker {
     /// preserving existing contributions when only the packed length grew
     /// (same tile granularity => same in-row offsets, so a prefix copy
     /// keeps every stored round).
-    fn rebuild_outputs(&mut self, kernel: &dyn GfKernel, len: usize, nouts: usize) {
-        let tile = resolve_tile_len(kernel, self.chunk_size, len);
+    fn rebuild_outputs(
+        &mut self,
+        kernel: &dyn GfKernel,
+        len: usize,
+        nouts: usize,
+        configured_threads: usize,
+    ) {
+        let tile = resolve_tile_len(kernel, self.chunk_size, len, configured_threads);
         let nrounds = len.div_ceil(tile);
         let need = nrounds * nouts * tile;
         if tile == self.out_tile && len >= self.layout_len {
@@ -1054,7 +1070,12 @@ impl Worker {
             usize::MAX
         };
         if self.layout_len != len || need > self.outputs_flat.len() {
-            self.rebuild_outputs(&**kernel, len, self.exponents.len());
+            self.rebuild_outputs(
+                &**kernel,
+                len,
+                self.exponents.len(),
+                shared.num_threads.load(Ordering::Relaxed) as usize,
+            );
         }
         let mut coeffs: Vec<Vec<u16>> = Vec::with_capacity(staged.len());
         for inp in staged.iter_mut() {
@@ -1962,7 +1983,12 @@ impl NativeGfProc {
                             w.exponents.resize(count, 1);
                         }
                         let len = w.aligned_size(&*w_kernel);
-                        let tile = resolve_tile_len(&*w_kernel, w.chunk_size, len);
+                        let tile = resolve_tile_len(
+                            &*w_kernel,
+                            w.chunk_size,
+                            len,
+                            w_shared.num_threads.load(Ordering::Relaxed) as usize,
+                        );
                         w.out_tile = tile;
                         w.layout_len = len;
                         w.outputs_flat = vec![0u8; len.div_ceil(tile.max(1)) * count * tile];
@@ -1979,7 +2005,12 @@ impl NativeGfProc {
                         let need = w.aligned_size(&*w_kernel);
                         if need != w.layout_len && !w.outputs_flat.is_empty() {
                             let nouts = w.exponents.len();
-                            w.rebuild_outputs(&*w_kernel, need, nouts);
+                            w.rebuild_outputs(
+                                &*w_kernel,
+                                need,
+                                nouts,
+                                w_shared.num_threads.load(Ordering::Relaxed) as usize,
+                            );
                         }
                     }
                     Cmd::FreeMem => {
@@ -2223,7 +2254,12 @@ impl NativeGfProc {
     }
 
     fn ensure_direct_plan(&self, batch: usize, len: usize) -> Option<Arc<DirectPlan>> {
-        let tile_len = resolve_tile_len(&*self.kernel, self.chunk_size, len);
+        let tile_len = resolve_tile_len(
+            &*self.kernel,
+            self.chunk_size,
+            len,
+            self.shared.num_threads.load(Ordering::Relaxed) as usize,
+        );
         let pack_width = self.kernel.packed_interleave().max(1);
         let block_len = self.kernel.block_len().max(1);
         let mut guard = self.shared.direct_plan.lock().unwrap();
@@ -2704,6 +2740,15 @@ impl GfProc for NativeGfProc {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn aarch64_tile_matches_reference_distribution() {
+        let k = crate::clmul_neon::ClmulNeon;
+        assert_eq!(resolve_tile_len(&k, 0, 1024 * 1024, 12), 7968);
+        assert_eq!(resolve_tile_len(&k, 0, 1024 * 1024, 32), 8192);
+        assert_eq!(resolve_tile_len(&k, 4096, 1024 * 1024, 12), 4096);
+    }
 
     #[test]
     fn smoke() {
