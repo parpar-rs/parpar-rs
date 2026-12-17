@@ -755,9 +755,33 @@ impl<T> ShareCell<T> {
     }
 }
 
+/// Experimental reference-layout padding. ParPar reserves one extra stride
+/// per input/output lane for its embedded memory checksum, so its staging
+/// lanes and output rows are not exact slice-length power-of-two streams.
+/// The checksum itself is not modelled here; appending a zero lane padding
+/// block is mathematically inert (c*0 = 0) but reproduces the reference
+/// memory geometry so its cache effects can be measured.
+fn cksum_layout_pad_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("PARPAR_CKSUM_PAD")
+            .map(|v| v != "0")
+            .unwrap_or(false)
+    })
+}
+
+fn proc_packed_len(kernel: &dyn GfKernel, slice_size: usize) -> usize {
+    packed_len(kernel, slice_size)
+        + if cksum_layout_pad_enabled() {
+            kernel.stride() as usize
+        } else {
+            0
+        }
+}
+
 impl Worker {
     fn aligned_size(&self, kernel: &dyn GfKernel) -> usize {
-        packed_len(kernel, self.current_slice_size as usize)
+        proc_packed_len(kernel, self.current_slice_size as usize)
     }
 
     /// Contiguous copy of output `idx`'s accumulated packed data
@@ -1560,32 +1584,66 @@ impl Worker {
         };
         let _workt = std::time::Instant::now();
         if nthreads > 1 && ntasks > 1 {
-            // atomic work-stealing over the persistent crew: multiply
-            // tiles are uniform-size, so a shared cursor rebalances when
-            // feed/write threads preempt some workers - the static
-            // partition could not recover finish-time variance and every
-            // flush paid its slowest thread. fetch_add hands each index
-            // to exactly one thread, so the per-task &mut dst slices
-            // never alias; uncontended acquisition order stays mostly
-            // contiguous per thread, preserving dst-span locality
-            let cursor = AtomicUsize::new(0);
-            let cur = &cursor;
+            // The reference controller assigns each worker a contiguous run
+            // of rounds. Besides preserving input/output address locality,
+            // this is what makes controller-driven next-round input prefetch
+            // useful at all: under round-by-round stealing, round r+1 almost
+            // always lands on a different worker from round r. Keep the
+            // upstream shape opt-in until the noisy ARM matrix proves the
+            // tradeoff against stealing's better tail balance.
+            static STATIC_ROUNDS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let static_rounds = *STATIC_ROUNDS
+                .get_or_init(|| std::env::var_os("PARPAR_STATIC_ROUNDS").is_some());
             let shared_tasks = ShareCell::new(tasks);
             let st = &shared_tasks;
             let work_ref = &work;
-            crew.dispatch(&move |tid: usize| {
-                if tid >= nthreads {
-                    return;
-                }
-                loop {
-                    let i = cur.fetch_add(1, Ordering::Relaxed);
-                    if i >= ntasks {
-                        break;
+            if static_rounds {
+                crew.dispatch(&move |tid: usize| {
+                    if tid >= nthreads {
+                        return;
                     }
-                    let task = unsafe { &mut *st.0.get() }[i].take().unwrap();
-                    work_ref(vec![task]);
-                }
-            });
+                    let active = nthreads.min(ntasks);
+                    if tid >= active {
+                        return;
+                    }
+                    // Near-even contiguous partition. Rounds are uniform in
+                    // the creation shape; the remainder goes to the earliest
+                    // workers, matching the reference's preference for
+                    // locality over perfect tail balance.
+                    let base = ntasks / active;
+                    let rem = ntasks % active;
+                    let start = tid * base + tid.min(rem);
+                    let count = base + usize::from(tid < rem);
+                    let mut group = Vec::with_capacity(count);
+                    for i in start..start + count {
+                        group.push(unsafe { &mut *st.0.get() }[i].take().unwrap());
+                    }
+                    work_ref(group);
+                });
+            } else {
+                // atomic work-stealing over the persistent crew: multiply
+                // tiles are uniform-size, so a shared cursor rebalances when
+                // feed/write threads preempt some workers - the static
+                // partition could not recover finish-time variance and every
+                // flush paid its slowest thread. fetch_add hands each index
+                // to exactly one thread, so the per-task &mut dst slices
+                // never alias
+                let cursor = AtomicUsize::new(0);
+                let cur = &cursor;
+                crew.dispatch(&move |tid: usize| {
+                    if tid >= nthreads {
+                        return;
+                    }
+                    loop {
+                        let i = cur.fetch_add(1, Ordering::Relaxed);
+                        if i >= ntasks {
+                            break;
+                        }
+                        let task = unsafe { &mut *st.0.get() }[i].take().unwrap();
+                        work_ref(vec![task]);
+                    }
+                });
+            }
         } else {
             work(tasks.into_iter().map(|t| t.unwrap()).collect());
         }
@@ -1966,10 +2024,19 @@ impl NativeGfProc {
         // threads saturate neither. scale with cores, capped - packing is
         // memcpy-bound and additional threads stop paying off well before
         // the machine is exhausted
-        let npack = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(2)
-            .clamp(2, 8);
+        let npack = match std::env::var("PARPAR_PACK_THREADS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+        {
+            // explicit experimental override: one thread is the reference
+            // controller's transfer shape, and is useful to isolate copy
+            // parallelism from scheduler/memory interference
+            Some(n) => n.clamp(1, 8),
+            None => std::thread::available_parallelism()
+                .map(|n| n.get())
+                .unwrap_or(2)
+                .clamp(2, 8),
+        };
         for _ in 0..npack {
             let (ptx, prx) = channel::<PackJob>();
             let pk_kernel = kernel.clone();
@@ -2275,7 +2342,7 @@ impl NativeGfProc {
     }
 
     fn aligned_size(&self) -> usize {
-        packed_len(
+        proc_packed_len(
             &*self.kernel,
             self.shared.current_slice_size.load(Ordering::Relaxed) as usize,
         )
