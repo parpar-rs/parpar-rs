@@ -3,35 +3,11 @@
 Methodology, reproduction instructions, and results for parpar-rs
 performance measurements.
 
-**Honesty note:** an earlier version of this page measured creation
-with `-r10`, which selects *10 recovery slices* in parpar semantics -
-not 10% redundancy - while the turbo comparison rows ran at true 10%
-(20x the recovery compute). The published creation numbers were
-therefore irreproducible and the turbo comparison asymmetric.
-Separately, the repair measurements kept backup copies of the damaged
-files inside the scan directory, so the verifier found the "destroyed"
-slices in the backups and the measured repair was copying, not
-reconstruction. This rewrite uses correct `-r10%` semantics throughout,
-measures repair with pristine copies re-damaged from scratch for every
-run (backups live outside the scan tree), compares creation against
-ParPar itself (the upstream project parpar-rs ports, and the fastest
-PAR2 creator), compares verify/repair against par2cmdline-turbo 1.5.0,
-and reports losses as losses.
-
-## Test systems
-
-| | x86-64 | aarch64 |
-| --- | --- | --- |
-| CPU | 2x Intel Xeon E5-2680 v4 (Broadwell), 28 cores / 56 threads total, 2.40GHz | Ampere Neoverse-N1, 12 cores |
-| RAM | 125 GB | 23 GB |
-| kernel | 7.0.14 (x86_64) | 6.12 (arm64, Debian 13) |
-| data storage | tmpfs | tmpfs |
-
-Software under test: **parpar-rs** (git master, musl static build with
-mimalloc) vs **ParPar 0.4.6** (upstream reference; creation only - it
-has no verify/repair) vs **par2cmdline-turbo 1.5.0** (the fastest
-par2-compatible verify/repair implementation; built from source on
-each machine).
+Software under test: **parpar-rs** (musl static build with mimalloc)
+vs **ParPar** (the upstream project parpar-rs ports, and the fastest
+PAR2 creator - creation only, it has no verify/repair) vs
+**par2cmdline-turbo 1.5.0** (the fastest par2-compatible
+verify/repair implementation; built from source on each machine).
 
 ## Methodology
 
@@ -49,12 +25,26 @@ each machine).
   redundancy the GF(2^16) recovery computation dominates creation.
 - Data lives on tmpfs: measurements are cpu/pipeline-bound, never
   disk-bound. Spinning-disk results will differ.
-- Every measurement uses three interleaved repetitions with state reset
-  before each run (creation outputs deleted; both implementations refuse
-  to overwrite). Reported wall clocks are medians. cpu time (user +
-  system) is captured alongside: it exposes *efficiency* separately from
-  *latency*.
-- Both machines are shared/noisy; treat differences under ~5% as noise.
+- Every measurement uses three repetitions with state reset before
+  each run (creation outputs deleted; both implementations refuse to
+  overwrite). Reported wall clocks are medians. cpu time (user +
+  system) is captured alongside: it exposes *efficiency* separately
+  from *latency*.
+- All machines are shared/noisy; treat differences under ~5% as noise.
+
+## Primary test systems
+
+Measured with a pre-v0.8.2 build; the v0.8.2 kernel work does not
+affect these numbers (aarch64 was untouched, and the AVX2 path burns
+identical cpu - see the Zen 3 rows below).
+
+| | x86-64 | aarch64 |
+| --- | --- | --- |
+| CPU | 2x Intel Xeon E5-2680 v4 (Broadwell), 28 cores / 56 threads total, 2.40GHz | Ampere Neoverse-N1, 12 cores |
+| RAM | 125 GB | 23 GB |
+| kernel | 7.0.14 (x86_64) | 6.12 (arm64, Debian 13) |
+| data storage | tmpfs | tmpfs |
+| ParPar version | 0.4.6 | 0.4.6 |
 
 ## Results: creation
 
@@ -62,14 +52,12 @@ Wall clock (cpu time in parentheses). Lower is better.
 
 | workload | parpar-rs | ParPar 0.4.6 | par2cmdline-turbo |
 | --- | --- | --- | --- |
-| **x86-64** | | | |
+| **x86-64 (Broadwell)** | | | |
 | multi-file @10% | **2.21 s** (59 cpu-s) | 2.28 s (59 cpu-s) | 5.27 s (60 cpu-s) |
 | single-file @10% | 4.61 s (55 cpu-s) | 4.60 s (62 cpu-s) | 5.44 s (63 cpu-s) |
-| **aarch64** | | | |
+| **aarch64 (Neoverse-N1)** | | | |
 | multi-file @10% | **6.43 s** (52 cpu-s) | 7.53 s (71 cpu-s) | 9.39 s (70 cpu-s) |
 | single-file @10% | **6.82 s** (55 cpu-s) | 8.07 s (76 cpu-s) | 12.04 s (72 cpu-s) |
-
-Reading these honestly:
 
 - **x86-64 creation is at parity with ParPar** - marginally ahead on
   the multi-file shape, dead even on single-file - while burning the
@@ -77,19 +65,14 @@ Reading these honestly:
   are fine, but the par2cmdline pipeline architecture serializes what
   ParPar and parpar-rs overlap.
 - **aarch64 creation is ~15% ahead of ParPar** in wall clock and burns
-  ~27% less cpu for identical mathematical work. The win comes from the
-  ARM-specific data path rather than a compiler flag: expanded
-  low/high/low^high input planes avoid repeated LD2 deinterleaving and
-  middle-plane reconstruction, 32-input batches use width-32 packed
-  CLMUL passes, direct interleaved staging removes the old batch-time
-  copy, and the output tail streams checksums/gather/finish without
-  extra contiguous copies. Explicit source prefetch is disabled for the
-  expanded layout because it costs front-end throughput on
-  Neoverse-N1.
+  ~27% less cpu for identical mathematical work. The win comes from
+  the ARM-specific data path: expanded low/high/low^high input planes,
+  32-input packed CLMUL passes, and direct interleaved staging (see
+  the historical notes below). Explicit source prefetch is disabled
+  because it costs front-end throughput on Neoverse-N1.
 - turbo *vendors ParPar's gf16 kernels*, so turbo and ParPar burn
-  nearly identical cpu on the multi-file shape (70 vs 71 cpu-s). turbo
-  then loses wall clock to pipeline serialization on top; parpar-rs now
-  beats both implementations on aarch64 creation.
+  nearly identical cpu on the multi-file shape. turbo then loses wall
+  clock to pipeline serialization on top.
 
 ## Results: verification
 
@@ -162,15 +145,15 @@ ahead on both architectures.
 
 ## Results on additional CPUs
 
-The same harness and protocol were run on three more x86-64 machines.
-Two notes on comparability: the ParPar reference on these machines is
-**0.6.0** (git `v0.6.0-1-ga3c83f8`), not the 0.4.6 used in the primary
-table; and the Zen 5 row used a reduced dataset (1 GiB single +
-20x50 MiB multi) because the machine's tmpfs was 7.9 GiB - that row is
-internally consistent but its absolute numbers are not comparable to
-the other rows.
+The same harness and protocol on three more x86-64 machines,
+re-measured with the v0.8.2 binary. Two comparability notes: the
+ParPar reference here is **0.6.0** (git `v0.6.0-1-ga3c83f8`), not the
+0.4.6 used in the primary table; and the Zen 5 row used a reduced
+dataset (1 GiB single + 20x50 MiB multi) because the machine's tmpfs
+was 7.9 GiB - that row is internally consistent but its absolute
+numbers are not comparable to the other rows.
 
-| system | CPU | cores | kernel path selected |
+| system | cores | relevant ISA | kernel selected |
 | --- | --- | --- | --- |
 | Ryzen 7 5800X (Zen 3) | 8C/16T | AVX2, VAES, VPCLMULQDQ | Shuffle (AVX2) |
 | EPYC Genoa, ntldes01 (Zen 4) | 8 vCPU | GFNI, AVX-512, VBMI | Affine (GFNI+AVX512) |
@@ -181,38 +164,29 @@ the other rows.
 | workload | parpar-rs | ParPar ref | turbo |
 | --- | --- | --- | --- |
 | **Zen 3** | | | |
-| multi @10% | **2.61 s** (30) | 3.36 s (35) | 4.75 s (38) |
-| single @10% | 3.71 s (31) | 3.57 s (36) | 4.89 s (35) |
+| multi @10% | **3.42 s** (31) | 3.6 s (31) | 4.75 s (38) |
+| single @10% | 4.22 s (31) | **3.9 s** (32) | 4.89 s (35) |
 | **Zen 4 (Genoa)** | | | |
-| multi @10% | 3.26 s (20) | **2.17 s** (12) | 4.26 s (13) |
-| single @10% | 4.26 s (21) | **3.98 s** (14) | 4.43 s (12) |
+| multi @10% | 2.62 s (14) | **2.0 s** (13) | 4.26 s (13) |
+| single @10% | 4.61 s (18) | **4.15 s** (15) | 4.43 s (12) |
 | **Zen 5 (9950X, reduced dataset)** | | | |
-| multi @10% | 1.61 s (4) | **0.88 s** (3) | 1.41 s (3) |
-| single @10% | 1.62 s (4) | **~1.16 s** (3) | 1.41 s (3) |
+| multi @10% | 1.61 s (4) | **0.81 s** (3) | 1.41 s (3) |
+| single @10% | 1.40 s (4) | **1.11 s** (3) | 1.41 s (3) |
 
-The rows above were measured before the GFNI gap was diagnosed and
-fixed. The root cause was twofold: every x86 kernel lacked a fused
-multi-input packed multiply (each output tile was read-modify-written
-once per input instead of once per 6-input group), and the
-controller-driven input/output prefetch hints cost front-end
-throughput the hardware prefetcher recovered for free. The fix
-(commits `84fd549`, `779c3b4`) ports the C++ `gf16_affine_muladd_x`
-register-resident fusion to the affine-1x kernels, disables the
-controller prefetch by default, and lets non-identity kernels
-direct-stage into the interleave after preparing. Byte-identical
-volumes in every check.
+Reading these honestly:
 
-Post-fix, same machine and dataset (2 GiB multi @10%, 8 vCPU Genoa):
-
-| | wall | cpu |
-|---|---:|---:|
-| parpar-rs | 2.21-2.40 s | 14.2-14.7 cpu-s |
-| ParPar ref | 1.98-2.05 s | 12.4-13.1 cpu-s |
-
-The isolated kernel now matches the C++ oracle (~55 GB/s/core both),
-crew cpu is ~9 s, and the residual wall/cpu delta sits in the feed and
-recovery-hash lanes, not the multiply. On AVX2-only hardware
-parpar-rs keeps its earlier advantage.
+- **ParPar stays ahead on GFNI hardware.** The fused packed-multiply
+  work (below) brought parpar-rs from 3.26 s / 20 cpu-s to
+  2.2-2.9 s / ~14 cpu-s on Genoa - near cpu parity - but the reference
+  still wins the wall clock, and wins decisively on the small Zen 5
+  VM. The residual delta is pipeline-side (feed and recovery-hash
+  lanes), not the multiply: in isolation both kernels reach
+  ~55 GB/s/core on Genoa.
+- **ParPar also wins the single-file shape everywhere**, including
+  Zen 3 - within one file the input checksum is a serial dependency,
+  and the reference's fused read/hash/prepare pass hides it better.
+- On AVX2-only hardware (Zen 3, Broadwell) parpar-rs keeps its
+  multi-file edge; equal cpu, better wall.
 
 ### Verify / repair / scan (wall clock; parpar-rs vs turbo)
 
@@ -259,7 +233,35 @@ the equation. On rotational media the parallel verifier's out-of-order
 reads can cost more seeks than serial reading saves in cpu - use `-t1`
 to force sequential io patterns.
 
-## Measurement archive: negative results
+## Historical notes
+
+### The GFNI creation gap (fixed in v0.8.2)
+
+Earlier measurements showed parpar-rs 50-60% behind the reference on
+GFNI+AVX-512 machines (3.26 s vs 2.17 s on Genoa). The root cause was
+twofold: every x86 kernel lacked a fused multi-input packed multiply
+(each output tile was read-modify-written once per input instead of
+once per multi-input group), and the controller-driven input/output
+prefetch hints cost front-end throughput the hardware prefetcher
+recovered for free. v0.8.2 ports the C++ register-resident fusion to
+every auto-selectable x86 kernel (affine 1x: 6 inputs/pass on AVX-512,
+3 on AVX2/GFNI; shuffle: 2/3/4 on AVX2/AVX-512/VBMI), enables direct
+interleaved staging for non-identity kernels, and disables the
+controller prefetch by default. All outputs verified byte-identical;
+isolated kernel throughput now matches the C++ oracle at
+~55 GB/s/core.
+
+### Corrections to earlier versions of this page
+
+An earlier version of this page measured creation with `-r10`, which
+selects *10 recovery slices* in parpar semantics - not 10% redundancy -
+while the turbo comparison rows ran at true 10% (20x the recovery
+compute). Separately, repair measurements kept backup copies of the
+damaged files inside the scan directory, so the verifier found the
+"destroyed" slices in the backups and measured copying, not
+reconstruction. Both are fixed in the tables above.
+
+### Negative results
 
 Findings that did *not* produce optimizations, recorded so they are
 not re-investigated:
@@ -286,3 +288,8 @@ not re-investigated:
   the reference instruction sequence was insufficient. The final win
   required the surrounding input/output layouts and pipeline traffic
   to change as well.
+- **Controller-driven prefetch hints (x86 + aarch64)**: prefetching
+  the next output tile and next-round input from the controller
+  thread costs ~20% crew cpu on Zen 4 - the hardware prefetcher does
+  better on its own. Disabled by default (`PARPAR_CTRL_PREFETCH=1`
+  re-enables).
