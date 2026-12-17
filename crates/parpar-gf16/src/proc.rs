@@ -842,7 +842,8 @@ impl Worker {
                 let mut valid = configured;
                 let avail = sslice.min(out.data.len());
                 if live {
-                    let mut g = vec![0u8; len];
+                    let mut g = Vec::with_capacity(len);
+                    unsafe { g.set_len(len) };
                     let mut c = 0;
                     let mut seen = 0usize;
                     let clen = plen.min(len);
@@ -904,7 +905,8 @@ impl Worker {
                     if live {
                         // single gather feeds both the checksum and the
                         // finish transform
-                        let mut g = vec![0u8; len];
+                        let mut g = Vec::with_capacity(len);
+                        unsafe { g.set_len(len) };
                         let mut c = 0;
                         let mut seen = 0usize;
                         let clen = plen.min(len);
