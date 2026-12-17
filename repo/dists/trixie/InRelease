@@ -2,44 +2,44 @@
 Hash: SHA512
 
 Codename: trixie
-Date: Thu, 17 Dec 2026 20:34:02 UTC
+Date: Thu, 17 Dec 2026 20:34:05 UTC
 Architectures: amd64 arm64
 Components: main
 Description: smeinecke/parpar-rs
 MD5Sum:
- b106347007ed99d1ac64b766041b64a3 988 main/binary-amd64/Packages
- 7f9994d01cad056fdefcd6f57d876ac6 597 main/binary-amd64/Packages.gz
+ 3a830225cb75e1e54a699c6a72f26f56 988 main/binary-amd64/Packages
+ 98eea530fa273a5df9fff482e8188761 595 main/binary-amd64/Packages.gz
  52bc3698e8ba65e73057cde2ccb04c84 69 main/binary-amd64/Release
- 541db401fe8b66102d5dfea0b4c5230b 987 main/binary-arm64/Packages
- 1be8feec1f55c425f325d86b939ce648 592 main/binary-arm64/Packages.gz
+ c3e05a3f6c7ce4ceba94275d6e6ef26b 988 main/binary-arm64/Packages
+ ed6357b13d80dc454b72c101ebf68beb 594 main/binary-arm64/Packages.gz
  04e7d9e7cf8b8fe2312ac72541b26e08 69 main/binary-arm64/Release
 SHA1:
- cd48373d2e9e2fd6821754098faa819c76777578 988 main/binary-amd64/Packages
- 401aaea53668de80fb48c2a1676abd49eac8c975 597 main/binary-amd64/Packages.gz
+ 7e1abd163eb49c494873e8ad743c81af8666dae6 988 main/binary-amd64/Packages
+ aac4c67414fabfe2fa640b601debb7b53bde03b7 595 main/binary-amd64/Packages.gz
  9950b6266205ceff430be868a7c2fc04457c1343 69 main/binary-amd64/Release
- f23894341aaec29a122c141b655ebaec728c61b8 987 main/binary-arm64/Packages
- 8680fcf0c2a82c25e24595a301bd0dac41f7205d 592 main/binary-arm64/Packages.gz
+ f23e9aee842c6952bf9eef9fba738e5107a65d6e 988 main/binary-arm64/Packages
+ e2baec5e2f90cd8e2f549be40bcfb4648527cf97 594 main/binary-arm64/Packages.gz
  7f75ce1dbb5d72c4523df61d0852dc42e4e61adb 69 main/binary-arm64/Release
 SHA256:
- 5f836afe5a323224a6323bfb8478628492396bde1726c1c82ca656a8ab504dfa 988 main/binary-amd64/Packages
- 487ef0bb5469ee890f9d4a3c062be978603d1641f68724dcd4ba158311276211 597 main/binary-amd64/Packages.gz
+ 4d4dbda57720ff57040a3cc48128b0ac79f4dae74d952ebdea04b42045edf894 988 main/binary-amd64/Packages
+ b763d6433fa977f323a455c505646e5d4e610567383953afa0b3304c9e45b893 595 main/binary-amd64/Packages.gz
  030b5eda237558a778441060c8d7a8364fa7f58da2b4233c360e896900d5aa87 69 main/binary-amd64/Release
- a2c4fe1abd762db405637a486cabea47f1607abed0821e6372d8e3c06714f24c 987 main/binary-arm64/Packages
- 1cb6963c79a36d4a82fd31b4e79baa5600f2c09c417a5af3a372e81b61cd4e58 592 main/binary-arm64/Packages.gz
+ 3af998588ea87df09ec41093f6e9a33301588ede629ef6aaec41a2823aa968ff 988 main/binary-arm64/Packages
+ 3365d94bd88c4574eb07e2fd91e7cfda689037d2d5ef1091540dfa3818ae13fc 594 main/binary-arm64/Packages.gz
  48bdb7e7b637f1744a9fe2e640f4bbe65dd432091afa954a4f9db52e00dc0337 69 main/binary-arm64/Release
 -----BEGIN PGP SIGNATURE-----
 
-iQIzBAEBCgAdFiEEDFFbHJcTQ/ucxRxAp/sad7OSwO8FAmskRzoACgkQp/sad7OS
-wO/8XA/8De4eia5OhTQW6mOqIDYqoHoYEHOVbI8icDmzDipRScGGApugAYUj7GQy
-k6cPFJir04LvInAeTG/DoL9Hm4yaR/uY0zjXghl5fUW45MzSXsrGlbaPQGYSqOMh
-G/tltt2ogEHFrpYjTHPdiC+Qq4Bx+VYkYsEKz7GV2rTsiCg8gw2wFeemmssqc9NX
-hg3P2puy8aKX7+t8LxaAYg+ccGGApo/m8Fw5VbQArDshGi1eixXjru6H2/jQ1FMQ
-mq4K+S/zmmmZFXNQIaH0aMNzltQ3B6miLCKSUBb4fgnRWjSmrMblvE8DqSdfF/sy
-ZvGd2q7U9VTorxH28x6M/ehcXgVUYH8CpD1QxxSsLzkFsL5oPJvptXbLqxu0BKD3
-8+RlZ0g0SNB439ssFZhz09GMJX3Yr4uMW1ErhDM1fpXxpUbS+hs5ndVFZboh3sbX
-yqH3ODpVOV2iUWahjatKU0SgjvPx3oA7cUGUjqyGDlSwgDm8FCagZnPRCZ2pD68q
-vibOCKRiFILXI546J6oZYa0BdH4SecEVEtpubDtyTEgb3iqbVxOEGYKGMoSbjyKg
-M8nWDGx13ranl0tul0INFjYtOPTHUSVhTZxdBJnrsF1OODf1q1fRoE+3jPH4I8Ck
-9YH11F1s/KBUoKyS84s0tiD394UmOWscxyLToSNhFtddlGivqK0=
-=tFeF
+iQIzBAEBCgAdFiEEDFFbHJcTQ/ucxRxAp/sad7OSwO8FAmskRz0ACgkQp/sad7OS
+wO8t3g/9GhgJF/wqyTKeovYAXhL6LJewxx9hutSeV0zKx3S+Yt7zzTuc5eSoJIso
+nxgdMIjyC5aHFAgKGpTeRd33rwlQ77ENz6lywEF0ToTlCbGGKkz5yP1zeHH1JJAS
+AUBwugl+x+01E6mnIuA9vk+aNP3hXbaU6CdKu7kMouIQ0gaT7hEFcVUK9D8I1qP2
+8oke20e2+6cM6pBqBcyzfzYpnEnz2T23+bNXECTBn05yToi4KFBF3jOPfPRJfXU6
+KWdxUdZGsPNTPnYX9f40HbZ//cBxPDHHAyZ727xFIhWI8PjJi9Rr6sOh0X/kOGsa
+W8j25UWYkU3aU44kDC3oPn0FpXTALho3J01husJkcQdkwa7JuV3gzKTmkKBcxIvM
+0Z/HFo05fN7Bq4s5nHlCKLrwb6H3rv3MN5keID3JnaTAX/FHne1nIWVBNpHnk2HG
+gC1KqfZL7OqPsjAh5Haw41OkgaWNmkIusM2js01eiKREmb6EvyFfFnzutxUU6HcX
+Tc43YUjA8ccm6LYPRfiQVXWKuK4lrJRwI8k4lGvAktabkVP+pbdVwoqwYTUaM5pE
+V6Z1K1ZOpdax/DbI4QJ0UNGwufb56YlFag77cveGQdmSacM8Z2p/0pYJ0KtwGReY
+gUnqjNpM4joJC3YA9FK/erhDBzzPGU5BJb39BGS16mL0A2xOvtY=
+=cuzg
 -----END PGP SIGNATURE-----
