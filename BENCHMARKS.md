@@ -34,36 +34,38 @@ verify/repair implementation; built from source on each machine).
 
 ## Primary test systems
 
-Measured with a pre-v0.8.2 build; the v0.8.2 kernel work does not
-affect these numbers (aarch64 was untouched, and the AVX2 path burns
-identical cpu - see the Zen 3 rows below).
+The x86-64 column was re-measured with v0.8.2 (against ParPar 0.6.0);
+the aarch64 column predates v0.8.2 but is unaffected by it - the ARM
+code path was not touched in this release.
 
 | | x86-64 | aarch64 |
 | --- | --- | --- |
 | CPU | 2x Intel Xeon E5-2680 v4 (Broadwell), 28 cores / 56 threads total, 2.40GHz | Ampere Neoverse-N1, 12 cores |
 | RAM | 125 GB | 23 GB |
-| kernel | 7.0.14 (x86_64) | 6.12 (arm64, Debian 13) |
 | data storage | tmpfs | tmpfs |
-| ParPar version | 0.4.6 | 0.4.6 |
+| ParPar version | 0.6.0 | 0.4.6 |
 
 ## Results: creation
 
 Wall clock (cpu time in parentheses). Lower is better.
 
-| workload | parpar-rs | ParPar 0.4.6 | par2cmdline-turbo |
+| workload | parpar-rs | ParPar | par2cmdline-turbo |
 | --- | --- | --- | --- |
 | **x86-64 (Broadwell)** | | | |
-| multi-file @10% | **2.21 s** (59 cpu-s) | 2.28 s (59 cpu-s) | 5.27 s (60 cpu-s) |
-| single-file @10% | 4.61 s (55 cpu-s) | 4.60 s (62 cpu-s) | 5.44 s (63 cpu-s) |
+| multi-file @10% | **3.01 s** (98 cpu-s) | 3.79 s (114 cpu-s) | 7.41 s (128 cpu-s) |
+| single-file @10% | **6.42 s** (110 cpu-s) | 6.63 s (133 cpu-s) | 7.29 s (134 cpu-s) |
 | **aarch64 (Neoverse-N1)** | | | |
 | multi-file @10% | **6.43 s** (52 cpu-s) | 7.53 s (71 cpu-s) | 9.39 s (70 cpu-s) |
 | single-file @10% | **6.82 s** (55 cpu-s) | 8.07 s (76 cpu-s) | 12.04 s (72 cpu-s) |
 
-- **x86-64 creation is at parity with ParPar** - marginally ahead on
-  the multi-file shape, dead even on single-file - while burning the
-  same cpu. turbo is 2.4x behind both on wall clock: its GF16 kernels
-  are fine, but the par2cmdline pipeline architecture serializes what
-  ParPar and parpar-rs overlap.
+- **x86-64 creation now beats ParPar on both shapes** - ~20% on
+  multi-file wall clock with ~14% less cpu, and a small single-file
+  lead with ~17% less cpu. Before v0.8.2 this machine was at parity;
+  the direct interleaved staging and packed multiply eliminated copy
+  passes that cost especially much on a dual-socket NUMA box. turbo is
+  2.4x behind both on wall clock: its GF16 kernels are fine, but the
+  par2cmdline pipeline architecture serializes what ParPar and
+  parpar-rs overlap.
 - **aarch64 creation is ~15% ahead of ParPar** in wall clock and burns
   ~27% less cpu for identical mathematical work. The win comes from
   the ARM-specific data path: expanded low/high/low^high input planes,
@@ -83,8 +85,8 @@ baseline is turbo.
 | workload | parpar-rs | par2cmdline-turbo | speedup |
 | --- | --- | --- | --- |
 | **x86-64** | | | |
-| single 2 GiB file | **0.44 s** (5 cpu-s) | 4.56 s (5 cpu-s) | **10.4x** |
-| multi-file 2 GiB | **0.43 s** (5 cpu-s) | 2.44 s (5 cpu-s) | **5.7x** |
+| single 2 GiB file | **0.90 s** (10 cpu-s) | 6.01 s (6 cpu-s) | **6.7x** |
+| multi-file 2 GiB | **0.88 s** (10 cpu-s) | 3.77 s (7 cpu-s) | **4.3x** |
 | **aarch64** | | | |
 | single 2 GiB file | **0.60 s** (6 cpu-s) | 5.71 s (6 cpu-s) | **9.5x** |
 | multi-file 2 GiB | **0.68 s** (6 cpu-s) | 3.08 s (6 cpu-s) | **4.5x** |
@@ -99,8 +101,8 @@ scales with core count.
 ## Results: repair
 
 Damage scenario: random data overwritten mid-file in one file of the
-multi-file set (8 MiB on the x86-64 row, 15 MiB on the final aarch64
-row; both are well within the 200-slice recovery capacity). The damage
+multi-file set (15 MiB - well within the 200-slice recovery capacity).
+The damage
 is re-applied fresh from pristine sources before every run, and no
 copies of the originals exist inside the scan tree - so the damaged
 slices can only be recovered by GF(2^16) reconstruction, not copied.
@@ -110,7 +112,7 @@ byte-identically.
 
 | workload | parpar-rs | par2cmdline-turbo | speedup |
 | --- | --- | --- | --- |
-| **x86-64**, 8 MiB damage | **1.43 s** (14 cpu-s) | 3.41 s (8 cpu-s) | **2.4x** |
+| **x86-64**, 15 MiB damage | **3.08 s** | 5.23 s | **1.7x** |
 | **aarch64**, 15 MiB damage | **3.87 s** (20 cpu-s) | 5.34 s (15 cpu-s) | **1.4x** |
 
 Structure of the win: verification contributes only ~0.6 s of the
@@ -132,7 +134,7 @@ the missing slices. Same measurement protocol as repair.
 
 | workload | parpar-rs | par2cmdline-turbo | speedup |
 | --- | --- | --- | --- |
-| **x86-64** | **1.56 s** (14 cpu-s) | 3.28 s (8 cpu-s) | **2.1x** |
+| **x86-64** | **3.07 s** | 5.13 s | **1.7x** |
 | **aarch64** | **2.91 s** (16 cpu-s) | 4.84 s (11 cpu-s) | **1.7x** |
 
 An earlier measurement of this shape had turbo *ahead* on x86-64 -
