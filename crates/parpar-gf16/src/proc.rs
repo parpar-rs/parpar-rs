@@ -1630,17 +1630,33 @@ impl Worker {
                 // never alias
                 let cursor = AtomicUsize::new(0);
                 let cur = &cursor;
+                // Hybrid experiment: steal contiguous chunks rather than
+                // single rounds. Most next-round prefetches inside a chunk
+                // remain useful, while the atomic cursor still rebalances
+                // worker preemption at chunk granularity.
+                static STEAL_CHUNK: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+                let steal_chunk = (*STEAL_CHUNK.get_or_init(|| {
+                    std::env::var("PARPAR_STEAL_CHUNK")
+                        .ok()
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(1)
+                }))
+                .clamp(1, 16);
                 crew.dispatch(&move |tid: usize| {
                     if tid >= nthreads {
                         return;
                     }
                     loop {
-                        let i = cur.fetch_add(1, Ordering::Relaxed);
-                        if i >= ntasks {
+                        let start = cur.fetch_add(steal_chunk, Ordering::Relaxed);
+                        if start >= ntasks {
                             break;
                         }
-                        let task = unsafe { &mut *st.0.get() }[i].take().unwrap();
-                        work_ref(vec![task]);
+                        let end = (start + steal_chunk).min(ntasks);
+                        let mut group = Vec::with_capacity(end - start);
+                        for i in start..end {
+                            group.push(unsafe { &mut *st.0.get() }[i].take().unwrap());
+                        }
+                        work_ref(group);
                     }
                 });
             }
@@ -2028,14 +2044,33 @@ impl NativeGfProc {
             .ok()
             .and_then(|v| v.parse::<usize>().ok())
         {
-            // explicit experimental override: one thread is the reference
-            // controller's transfer shape, and is useful to isolate copy
+            // explicit experimental override, useful to isolate copy
             // parallelism from scheduler/memory interference
             Some(n) => n.clamp(1, 8),
-            None => std::thread::available_parallelism()
-                .map(|n| n.get())
-                .unwrap_or(2)
-                .clamp(2, 8),
+            None => {
+                let default_parallel = std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(2)
+                    .clamp(2, 8);
+                // Direct interleaved staging is memcpy-only feed work. One
+                // producer has far more throughput than the multiply can
+                // consume on aarch64, and matches the reference controller's
+                // transfer thread; using a crew-sized set of copy threads
+                // would oversubscribe the already-saturated compute cores.
+                // Non-identity x86 prepares keep the parallel default because
+                // they perform real per-byte kernel work even when direct
+                // staging is disabled.
+                #[cfg(target_arch = "aarch64")]
+                if direct_stage_enabled() && kernel.prepare_is_identity() {
+                    1
+                } else {
+                    default_parallel
+                }
+                #[cfg(not(target_arch = "aarch64"))]
+                {
+                    default_parallel
+                }
+            }
         };
         for _ in 0..npack {
             let (ptx, prx) = channel::<PackJob>();

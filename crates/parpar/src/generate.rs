@@ -1107,7 +1107,11 @@ impl<C: GfCtx> Par2Gen<C> {
         }
         rec_data_size = rec_data_size.min(o.recovery_slices_res);
 
-        let mut staging_count = 2;
+        let mut staging_count = std::env::var("PARPAR_STAGING_AREAS")
+            .ok()
+            .and_then(|v| v.parse::<i32>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(2);
         let mut process_batch_size = if truthy(o.process_batch_size.unwrap_or(0.0)) {
             o.process_batch_size.unwrap()
         } else {
