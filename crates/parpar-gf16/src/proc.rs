@@ -573,11 +573,13 @@ fn direct_stage_enabled() -> bool {
     *ENABLED.get_or_init(|| {
         std::env::var("PARPAR_DIRECT_STAGE")
             .map(|v| v != "0")
-            // The reference transfer thread writes aarch64 CLMUL inputs
-            // directly into their interleaved staging lanes. That shape is
-            // the normal path there; x86 kernels keep their own staging
-            // behavior unless the experiment is explicitly enabled.
-            .unwrap_or(cfg!(target_arch = "aarch64"))
+            // The reference transfer thread writes inputs directly into
+            // their interleaved staging lanes: identity-prepare kernels
+            // (aarch64 CLMUL) copy raw bytes, non-identity kernels (x86
+            // affine) prepare into a pooled buffer first - both end up with
+            // prepared bytes in the stage, byte-identical to the copy_input
+            // path (measured on EPYC Genoa, 2GiB @10%).
+            .unwrap_or(true)
     })
 }
 
@@ -2286,7 +2288,10 @@ impl NativeGfProc {
                         && pk_kernel.supports_packed()
                         && pk_kernel.prepare_is_identity()
                         && copyelim;
-                    let mut packed = if direct_target.is_some() || copyelim_input {
+                    let mut packed = if (direct_target.is_some()
+                        && pk_kernel.prepare_is_identity())
+                        || copyelim_input
+                    {
                         Vec::new()
                     } else {
                         let mut packed = pk_shared.packed_pool.lock().unwrap().pop().unwrap_or_default();
@@ -2305,9 +2310,23 @@ impl NativeGfProc {
                     // the in-flight count so the drain terminates
                     let r = if let Some(target) = direct_target.as_ref() {
                         std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                            target
-                                .plan
-                                .write_input(target.frame, target.lane, job.buf.as_bytes());
+                            if pk_kernel.prepare_is_identity() {
+                                target.plan.write_input(
+                                    target.frame,
+                                    target.lane,
+                                    job.buf.as_bytes(),
+                                );
+                            } else {
+                                // non-identity kernels prepare into the pooled
+                                // buffer, then write the *prepared* blocks into
+                                // the interleaved lane (block-local transform,
+                                // same BLK granularity as the slots). The stage
+                                // convention is prepared bytes, identical to
+                                // what copy_input would interleave later.
+                                pk_kernel.prepare(&mut packed, job.buf.as_bytes());
+                                target.plan.write_input(target.frame, target.lane, &packed);
+                                packed.clear();
+                            }
                         }))
                     } else if copyelim_input {
                         Ok(())
@@ -2453,7 +2472,6 @@ impl NativeGfProc {
     fn direct_target_for_seq(&self, seq: u64) -> DirectClaim {
         if !direct_stage_enabled()
             || !self.kernel.supports_packed()
-            || !self.kernel.prepare_is_identity()
             || std::env::var_os("PARPAR_NO_PACKED").is_some()
         {
             return DirectClaim::Disabled;
