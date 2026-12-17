@@ -843,13 +843,22 @@ impl Worker {
                 let avail = sslice.min(out.data.len());
                 if live {
                     let mut g = vec![0u8; len];
+                    let mut c = 0;
+                    let mut seen = 0usize;
+                    let clen = plen.min(len);
+                    let do_ck = index < cksums.len();
                     for r in 0..len.div_ceil(tile) {
                         let tb = (len - r * tile).min(tile);
                         let off = (r * nouts + index) * tile;
                         g[r * tile..r * tile + tb].copy_from_slice(&flat[off..off + tb]);
+                        if do_ck && seen < clen {
+                            let take = tb.min(clen - seen);
+                            c = cksum_update(c, &flat[off..off + take]);
+                        }
+                        seen += tb;
                     }
-                    if index < cksums.len() {
-                        valid = cksum_update(0, &g[..plen.min(g.len())]) == cksums[index];
+                    if do_ck {
+                        valid = c == cksums[index];
                     }
                     kernel.finish(&mut out.data[..avail], &g);
                     out.len = avail;
@@ -896,15 +905,23 @@ impl Worker {
                         // single gather feeds both the checksum and the
                         // finish transform
                         let mut g = vec![0u8; len];
+                        let mut c = 0;
+                        let mut seen = 0usize;
+                        let clen = plen.min(len);
+                        let do_ck = index < cksums.len();
                         for r in 0..len.div_ceil(tile) {
                             let tb = (len - r * tile).min(tile);
                             let off = (r * nouts + index) * tile;
                             g[r * tile..r * tile + tb]
                                 .copy_from_slice(&flat[off..off + tb]);
+                            if do_ck && seen < clen {
+                                let take = tb.min(clen - seen);
+                                c = cksum_update(c, &flat[off..off + take]);
+                            }
+                            seen += tb;
                         }
-                        if index < cksums.len() {
-                            valid = cksum_update(0, &g[..plen.min(g.len())])
-                                == cksums[index];
+                        if do_ck {
+                            valid = c == cksums[index];
                         }
                         knl.finish(&mut out.data[..avail], &g);
                         out.len = avail;
