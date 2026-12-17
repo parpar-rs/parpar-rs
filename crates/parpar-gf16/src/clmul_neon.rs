@@ -35,36 +35,8 @@ fn configured_packed_interleave() -> usize {
 }
 
 #[inline]
-unsafe fn pmull_low(a: poly8x16_t, b: poly8x16_t) -> poly16x8_t {
-    let result: uint16x8_t;
-    std::arch::asm!(
-        "pmull {r:v}.8h, {a:v}.8b, {b:v}.8b",
-        r = lateout(vreg) result,
-        a = in(vreg) vreinterpretq_u8_p8(a),
-        b = in(vreg) vreinterpretq_u8_p8(b),
-        options(pure, nomem, nostack),
-    );
-    vreinterpretq_p16_u16(result)
-}
-#[inline]
-unsafe fn pmull_high(a: poly8x16_t, b: poly8x16_t) -> poly16x8_t {
-    // `vmull_high_p8` is a pessimisation here: LLVM knows coefficient
-    // vectors are broadcasts and rewrites it as a high-half extract plus a
-    // low PMULL, turning one vector instruction into two throughout the
-    // multi-source block loop. Emit the PMULL2 encoding directly.
-    let result: uint16x8_t;
-    std::arch::asm!(
-        "pmull2 {r:v}.8h, {a:v}.16b, {b:v}.16b",
-        r = lateout(vreg) result,
-        a = in(vreg) vreinterpretq_u8_p8(a),
-        b = in(vreg) vreinterpretq_u8_p8(b),
-        options(pure, nomem, nostack),
-    );
-    vreinterpretq_p16_u16(result)
-}
-#[inline]
-unsafe fn veorq_p8(a: poly8x16_t, b: poly8x16_t) -> poly8x16_t {
-    vreinterpretq_p8_u8(veorq_u8(vreinterpretq_u8_p8(a), vreinterpretq_u8_p8(b)))
+unsafe fn veor_p8(a: poly8x8_t, b: poly8x8_t) -> poly8x8_t {
+    vreinterpret_p8_u8(veor_u8(vreinterpret_u8_p8(a), vreinterpret_u8_p8(b)))
 }
 #[inline]
 unsafe fn veorq_p16(a: poly16x8_t, b: poly16x8_t) -> poly16x8_t {
@@ -80,14 +52,14 @@ unsafe fn eor3q_u8(a: uint8x16_t, b: uint8x16_t, c: uint8x16_t) -> uint8x16_t {
 
 /// Per-coefficient broadcast vectors: [c_lo, c_hi, c_lo^c_hi].
 #[derive(Clone, Copy)]
-pub(crate) struct Coeffs([poly8x16_t; 3]);
+pub(crate) struct Coeffs([poly8x8_t; 3]);
 
 #[inline]
 #[target_feature(enable = "aes")]
 pub(crate) unsafe fn make_coeffs(val: u16) -> Coeffs {
-    let lo = vdupq_n_p8((val & 0xff) as u8);
-    let hi = vdupq_n_p8((val >> 8) as u8);
-    Coeffs([lo, hi, veorq_p8(lo, hi)])
+    let lo = vdup_n_p8((val & 0xff) as u8);
+    let hi = vdup_n_p8((val >> 8) as u8);
+    Coeffs([lo, hi, veor_p8(lo, hi)])
 }
 
 #[inline]
@@ -152,15 +124,20 @@ unsafe fn reduction(
 #[inline]
 #[target_feature(enable = "aes")]
 pub(crate) unsafe fn muladd_block(dst: *mut u8, src: *const u8, c: &Coeffs, add: bool) {
-    let data = vld2q_p8(src); // data.0 = lo bytes, data.1 = hi bytes
-    let mid = veorq_p8(data.0, data.1);
+    // Two 16-byte half-block LD2s expose the upper eight words as ordinary
+    // low-half PMULL operands. On Neoverse-N1 this avoids PMULL2's second
+    // V0-only uop without paying for high-half extraction instructions.
+    let data_lo = vld2_p8(src);
+    let data_hi = vld2_p8(src.add(16));
+    let mid_lo = veor_p8(data_lo.0, data_lo.1);
+    let mid_hi = veor_p8(data_hi.0, data_hi.1);
 
-    let mut low1 = pmull_low(data.0, c.0[0]);
-    let mut low2 = pmull_high(data.0, c.0[0]);
-    let mid1 = pmull_low(mid, c.0[2]);
-    let mid2 = pmull_high(mid, c.0[2]);
-    let mut high1 = pmull_low(data.1, c.0[1]);
-    let mut high2 = pmull_high(data.1, c.0[1]);
+    let mut low1 = vmull_p8(data_lo.0, c.0[0]);
+    let mut low2 = vmull_p8(data_hi.0, c.0[0]);
+    let mid1 = vmull_p8(mid_lo, c.0[2]);
+    let mid2 = vmull_p8(mid_hi, c.0[2]);
+    let mut high1 = vmull_p8(data_lo.1, c.0[1]);
+    let mut high2 = vmull_p8(data_hi.1, c.0[1]);
 
     reduction(&mut low1, &mut low2, mid1, mid2, &mut high1, &mut high2);
 
@@ -189,15 +166,17 @@ unsafe fn round1(
     poly16x8_t,
     poly16x8_t,
 ) {
-    let data = vld2q_p8(src);
-    let mid = veorq_p8(data.0, data.1);
+    let data_lo = vld2_p8(src);
+    let data_hi = vld2_p8(src.add(16));
+    let mid_lo = veor_p8(data_lo.0, data_lo.1);
+    let mid_hi = veor_p8(data_hi.0, data_hi.1);
     (
-        pmull_low(data.0, c.0[0]),
-        pmull_high(data.0, c.0[0]),
-        pmull_low(mid, c.0[2]),
-        pmull_high(mid, c.0[2]),
-        pmull_low(data.1, c.0[1]),
-        pmull_high(data.1, c.0[1]),
+        vmull_p8(data_lo.0, c.0[0]),
+        vmull_p8(data_hi.0, c.0[0]),
+        vmull_p8(mid_lo, c.0[2]),
+        vmull_p8(mid_hi, c.0[2]),
+        vmull_p8(data_lo.1, c.0[1]),
+        vmull_p8(data_hi.1, c.0[1]),
     )
 }
 
@@ -215,14 +194,16 @@ unsafe fn round(
     src: *const u8,
     c: &Coeffs,
 ) {
-    let data = vld2q_p8(src);
-    let mid = veorq_p8(data.0, data.1);
-    *low1 = veorq_p16(*low1, pmull_low(data.0, c.0[0]));
-    *low2 = veorq_p16(*low2, pmull_high(data.0, c.0[0]));
-    *mid1 = veorq_p16(*mid1, pmull_low(mid, c.0[2]));
-    *mid2 = veorq_p16(*mid2, pmull_high(mid, c.0[2]));
-    *high1 = veorq_p16(*high1, pmull_low(data.1, c.0[1]));
-    *high2 = veorq_p16(*high2, pmull_high(data.1, c.0[1]));
+    let data_lo = vld2_p8(src);
+    let data_hi = vld2_p8(src.add(16));
+    let mid_lo = veor_p8(data_lo.0, data_lo.1);
+    let mid_hi = veor_p8(data_hi.0, data_hi.1);
+    *low1 = veorq_p16(*low1, vmull_p8(data_lo.0, c.0[0]));
+    *low2 = veorq_p16(*low2, vmull_p8(data_hi.0, c.0[0]));
+    *mid1 = veorq_p16(*mid1, vmull_p8(mid_lo, c.0[2]));
+    *mid2 = veorq_p16(*mid2, vmull_p8(mid_hi, c.0[2]));
+    *high1 = veorq_p16(*high1, vmull_p8(data_lo.1, c.0[1]));
+    *high2 = veorq_p16(*high2, vmull_p8(data_hi.1, c.0[1]));
 }
 
 /// Controller-driven prefetches target data consumed one or more output
@@ -263,7 +244,7 @@ pub(crate) unsafe fn muladd_multi_run(
         .min()
         .unwrap_or(0)
         .min(dst.len());
-    let mut co = [Coeffs([vdupq_n_p8(0); 3]); 8];
+    let mut co = [Coeffs([vdup_n_p8(0); 3]); 8];
     for (k, &(_, c)) in inputs[..n].iter().enumerate() {
         co[k] = make_coeffs(c);
     }
