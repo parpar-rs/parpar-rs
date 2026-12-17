@@ -2,44 +2,44 @@
 Hash: SHA512
 
 Codename: bookworm
-Date: Thu, 17 Dec 2026 20:33:59 UTC
+Date: Thu, 17 Dec 2026 20:34:02 UTC
 Architectures: amd64 arm64
 Components: main
 Description: smeinecke/parpar-rs
 MD5Sum:
- b106347007ed99d1ac64b766041b64a3 988 main/binary-amd64/Packages
- 7f9994d01cad056fdefcd6f57d876ac6 597 main/binary-amd64/Packages.gz
+ 3a830225cb75e1e54a699c6a72f26f56 988 main/binary-amd64/Packages
+ 98eea530fa273a5df9fff482e8188761 595 main/binary-amd64/Packages.gz
  52bc3698e8ba65e73057cde2ccb04c84 69 main/binary-amd64/Release
- 541db401fe8b66102d5dfea0b4c5230b 987 main/binary-arm64/Packages
- 1be8feec1f55c425f325d86b939ce648 592 main/binary-arm64/Packages.gz
+ c3e05a3f6c7ce4ceba94275d6e6ef26b 988 main/binary-arm64/Packages
+ ed6357b13d80dc454b72c101ebf68beb 594 main/binary-arm64/Packages.gz
  04e7d9e7cf8b8fe2312ac72541b26e08 69 main/binary-arm64/Release
 SHA1:
- cd48373d2e9e2fd6821754098faa819c76777578 988 main/binary-amd64/Packages
- 401aaea53668de80fb48c2a1676abd49eac8c975 597 main/binary-amd64/Packages.gz
+ 7e1abd163eb49c494873e8ad743c81af8666dae6 988 main/binary-amd64/Packages
+ aac4c67414fabfe2fa640b601debb7b53bde03b7 595 main/binary-amd64/Packages.gz
  9950b6266205ceff430be868a7c2fc04457c1343 69 main/binary-amd64/Release
- f23894341aaec29a122c141b655ebaec728c61b8 987 main/binary-arm64/Packages
- 8680fcf0c2a82c25e24595a301bd0dac41f7205d 592 main/binary-arm64/Packages.gz
+ f23e9aee842c6952bf9eef9fba738e5107a65d6e 988 main/binary-arm64/Packages
+ e2baec5e2f90cd8e2f549be40bcfb4648527cf97 594 main/binary-arm64/Packages.gz
  7f75ce1dbb5d72c4523df61d0852dc42e4e61adb 69 main/binary-arm64/Release
 SHA256:
- 5f836afe5a323224a6323bfb8478628492396bde1726c1c82ca656a8ab504dfa 988 main/binary-amd64/Packages
- 487ef0bb5469ee890f9d4a3c062be978603d1641f68724dcd4ba158311276211 597 main/binary-amd64/Packages.gz
+ 4d4dbda57720ff57040a3cc48128b0ac79f4dae74d952ebdea04b42045edf894 988 main/binary-amd64/Packages
+ b763d6433fa977f323a455c505646e5d4e610567383953afa0b3304c9e45b893 595 main/binary-amd64/Packages.gz
  030b5eda237558a778441060c8d7a8364fa7f58da2b4233c360e896900d5aa87 69 main/binary-amd64/Release
- a2c4fe1abd762db405637a486cabea47f1607abed0821e6372d8e3c06714f24c 987 main/binary-arm64/Packages
- 1cb6963c79a36d4a82fd31b4e79baa5600f2c09c417a5af3a372e81b61cd4e58 592 main/binary-arm64/Packages.gz
+ 3af998588ea87df09ec41093f6e9a33301588ede629ef6aaec41a2823aa968ff 988 main/binary-arm64/Packages
+ 3365d94bd88c4574eb07e2fd91e7cfda689037d2d5ef1091540dfa3818ae13fc 594 main/binary-arm64/Packages.gz
  48bdb7e7b637f1744a9fe2e640f4bbe65dd432091afa954a4f9db52e00dc0337 69 main/binary-arm64/Release
 -----BEGIN PGP SIGNATURE-----
 
-iQIzBAEBCgAdFiEEDFFbHJcTQ/ucxRxAp/sad7OSwO8FAmskRzcACgkQp/sad7OS
-wO8ttxAAlDjnsvOfHhrtZ5cMfMHiC1FHDyE6e9L0zqct5UvEUBCNMlx/I0gq1DU8
-sX9FX/oi1LUxwuo9SQAH/hkeSD/LDWsI4ZXLhnwJBbsFQUZlvG2lZDZDXSGucliQ
-XN/GDHYCa8k3GAf3HUoh9pDHCmQEY7kVY2vJIHrlKJX3tZll44WAOkC+ej7DvKKz
-NT9mlMJ/6xtg3MsyJik/qtx6UEZ93lPm8ghH3Ocbi/qrTFVNVB7ro44pcbFGmnO2
-sJ2/fh2EwWDijOtmQKBlK37p1Kf1okcnU7+Hu304M7DCPzu0zVcv0EVgXEt04rYN
-iV8daR10LI0Nz0Jjz3ykj0V0GMrS0eXKAk4kGE332MCAux/pYwou3edxgPpUVEQk
-Kz1E7NlONL+2d8ZOQosLeDVV9hft1wKTJg2xTtlh3l1UFlxhAKUQoZF3WcW9/mqq
-+9w63M3e5V7enptCHt83GGWkJQs2kr4x/5CkqtTRAPBrZjbfpH+o3to04JqtLAjL
-A/BUhEb9K8ZYrCHztLUzCdOfdenjbA2MNurCamaRy544lWXfTZ9rtlnAeMnv6wKt
-92SRKTPEO73ZpDxz1WcdgDS0bwXvetmk43ca9fbvX4F0IwqY2rUG52oo1uWhOfxW
-7dMszgPnw81+kVd/PaPbQTto907dW/t/cSQu30QqWv02HLUfUBI=
-=jEEz
+iQIzBAEBCgAdFiEEDFFbHJcTQ/ucxRxAp/sad7OSwO8FAmskRzoACgkQp/sad7OS
+wO8deA/+KDnLz8oQT50usaqpVECq6osAsucm4E+XyNMhc/yrmOgqhgHMy7eK9uO/
+jTMPkf/YQR16RxD95/Bwy6R7JM3LgbVpoksztbGtgw7Ffk4ATN1bOb3McGiE4W4v
+5Rc94lSHrhQwckrJe9Y2clpXkbTPkPN+XmYQ8sIYoTMw2vdhLgHmZab4CxFtp9Eq
+qomgAHI/Iyn4lY26ai4fysM7yfJJvNLYeeS9B9Ou8McTlRqELuxaiSPkbP2l3em1
+D0mK3j6lbDfa/XLTOs0rbQWhFXi9I5ou1lSUzO3QOQ64/QvnccMtaM0f48IxJeXh
+DNEoZgMmp2lIuoaBVkARcMK3dRVm+6ikuHXC9L1bQhQ4s93J6E9oadCzFfVEgnYp
+Aiah2SSmlRH95y2V8W+sSqE6KYNBNHgmaAX7ztPx7dxLTGFjharp0zoduamxdKmJ
+n4ETJWW5iC88yJ9DTHl2YBn/a+3wfsAZKWbBmy4n6cj5PJ9co3Rs9kTmgg6Ru0DY
+x+mWENfJFFD5/BG9GqKJmzV4EgUeVd8aFqeRX8lo5Ttk6nTig8oQ00/2NA7QetiB
+xLTVPsQw+UKOXoljLMT7d/RDg4e16Wx3pJCJe90DNW5JiLI2PZmBa/KGeCyvWe8h
+Yt4JPr87T3+8HOsXIWMtS4O16/tK8VCjN1caabYi+3wNgAFT4AA=
+=zqix
 -----END PGP SIGNATURE-----
