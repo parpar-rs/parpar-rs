@@ -1613,12 +1613,16 @@ impl Worker {
             // of rounds. Besides preserving input/output address locality,
             // this is what makes controller-driven next-round input prefetch
             // useful at all: under round-by-round stealing, round r+1 almost
-            // always lands on a different worker from round r. Keep the
-            // upstream shape opt-in until the noisy ARM matrix proves the
-            // tradeoff against stealing's better tail balance.
+            // always lands on a different worker from round r. Use the
+            // reference shape on aarch64; x86 keeps atomic stealing because
+            // its tile-major output tasks are much smaller and more numerous.
+            // PARPAR_STATIC_ROUNDS=0 remains the scheduling A/B escape hatch.
             static STATIC_ROUNDS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-            let static_rounds = *STATIC_ROUNDS
-                .get_or_init(|| std::env::var_os("PARPAR_STATIC_ROUNDS").is_some());
+            let static_rounds = *STATIC_ROUNDS.get_or_init(|| {
+                std::env::var("PARPAR_STATIC_ROUNDS")
+                    .map(|v| v != "0")
+                    .unwrap_or(cfg!(target_arch = "aarch64"))
+            });
             let shared_tasks = ShareCell::new(tasks);
             let st = &shared_tasks;
             let work_ref = &work;
