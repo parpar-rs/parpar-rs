@@ -564,7 +564,11 @@ fn direct_stage_enabled() -> bool {
     *ENABLED.get_or_init(|| {
         std::env::var("PARPAR_DIRECT_STAGE")
             .map(|v| v != "0")
-            .unwrap_or(false)
+            // The reference transfer thread writes aarch64 CLMUL inputs
+            // directly into their interleaved staging lanes. That shape is
+            // the normal path there; x86 kernels keep their own staging
+            // behavior unless the experiment is explicitly enabled.
+            .unwrap_or(cfg!(target_arch = "aarch64"))
     })
 }
 
