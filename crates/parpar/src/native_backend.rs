@@ -50,6 +50,15 @@ pub fn native_new_proc(
     staging: i32,
 ) -> Result<Box<dyn GfProc>> {
     if ocl.is_empty() {
+        // Experimental override for noisy-host scheduling depth. The memory
+        // plan still assumes the caller's staging count; this opt-in matrix
+        // knob exists to measure whether extra producer/consumer slack is
+        // worth its unplanned staging memory before changing any default.
+        let staging = std::env::var("PARPAR_STAGING_AREAS")
+            .ok()
+            .and_then(|v| v.parse::<i32>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(staging);
         return Ok(Box::new(NativeGfProc::new(
             pid, queues, slice_size, cpu, staging,
         )?));

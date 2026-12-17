@@ -372,6 +372,11 @@ pub struct CpuSpec {
     pub slice_offset: u64,
     /// 0 means "the full slice" (mirrors absent JS property).
     pub slice_size: u64,
+    /// cap on compute threads per non-tail flush. 0 = automatic
+    /// (nouts/6+1, tuned for creation shapes where the input feed
+    /// genuinely competes for cores). Reconstruction feeds are cheap
+    /// reads while the multiply dominates, so repair overrides this.
+    pub flush_threads: u32,
 }
 
 /// OpenCL backend allocation for a GfProc.

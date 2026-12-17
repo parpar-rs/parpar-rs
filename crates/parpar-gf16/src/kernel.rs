@@ -30,6 +30,16 @@ pub trait GfKernel: Send + Sync {
     fn stride(&self) -> usize;
     /// dst = packed form of src (dst.len() >= round_up(src.len(), block_len())).
     fn prepare(&self, dst: &mut [u8], src: &[u8]);
+    /// Whether prepare is the identity byte copy plus zero padding. Kernels
+    /// with a real byte rearrangement must keep the default false.
+    fn prepare_is_identity(&self) -> bool {
+        false
+    }
+    /// Output-side byte-copy finish; callers may skip materialising a
+    /// contiguous packed intermediate when this is true.
+    fn finish_is_identity(&self) -> bool {
+        self.prepare_is_identity()
+    }
     /// dst = linear form of packed src (dst.len() = src words*2 = region len).
     fn finish(&self, dst: &mut [u8], src: &[u8]);
     /// dst ^= src * coeff over a packed region.
@@ -76,6 +86,12 @@ pub trait GfKernel: Send + Sync {
     fn supports_packed(&self) -> bool {
         false
     }
+    /// Maximum inputs per block-interleaved staging group. This is a
+    /// layout property of the packed kernel path, independent of how many
+    /// regions the non-packed multi-source entry point fuses per sweep.
+    fn packed_interleave(&self) -> usize {
+        8
+    }
     /// dst ^= sum_k(src_k * coeffs_k) where region is the interleaved
     /// group: `interleave` inputs, src k's data over `len` output bytes
     /// at `region[32*(k + interleave*j) ..]` per 32B block j.
@@ -98,7 +114,9 @@ pub trait GfKernel: Send + Sync {
             self.muladd(dst, &scratch[..len], c);
         }
     }
-    /// muladd_multi_packed with the packpf dst-prefetch hint.
+    /// muladd_multi_packed with packpf prefetch hints. `pf_dst` is the
+    /// next output tile (write intent); `pf_in` is a read-intent stream,
+    /// normally the next round's input region. Either may be null.
     fn muladd_multi_packed_pf(
         &self,
         dst: &mut [u8],
@@ -106,9 +124,48 @@ pub trait GfKernel: Send + Sync {
         interleave: usize,
         coeffs: &[u16],
         pf_dst: *const u8,
+        pf_in: *const u8,
     ) {
-        let _ = pf_dst;
+        let _ = (pf_dst, pf_in);
         self.muladd_multi_packed(dst, region, interleave, coeffs);
+    }
+    /// Whether this kernel has an expanded plane representation for a
+    /// block-interleaved group tile. The representation is internal to the
+    /// multiply path; the canonical staging layout remains unchanged.
+    fn supports_packed_expanded(&self) -> bool {
+        false
+    }
+    /// Bytes needed by [`GfKernel::expand_packed_region`] for one group tile.
+    fn packed_expanded_len(&self, len: usize, interleave: usize) -> usize {
+        let _ = (len, interleave);
+        0
+    }
+    /// Transform one canonical interleaved group tile into this kernel's
+    /// expanded representation. `region` uses the layout documented for
+    /// [`GfKernel::muladd_multi_packed`].
+    fn expand_packed_region(
+        &self,
+        scratch: &mut [u8],
+        region: &[u8],
+        interleave: usize,
+        len: usize,
+    ) {
+        let _ = (scratch, region, interleave, len);
+    }
+    /// Multiply from the expanded representation. `region` is also supplied
+    /// so coefficient-1 lanes can keep the cheap canonical XOR path.
+    fn muladd_multi_packed_expanded_pf(
+        &self,
+        dst: &mut [u8],
+        region: &[u8],
+        expanded: &[u8],
+        interleave: usize,
+        coeffs: &[u16],
+        pf_dst: *const u8,
+        pf_in: *const u8,
+    ) {
+        let _ = expanded;
+        self.muladd_multi_packed_pf(dst, region, interleave, coeffs, pf_dst, pf_in);
     }
     /// dst = src * coeff (overwrite) over a packed region.
     fn mul(&self, dst: &mut [u8], src: &[u8], coeff: u16);
@@ -140,6 +197,9 @@ impl GfKernel for Lookup {
         for b in dst[n..].iter_mut() {
             *b = 0;
         }
+    }
+    fn prepare_is_identity(&self) -> bool {
+        true
     }
     fn finish(&self, dst: &mut [u8], src: &[u8]) {
         let n = dst.len().min(src.len());
@@ -188,6 +248,9 @@ impl GfKernel for Renamed {
     }
     fn prepare(&self, dst: &mut [u8], src: &[u8]) {
         self.inner.prepare(dst, src)
+    }
+    fn prepare_is_identity(&self) -> bool {
+        self.inner.prepare_is_identity()
     }
     fn finish(&self, dst: &mut [u8], src: &[u8]) {
         self.inner.finish(dst, src)
@@ -472,6 +535,16 @@ pub fn method_info(method: i32) -> parpar_backend::MethodInfo {
     let resolved = if method == 0 { auto_id() } else { method };
     for &(id, name, alignment, stride, chunk, grouping) in METHOD_INFO {
         if id == resolved {
+            // METHOD_INFO mirrors the x86-64 table. The NEON entries are
+            // architecture-dependent in the C++ oracle: aarch64 fuses two
+            // shuffle regions or eight clmul regions per pass, while 32-bit
+            // ARM uses the smaller groupings shown in the static table.
+            #[cfg(target_arch = "aarch64")]
+            let grouping = match id {
+                4 => 2,
+                28 | 29 => 8,
+                _ => grouping,
+            };
             return parpar_backend::MethodInfo {
                 id,
                 name: name.to_string(),

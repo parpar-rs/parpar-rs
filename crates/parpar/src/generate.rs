@@ -1107,12 +1107,28 @@ impl<C: GfCtx> Par2Gen<C> {
         }
         rec_data_size = rec_data_size.min(o.recovery_slices_res);
 
-        let mut staging_count = 2;
+        let mut staging_count = std::env::var("PARPAR_STAGING_AREAS")
+            .ok()
+            .and_then(|v| v.parse::<i32>().ok())
+            .filter(|&n| n > 0)
+            .unwrap_or(2);
         let mut process_batch_size = if truthy(o.process_batch_size.unwrap_or(0.0)) {
             o.process_batch_size.unwrap()
         } else {
             let multiple = gf_info.target_grouping as f64;
             let mut pbs = compat::js_math_round(12.0 / multiple) * multiple;
+            let expanded_input = std::env::var("PARPAR_EXPANDED_INPUT")
+                .map(|v| v != "0")
+                .unwrap_or(true);
+            if cfg!(target_arch = "aarch64")
+                && expanded_input
+                && (gf_info.id == 28 || gf_info.id == 29)
+            {
+                // Neoverse-N1 measurements favour a 32-input expanded CLMUL
+                // pass: it halves destination/output sweeps without the large
+                // staging and preparation penalty observed at batch64+.
+                pbs *= 2.0;
+            }
             if input_slices > 0.0 {
                 let batches = (input_slices / pbs).ceil();
                 pbs = (input_slices / batches).ceil();
@@ -1489,6 +1505,7 @@ impl<C: GfCtx> Par2Gen<C> {
             chunk_size: o.loop_tile_size as u32,
             slice_offset: 0,
             slice_size: 0,
+            flush_threads: 0,
         };
         // JS arithmetic here is plain f64: an undefined ratio yields NaN
         // slice sizes/offsets (the layout JS later crashes on in gf_init).

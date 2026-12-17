@@ -142,6 +142,33 @@ jobs:
         with:
           targets: aarch64-unknown-linux-musl,riscv64gc-unknown-linux-musl
       - uses: Swatinem/rust-cache@v2
+      # mimalloc's C build script needs a musl cross compiler. rust-lld links
+      # the Rust objects, but cc-rs still invokes <arch>-linux-musl-gcc, so
+      # provide zig cc wrappers for both qemu targets.
+      - name: zig cc for musl targets
+        shell: bash
+        run: |
+          curl -sL https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz | tar xJ
+          mkdir -p zcc
+          for target in aarch64-unknown-linux-musl riscv64gc-unknown-linux-musl; do
+            arch=$(echo "$target" | sed 's/-unknown.*//;s/riscv64gc/riscv64/')
+            zt=$(echo "$target" | sed 's/-unknown//;s/riscv64gc/riscv64/')
+            w="zcc/${arch}-linux-musl-gcc"
+            printf '%s\n' \
+              '#!/bin/sh' \
+              'out=""' \
+              'for a in "$@"; do' \
+              '  case "$a" in' \
+              '    --target=*|-target|-march=*) ;;' \
+              '    *) out="$out' \
+              '$a" ;;' \
+              '  esac' \
+              'done' \
+              "exec $PWD/zig-linux-x86_64-0.13.0/zig cc -target $zt \$out" \
+              > "$w"
+            chmod +x "$w"
+          done
+          echo "$PWD/zcc" >> "$GITHUB_PATH"
       - name: extract qemu-user
         run: |
           mkdir -p /tmp/qemu-user/root
@@ -239,6 +266,31 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+      # mimalloc's C build script needs a musl cross compiler, as in
+      # build-rust.yml.
+      - name: zig cc for musl targets
+        if: contains(matrix.target, 'musl')
+        shell: bash
+        run: |
+          curl -sL https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz | tar xJ
+          arch=$(echo "${{ matrix.target }}" | sed 's/-unknown.*//;s/riscv64gc/riscv64/')
+          zt=$(echo "${{ matrix.target }}" | sed 's/-unknown//;s/riscv64gc/riscv64/')
+          mkdir -p zcc
+          w="zcc/${arch}-linux-musl-gcc"
+          printf '%s\n' \
+            '#!/bin/sh' \
+            'out=""' \
+            'for a in "$@"; do' \
+            '  case "$a" in' \
+            '    --target=*|-target|-march=*) ;;' \
+            '    *) out="$out' \
+            '$a" ;;' \
+            '  esac' \
+            'done' \
+            "exec $PWD/zig-linux-x86_64-0.13.0/zig cc -target $zt \$out" \
+            > "$w"
+          chmod +x "$w"
+          echo "$PWD/zcc" >> "$GITHUB_PATH"
       - name: build
         run: cargo build --release --no-default-features --target ${{ matrix.target }} -p parpar
       - name: package

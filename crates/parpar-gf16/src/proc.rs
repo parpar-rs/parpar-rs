@@ -39,6 +39,13 @@ struct StagedInput {
     token: u64,
     coeffs: Vec<u16>, // one coefficient per recovery output
     packed: Vec<u8>,  // kernel-packed form, filled by the caller thread
+    /// input ordinal within the current end_input epoch, assigned before
+    /// packing. Direct staging uses it to derive fixed batch/frame slots.
+    seq: u64,
+    /// direct-to-interleaved staging target written by a pack thread. When
+    /// present, `packed` is empty and the original input storage has already
+    /// been released; the bytes live in the shared frame at this lane.
+    direct: Option<DirectTarget>,
 }
 
 /// GF(2^16) lane checksum (gf16_checksum_generic equivalent): each u16 lane
@@ -63,6 +70,15 @@ fn cksum_update(mut c: u64, data: &[u8]) -> u64 {
     c
 }
 
+fn output_cksums_disabled() -> bool {
+    static DISABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *DISABLED.get_or_init(|| {
+        std::env::var("PARPAR_NO_CKSUM")
+            .map(|v| v != "0")
+            .unwrap_or(false)
+    })
+}
+
 /// Caller/worker shared configuration: caller methods validate against
 /// atomics while the worker owns the compute state. Config mutations go
 /// through the command channel so the worker sees them in FIFO order.
@@ -81,8 +97,18 @@ struct Shared {
     /// when a batch flushes so add_input avoids a 4MB alloc+memset per
     /// slice (C++ keeps fixed staging slots instead)
     packed_pool: Mutex<Vec<Vec<u8>>>,
+    /// Opt-in fixed staging frames for identity-prepare packed kernels
+    /// (PARPAR_DIRECT_STAGE=1). Pack threads write input bytes straight
+    /// into their final interleaved positions, overlapping the copy with
+    /// the previous batch's multiply like the reference transfer thread.
+    direct_plan: Mutex<Option<Arc<DirectPlan>>>,
+    /// Batch size frozen when direct staging is first planned. Batch size
+    /// is scheduling-only, so keeping it stable preserves frame alignment
+    /// even if the recovery-output count changes mid-stream.
+    direct_batch: AtomicUsize,
     /// PARPAR_PERF instrumentation: nanoseconds accumulated per stage
     perf_prepare_ns: AtomicU64,
+    perf_direct_inputs: AtomicU64,
     perf_full_events: AtomicU64,
     perf_flush_ns: AtomicU64,
     perf_recv_idle_ns: AtomicU64,
@@ -104,6 +130,7 @@ struct PackJob {
     token: u64,
     plen: usize,
     seq: u64,
+    direct: Option<DirectTarget>,
 }
 
 /// Inputs must reach the worker in submission order (the reference backend
@@ -123,6 +150,322 @@ struct PackDispatch {
 struct PackSync {
     inflight: Mutex<usize>,
     cv: std::sync::Condvar,
+}
+
+enum DirectClaim {
+    Disabled,
+    Busy,
+    Target(DirectTarget),
+}
+
+#[derive(Clone)]
+struct DirectTarget {
+    plan: Arc<DirectPlan>,
+    batch_index: usize,
+    frame: usize,
+    lane: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct StageGeometry {
+    batch: usize,
+    tile_len: usize,
+    pack_width: usize,
+    block_len: usize,
+    group_pitch: usize,
+    round_stride: usize,
+}
+
+fn configured_stage_skew(span: usize) -> usize {
+    static SKEW_ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let enabled = *SKEW_ON.get_or_init(|| {
+        std::env::var("PARPAR_STAGE_SKEW")
+            .map(|v| v != "0")
+            .unwrap_or(false)
+    });
+    if !enabled {
+        return 0;
+    }
+    // Keep consecutive group streams 1KiB out of phase modulo the 4KiB
+    // L1D set period, rounded to whole cache lines and capped as in the
+    // independent Neoverse implementation. At width16 the unskewed pitch
+    // is commonly an exact 4KiB multiple.
+    let residue = span % 4096;
+    let wanted = (1024 + 4096 - residue) % 4096;
+    wanted.min(span / 8) / 64 * 64
+}
+
+impl StageGeometry {
+    fn new(batch: usize, tile_len: usize, pack_width: usize, block_len: usize) -> Self {
+        let pack_width = pack_width.max(1);
+        let span = pack_width * tile_len;
+        let skew = configured_stage_skew(span);
+        let group_pitch = span + skew;
+        let groups = batch.div_ceil(pack_width).max(1);
+        let last_width = (batch - (groups - 1) * pack_width).min(pack_width);
+        let round_stride = (groups - 1) * group_pitch + last_width * tile_len + skew;
+        Self {
+            batch,
+            tile_len,
+            pack_width,
+            block_len: block_len.max(1),
+            group_pitch,
+            round_stride,
+        }
+    }
+
+    fn group_width(&self, group: usize) -> usize {
+        (self.batch - group * self.pack_width).min(self.pack_width)
+    }
+
+    fn group_base(&self, group: usize) -> usize {
+        group * self.group_pitch
+    }
+
+    fn unit_offset(&self, mut unit: usize) -> usize {
+        for group in 0..self.batch.div_ceil(self.pack_width).max(1) {
+            let width = self.group_width(group);
+            if unit < width {
+                return self.group_base(group) + unit * self.tile_len;
+            }
+            unit -= width;
+        }
+        self.round_stride
+    }
+}
+
+struct DirectFrame {
+    stages: Vec<Vec<u8>>,
+    /// Owning batch index plus one; zero means free. The caller claims a
+    /// frame for the whole batch before accepting its first input, and the
+    /// worker releases it only after that batch's multiply completes.
+    batch_owner: AtomicUsize,
+}
+
+/// Fixed input-staging geometry for the direct-to-interleaved experiment.
+/// Unlike the legacy per-flush staging, the lane count is the full batch
+/// even for a partial tail: this is the same fixed-frame geometry as the
+/// reference allocator and, more importantly, makes a lane's position a
+/// pure function of its input ordinal so the pack threads can write it
+/// before the batch membership is known.
+struct DirectPlan {
+    batch: usize,
+    len: usize,
+    tile_len: usize,
+    pack_width: usize,
+    block_len: usize,
+    geom: StageGeometry,
+    frames: Vec<DirectFrame>,
+    round_buf: Vec<usize>,
+    round_local: Vec<usize>,
+}
+
+#[inline(always)]
+unsafe fn copy_stage_block(dst: *mut u8, src: *const u8, len: usize, blk: usize) {
+    if blk == 32 && len == 32 {
+        std::ptr::copy_nonoverlapping(src, dst, 32);
+    } else {
+        std::ptr::copy_nonoverlapping(src, dst, len);
+        if len < blk {
+            std::ptr::write_bytes(dst.add(len), 0, blk - len);
+        }
+    }
+}
+
+#[inline(always)]
+unsafe fn zero_stage_block(dst: *mut u8, blk: usize) {
+    if blk == 32 {
+        std::ptr::write_bytes(dst, 0, 32);
+    } else {
+        std::ptr::write_bytes(dst, 0, blk);
+    }
+}
+
+impl DirectPlan {
+    fn new(
+        batch: usize,
+        len: usize,
+        tile_len: usize,
+        pack_width: usize,
+        block_len: usize,
+        frames: usize,
+        nthreads: usize,
+    ) -> Self {
+        let nrounds = len.div_ceil(tile_len.max(1));
+        let nbufs = nthreads.max(1);
+        let geom = StageGeometry::new(batch, tile_len, pack_width, block_len);
+        let mut round_buf = vec![0usize; nrounds];
+        let mut round_local = vec![0usize; nrounds];
+        let make_frame = || {
+            let mut stages = Vec::with_capacity(nbufs);
+            for b in 0..nbufs {
+                let r_lo = b * nrounds / nbufs;
+                let r_hi = (b + 1) * nrounds / nbufs;
+                stages.push(vec![0u8; (r_hi - r_lo) * geom.round_stride]);
+            }
+            DirectFrame {
+                stages,
+                batch_owner: AtomicUsize::new(0),
+            }
+        };
+        let frames = (0..frames.max(1)).map(|_| make_frame()).collect();
+        for b in 0..nbufs {
+            let r_lo = b * nrounds / nbufs;
+            let r_hi = (b + 1) * nrounds / nbufs;
+            for r in r_lo..r_hi {
+                round_buf[r] = b;
+                round_local[r] = r - r_lo;
+            }
+        }
+        Self {
+            batch,
+            len,
+            tile_len,
+            pack_width,
+            block_len,
+            geom,
+            frames,
+            round_buf,
+            round_local,
+        }
+    }
+
+    fn matches(&self, batch: usize, len: usize, tile_len: usize, pack_width: usize, block_len: usize) -> bool {
+        self.batch == batch
+            && self.len == len
+            && self.tile_len == tile_len
+            && self.pack_width == pack_width
+            && self.block_len == block_len
+            && self.geom == StageGeometry::new(batch, tile_len, pack_width, block_len)
+    }
+
+    fn try_claim(&self, batch_index: usize, frame: usize) -> bool {
+        let owner = batch_index + 1;
+        self.frames[frame]
+            .batch_owner
+            .compare_exchange(0, owner, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+            || self.frames[frame].batch_owner.load(Ordering::Acquire) == owner
+    }
+
+    fn is_claimed_for(&self, batch_index: usize, frame: usize) -> bool {
+        self.frames[frame].batch_owner.load(Ordering::Acquire) == batch_index + 1
+    }
+
+    fn release(&self, batch_index: usize, frame: usize) {
+        let owner = batch_index + 1;
+        let _ = self.frames[frame].batch_owner.compare_exchange(
+            owner,
+            0,
+            Ordering::AcqRel,
+            Ordering::Acquire,
+        );
+    }
+
+    fn lane_offset(&self, lane: usize, block_index: usize) -> (usize, usize) {
+        let blocks_per_tile = (self.tile_len / self.block_len).max(1);
+        let round = block_index / blocks_per_tile;
+        let buf = self.round_buf[round];
+        let group = lane / self.pack_width;
+        let group_width = (self.batch - group * self.pack_width).min(self.pack_width);
+        let kbase = self.geom.group_base(group) + self.block_len * (lane % self.pack_width);
+        let off = self.round_local[round] * self.geom.round_stride
+            + kbase
+            + group_width * self.block_len * (block_index % blocks_per_tile);
+        (buf, off)
+    }
+
+    #[inline]
+    fn frame_ptr(&self, frame: usize, buf: usize) -> *mut u8 {
+        // Frames are immutable Vec allocations behind Arc, but disjoint
+        // frame/buffer memory is written through raw pointers while other
+        // frames may be multiplying. Frame ownership provides the
+        // synchronization boundary for same-memory access.
+        self.frames[frame].stages[buf].as_ptr() as *mut u8
+    }
+
+    fn write_input(&self, frame: usize, lane: usize, src: &[u8]) {
+        let blk = self.block_len;
+        let plen = src.len().min(self.len);
+        let total_blocks = self.len / blk;
+        let blocks_per_tile = (self.tile_len / blk).max(1);
+        let group = lane / self.pack_width;
+        let group_width = (self.batch - group * self.pack_width).min(self.pack_width);
+        let kbase = self.geom.group_base(group) + blk * (lane % self.pack_width);
+        let mut round = 0usize;
+        let mut pos_in_tile = 0usize;
+        let mut buf = self.round_buf[0];
+        let mut off = self.round_local[0] * self.geom.round_stride + kbase;
+        let mut block_index = 0usize;
+        let advance = |round: &mut usize,
+                           pos_in_tile: &mut usize,
+                           buf: &mut usize,
+                           off: &mut usize| {
+            *pos_in_tile += 1;
+            if *pos_in_tile == blocks_per_tile {
+                *pos_in_tile = 0;
+                *round += 1;
+                *buf = self.round_buf[*round];
+                *off = self.round_local[*round] * self.geom.round_stride + kbase;
+            } else {
+                *off += group_width * blk;
+            }
+        };
+        for chunk in src[..plen].chunks(blk) {
+            unsafe {
+                let dst = self.frame_ptr(frame, buf).add(off);
+                copy_stage_block(dst, chunk.as_ptr(), chunk.len(), blk);
+            }
+            block_index += 1;
+            if block_index < total_blocks {
+                advance(&mut round, &mut pos_in_tile, &mut buf, &mut off);
+            }
+        }
+        while block_index < total_blocks {
+            unsafe {
+                zero_stage_block(self.frame_ptr(frame, buf).add(off), blk);
+            }
+            block_index += 1;
+            if block_index < total_blocks {
+                advance(&mut round, &mut pos_in_tile, &mut buf, &mut off);
+            }
+        }
+    }
+
+    /// Recover a contiguous identity-packed input from its interleaved lane.
+    /// This is the correctness escape hatch for an otherwise unusable frame
+    /// (for example an unusual slice-size change); it is deliberately slow
+    /// and never used on the normal direct path.
+    fn extract_input(&self, frame: usize, lane: usize, out_len: usize) -> Vec<u8> {
+        let blk = self.block_len;
+        let mut out = vec![0u8; out_len];
+        for j in 0..self.len / blk {
+            let dst_off = j * blk;
+            if dst_off >= out.len() {
+                break;
+            }
+            let n = blk.min(out.len() - dst_off);
+            let (buf, off) = self.lane_offset(lane, j);
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    self.frame_ptr(frame, buf).add(off),
+                    out[dst_off..dst_off + n].as_mut_ptr(),
+                    n,
+                );
+            }
+        }
+        out
+    }
+
+    fn zero_lane(&self, frame: usize, lane: usize) {
+        let blk = self.block_len;
+        for j in 0..self.len / blk {
+            let (buf, off) = self.lane_offset(lane, j);
+            unsafe {
+                zero_stage_block(self.frame_ptr(frame, buf).add(off), blk);
+            }
+        }
+    }
 }
 
 enum Cmd {
@@ -178,31 +521,41 @@ struct Worker {
     current_slice_size: u64,
     input_batchsize: u32,
     chunk_size: u32,
+    flush_threads: u32,
 }
 
 /// Multiply-loop tile resolution (also `GfInfo.chunk_size`): user
 /// loopTileSize wins, else the kernel's idealChunkSize floored at 64KiB -
 /// per-task dispatch amortises over tile bytes and a 64KiB tile keeps the
 /// dst tile plus the batch's input window L2-resident.
-fn resolve_tile_len(kernel: &dyn GfKernel, chunk_size: u32, len: usize) -> usize {
+fn resolve_tile_len(
+    kernel: &dyn GfKernel,
+    chunk_size: u32,
+    len: usize,
+    configured_threads: usize,
+) -> usize {
     let block = kernel.block_len().max(1);
     let t = if chunk_size > 0 {
         chunk_size as usize
     } else if cfg!(target_arch = "aarch64") {
-        // position-private iteration balances two opposed constraints:
-        // enough rounds per thread for work-stealing balance (small
-        // tiles) vs per-round input windows that stay L2-resident and
-        // per-task dispatch amortisation (large tiles). idealChunkSize
-        // floors the kernel's preferred granularity; ~5 rounds per
-        // thread caps the balance loss; 32KiB caps the input window
-        // growth for typical batch sizes.
+        // Match the reference controller's chunk calculation for
+        // position-private iteration. It targets about idealChunkSize-sized
+        // rounds after distributing the slice evenly across the configured
+        // workers (roughly 8KiB tiles / 11 rounds per worker at the 1MiB,
+        // 12-core creation shape). The prior five-rounds-per-worker heuristic
+        // produced ~17KiB tiles there; cross-host measurements consistently
+        // favoured the reference-sized tile even though both fit in N1 L2.
         let ideal = (crate::kernel::method_info(kernel.id()).target_chunk as usize)
-            .max(8 * 1024);
-        let threads = std::thread::available_parallelism()
-            .map(|v| v.get())
-            .unwrap_or(8);
-        let balance = (len / (5 * threads)).max(ideal);
-        balance.min(32 * 1024)
+            .max(block);
+        let threads = configured_threads.max(1);
+        let target_thread_chunk = len.div_ceil(threads);
+        let num_chunks = if target_thread_chunk <= ideal / 2 {
+            (len + ideal / 2) / ideal
+        } else {
+            ((target_thread_chunk + ideal / 2) / ideal).max(1) * threads
+        }
+        .max(1);
+        len.div_ceil(num_chunks)
     } else {
         // tile-major shared iteration (x86_64): input windows are served
         // from the big shared L3 regardless of granularity, so tiles only
@@ -210,9 +563,32 @@ fn resolve_tile_len(kernel: &dyn GfKernel, chunk_size: u32, len: usize) -> usize
         (crate::kernel::method_info(kernel.id()).target_chunk as usize)
             .max(64 * 1024)
     };
-    t.max(block).min(len.max(1)).div_ceil(block) * block
+    let align = block.max(kernel.stride() as usize);
+    t.max(align).min(len.max(1)).div_ceil(align) * align
 }
 
+
+fn direct_stage_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("PARPAR_DIRECT_STAGE")
+            .map(|v| v != "0")
+            // The reference transfer thread writes aarch64 CLMUL inputs
+            // directly into their interleaved staging lanes. That shape is
+            // the normal path there; x86 kernels keep their own staging
+            // behavior unless the experiment is explicitly enabled.
+            .unwrap_or(cfg!(target_arch = "aarch64"))
+    })
+}
+
+fn batch_size_for(shared: &Shared, worker: &Worker, kernel: &dyn GfKernel) -> usize {
+    let direct = shared.direct_batch.load(Ordering::Acquire);
+    if direct != 0 {
+        direct
+    } else {
+        worker.effective_batch(kernel)
+    }
+}
 
 /// Persistent compute crew: flush_batch parallelises across scoped worker
 /// threads. Spawning those threads per flush costs ~15us each on the
@@ -402,25 +778,93 @@ impl<T> ShareCell<T> {
     }
 }
 
-impl Worker {
-    fn aligned_size(&self, kernel: &dyn GfKernel) -> usize {
-        packed_len(kernel, self.current_slice_size as usize)
-    }
+/// Experimental reference-layout padding. ParPar reserves one extra stride
+/// per input/output lane for its embedded memory checksum, so its staging
+/// lanes and output rows are not exact slice-length power-of-two streams.
+/// The checksum itself is not modelled here; appending a zero lane padding
+/// block is mathematically inert (c*0 = 0) but reproduces the reference
+/// memory geometry so its cache effects can be measured.
+fn cksum_layout_pad_enabled() -> bool {
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        std::env::var("PARPAR_CKSUM_PAD")
+            .map(|v| v != "0")
+            .unwrap_or(false)
+    })
+}
 
-    /// Contiguous copy of output `idx`'s accumulated packed data
-    /// (`layout_len` bytes) out of the interleaved layout - used by the
-    /// Output command and the output checksum.
-    fn gather_output(&self, idx: usize) -> Vec<u8> {
-        let len = self.layout_len;
-        let tile = self.out_tile.max(1);
-        let nouts = self.exponents.len().max(1);
-        let mut tmp = vec![0u8; len];
+fn proc_packed_len(kernel: &dyn GfKernel, slice_size: usize) -> usize {
+    packed_len(kernel, slice_size)
+        + if cksum_layout_pad_enabled() {
+            kernel.stride() as usize
+        } else {
+            0
+        }
+}
+
+/// Gather, checksum and finish one live output. Identity-finish kernels
+/// (the normal aarch64 CLMUL path) can stream the tile-interleaved
+/// output directly to the caller instead of paying an intermediate
+/// contiguous gather buffer plus another finish copy.
+fn finish_live_output(
+    kernel: &dyn GfKernel,
+    len: usize,
+    tile: usize,
+    nouts: usize,
+    flat: &[u8],
+    cksums: &[u64],
+    plen: usize,
+    sslice: usize,
+    index: usize,
+    out: &mut SliceBuf,
+) -> bool {
+    let tile = tile.max(1);
+    let plen = plen.min(len);
+    let avail = sslice.min(out.data.len());
+    let clen = plen;
+    let do_ck = index < cksums.len();
+    let mut c = 0;
+    let mut pos = 0usize;
+    if kernel.finish_is_identity() {
         for r in 0..len.div_ceil(tile) {
             let tb = (len - r * tile).min(tile);
-            let off = (r * nouts + idx) * tile;
-            tmp[r * tile..r * tile + tb].copy_from_slice(&self.outputs_flat[off..off + tb]);
+            let off = (r * nouts + index) * tile;
+            let src = &flat[off..off + tb];
+            if pos < avail {
+                let take = tb.min(avail - pos);
+                out.data[pos..pos + take].copy_from_slice(&src[..take]);
+            }
+            if do_ck && pos < clen {
+                let take = tb.min(clen - pos);
+                c = cksum_update(c, &src[..take]);
+            }
+            pos += tb;
         }
-        tmp
+        out.len = avail;
+        return !do_ck || c == cksums[index];
+    }
+    let mut g = Vec::with_capacity(len);
+    unsafe { g.set_len(len) };
+    for r in 0..len.div_ceil(tile) {
+        let tb = (len - r * tile).min(tile);
+        let off = (r * nouts + index) * tile;
+        let src = &flat[off..off + tb];
+        g[r * tile..r * tile + tb].copy_from_slice(src);
+        if do_ck && pos < clen {
+            let take = tb.min(clen - pos);
+            c = cksum_update(c, &src[..take]);
+        }
+        pos += tb;
+    }
+    kernel.finish(&mut out.data[..avail], &g);
+    out.len = avail;
+    !do_ck || c == cksums[index]
+}
+
+
+impl Worker {
+    fn aligned_size(&self, kernel: &dyn GfKernel) -> usize {
+        proc_packed_len(kernel, self.current_slice_size as usize)
     }
 
     /// Parallel processing of a batch of output requests across the
@@ -458,17 +902,10 @@ impl Worker {
                 let mut valid = configured;
                 let avail = sslice.min(out.data.len());
                 if live {
-                    let mut g = vec![0u8; len];
-                    for r in 0..len.div_ceil(tile) {
-                        let tb = (len - r * tile).min(tile);
-                        let off = (r * nouts + index) * tile;
-                        g[r * tile..r * tile + tb].copy_from_slice(&flat[off..off + tb]);
-                    }
-                    if index < cksums.len() {
-                        valid = cksum_update(0, &g[..plen.min(g.len())]) == cksums[index];
-                    }
-                    kernel.finish(&mut out.data[..avail], &g);
-                    out.len = avail;
+                    valid = finish_live_output(
+                        &**kernel, len, tile, nouts, flat, cksums, plen, sslice, index,
+                        &mut out,
+                    );
                 } else {
                     out.data[..avail].fill(0);
                     out.len = avail;
@@ -509,21 +946,10 @@ impl Worker {
                     let n = sslice;
                     let avail = n.min(out.data.len());
                     if live {
-                        // single gather feeds both the checksum and the
-                        // finish transform
-                        let mut g = vec![0u8; len];
-                        for r in 0..len.div_ceil(tile) {
-                            let tb = (len - r * tile).min(tile);
-                            let off = (r * nouts + index) * tile;
-                            g[r * tile..r * tile + tb]
-                                .copy_from_slice(&flat[off..off + tb]);
-                        }
-                        if index < cksums.len() {
-                            valid = cksum_update(0, &g[..plen.min(g.len())])
-                                == cksums[index];
-                        }
-                        knl.finish(&mut out.data[..avail], &g);
-                        out.len = avail;
+                        valid = finish_live_output(
+                            knl, len, tile, nouts, flat, cksums, plen, sslice, index,
+                            &mut out,
+                        );
                     } else {
                         out.data[..avail].fill(0);
                         out.len = avail;
@@ -548,8 +974,14 @@ impl Worker {
     /// preserving existing contributions when only the packed length grew
     /// (same tile granularity => same in-row offsets, so a prefix copy
     /// keeps every stored round).
-    fn rebuild_outputs(&mut self, kernel: &dyn GfKernel, len: usize, nouts: usize) {
-        let tile = resolve_tile_len(kernel, self.chunk_size, len);
+    fn rebuild_outputs(
+        &mut self,
+        kernel: &dyn GfKernel,
+        len: usize,
+        nouts: usize,
+        configured_threads: usize,
+    ) {
+        let tile = resolve_tile_len(kernel, self.chunk_size, len, configured_threads);
         let nrounds = len.div_ceil(tile);
         let need = nrounds * nouts * tile;
         if tile == self.out_tile && len >= self.layout_len {
@@ -647,6 +1079,17 @@ impl Worker {
         // zero-length slice region: nothing to multiply - release staging
         if len == 0 {
             let n = staged.len();
+            let mut released: Vec<(Arc<DirectPlan>, usize, usize)> = Vec::new();
+            for inp in &staged {
+                if let Some(t) = inp.direct.as_ref() {
+                    if !released.iter().any(|(plan, frame, batch)| {
+                        Arc::ptr_eq(plan, &t.plan) && *frame == t.frame && *batch == t.batch_index
+                    }) {
+                        t.plan.release(t.batch_index, t.frame);
+                        released.push((t.plan.clone(), t.frame, t.batch_index));
+                    }
+                }
+            }
             for inp in staged {
                 emit(ProcEvent::InputDone {
                     token: inp.token,
@@ -666,7 +1109,12 @@ impl Worker {
             usize::MAX
         };
         if self.layout_len != len || need > self.outputs_flat.len() {
-            self.rebuild_outputs(&**kernel, len, self.exponents.len());
+            self.rebuild_outputs(
+                &**kernel,
+                len,
+                self.exponents.len(),
+                shared.num_threads.load(Ordering::Relaxed) as usize,
+            );
         }
         let mut coeffs: Vec<Vec<u16>> = Vec::with_capacity(staged.len());
         for inp in staged.iter_mut() {
@@ -695,6 +1143,11 @@ impl Worker {
         // The tail flush runs once the feed is done and gets everything.
         let nthreads = if tail {
             nthreads
+        } else if self.flush_threads > 0 {
+            // caller-declared compute-heavy shape (reconstruction): the
+            // feed is cheap reads and the multiply is the bottleneck, so
+            // the creation-tuned output-count cap must not strangle it
+            nthreads.min(self.flush_threads as usize)
         } else {
             nthreads.min((nouts / 6 + 1).max(1))
         };
@@ -748,95 +1201,350 @@ impl Worker {
         // path against plain per-input runs on production workloads
         static NO_PACKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let no_packed = *NO_PACKED.get_or_init(|| std::env::var_os("PARPAR_NO_PACKED").is_some());
-        let use_packed = kernel_ref.supports_packed() && ninputs > 1 && !no_packed;
+        let initially_direct = staged.iter().any(|inp| inp.direct.is_some());
+        let mut use_packed =
+            kernel_ref.supports_packed() && (ninputs > 1 || initially_direct) && !no_packed;
+        let pack_width = kernel_ref.packed_interleave().max(1);
+
+        // Validate direct-frame geometry before treating it as staging.
+        // Normal operation is exact by construction: input ordinals reset
+        // at end_input, the batch size is frozen, and every lane is at
+        // seq%batch. If an unusual API sequence breaks that invariant (or
+        // the slice shape changes), recover each direct lane into a plain
+        // contiguous packed buffer and use the legacy copy path instead.
+        let mut direct_ctx: Option<(Arc<DirectPlan>, usize, usize)> = None;
+        let mut direct_release: Vec<(Arc<DirectPlan>, usize, usize)> = Vec::new();
+        if initially_direct {
+            for inp in staged.iter() {
+                if let Some(t) = inp.direct.as_ref() {
+                    if !direct_release.iter().any(|(plan, frame, batch)| {
+                        Arc::ptr_eq(plan, &t.plan) && *frame == t.frame && *batch == t.batch_index
+                    }) {
+                        direct_release.push((t.plan.clone(), t.frame, t.batch_index));
+                    }
+                }
+            }
+            if let Some(first) = staged.iter().find_map(|inp| inp.direct.as_ref()) {
+                let plan = first.plan.clone();
+                let frame = first.frame;
+                let batch_index = first.batch_index;
+                let consistent = staged.len() <= plan.batch
+                    && plan.len == len
+                    && plan.pack_width == pack_width
+                    && plan.block_len == kernel_ref.block_len()
+                    && staged.iter().enumerate().all(|(i, inp)| {
+                        let pos = (inp.seq as usize) % plan.batch;
+                        let batch = (inp.seq as usize) / plan.batch;
+                        pos == i
+                            && batch == batch_index
+                            && inp.direct.as_ref().is_none_or(|t| {
+                                Arc::ptr_eq(&t.plan, &plan)
+                                    && t.frame == frame
+                                    && t.batch_index == batch_index
+                                    && t.lane == i
+                            })
+                    });
+                if consistent {
+                    direct_ctx = Some((plan, frame, batch_index));
+                } else {
+                    for inp in staged.iter_mut() {
+                        if let Some(t) = inp.direct.take() {
+                            inp.packed = t.plan.extract_input(t.frame, t.lane, len);
+                        }
+                    }
+                    use_packed = kernel_ref.supports_packed() && ninputs > 1 && !no_packed;
+                }
+            }
+        }
+        let layout_inputs = direct_ctx
+            .as_ref()
+            .map(|(plan, _, _)| plan.batch)
+            .unwrap_or(ninputs);
+        // Identity-prepare inputs normally skip their intermediate packed
+        // copy on the pack threads. The scalar fallback paths still need a
+        // real packed buffer (single-input flushes and the PARPAR_NO_PACKED
+        // A/B escape hatch), so materialise it here only for those cases.
+        if kernel_ref.prepare_is_identity() && !use_packed {
+            for inp in staged.iter_mut() {
+                if inp.packed.is_empty() {
+                    let mut packed = vec![0u8; packed_len(kernel_ref, self.slice_size as usize)];
+                    kernel_ref.prepare(&mut packed, inp.buf.as_bytes());
+                    inp.packed = packed;
+                    inp.buf.release_storage();
+                }
+            }
+        }
         // output-major coeff rows for the packed path (C++
         // `vals = coeffs + out*inputGrouping`): one contiguous u16 row
         // per output - no per-task pointer chasing
         let mut coeffs_flat: Vec<u16> = Vec::new();
         if use_packed {
-            coeffs_flat.reserve(nouts * ninputs);
+            coeffs_flat.reserve(nouts * layout_inputs);
             for o in 0..nouts {
-                for c in coeffs.iter() {
-                    coeffs_flat.push(c.get(o).copied().unwrap_or(0));
+                for i in 0..layout_inputs {
+                    coeffs_flat.push(
+                        coeffs
+                            .get(i)
+                            .and_then(|c| c.get(o))
+                            .copied()
+                            .unwrap_or(0),
+                    );
                 }
             }
         }
         let coeffs_flat = &coeffs_flat;
+        // Experiment escape hatch: disable controller-driven next-output /
+        // next-input prefetch without a rebuild. The hint wires are otherwise
+        // part of the reference structure, so keep them enabled by default.
+        static NO_CTRL_PREFETCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let no_ctrl_prefetch = *NO_CTRL_PREFETCH
+            .get_or_init(|| std::env::var_os("PARPAR_NO_CTRL_PREFETCH").is_some());
+        // Expanded-plane multiply input. Hoisting the LD2 deinterleave and
+        // Karatsuba middle-plane XOR out of the per-output loop costs a 1.5x
+        // scratch stream once per round, but measured faster than canonical
+        // input on Neoverse-N1 once source self-prefetch is disabled.
+        static EXPANDED_INPUT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let expanded_input = *EXPANDED_INPUT.get_or_init(|| {
+            std::env::var("PARPAR_EXPANDED_INPUT")
+                .map(|v| v != "0")
+                .unwrap_or(cfg!(target_arch = "aarch64"))
+        });
         // packed path (C++ INTERLEAVE_INPUTS): for kernels that can read
-        // block-interleaved staging, input k of each 8-input group gets
-        // its block j at stage[g*8*len + ng*32*j + 32k] - the fused
-        // muladd then walks one sequential src stream per group instead
-        // of 8 separate ones. Short inputs leave zeroed slots (c*0 = 0).
-        let ngroups = ninputs.div_ceil(8);
+        // block-interleaved staging, input k of each pack_width-input group
+        // gets its block j at stage[group_base + ng*32*j + 32k] - the fused
+        // muladd then walks one sequential src stream per group instead of
+        // separate per-input streams. Short inputs leave zeroed slots
+        // (c*0 = 0).
+        let ngroups = layout_inputs.div_ceil(pack_width);
+        let stage_geom = direct_ctx
+            .as_ref()
+            .map(|(plan, _, _)| plan.geom)
+            .unwrap_or_else(|| {
+                StageGeometry::new(layout_inputs, tile_len, pack_width, kernel_ref.block_len())
+            });
         if use_packed {
             let blk = kernel_ref.block_len();
             // chunk-major layout (C++ srcPtr = input + round*chunkSize*
-            // inputGrouping): [round][group][8-interleaved blocks] so a
+            // inputGrouping): [round][group][interleaved blocks] so a
             // task's whole src window per round is one contiguous span.
-            // Rounds partition contiguously across nthreads buffers -
-            // separate allocations spread L3 home-node traffic
+            // Rounds partition contiguously across thread-count buffers -
+            // separate allocations spread L3 home-node traffic.
             let blocks_per_tile = tile_len / blk;
             let nrounds_p = len.div_ceil(tile_len);
-            self.packed_round_buf.clear();
-            self.packed_round_buf.resize(nrounds_p, 0);
-            self.packed_round_local.clear();
-            self.packed_round_local.resize(nrounds_p, 0);
-            self.packed_stages.truncate(nthreads.max(1));
-            while self.packed_stages.len() < nthreads.max(1) {
-                self.packed_stages.push(Vec::new());
-            }
-            for b in 0..self.packed_stages.len() {
-                let r_lo = b * nrounds_p / self.packed_stages.len();
-                let r_hi = (b + 1) * nrounds_p / self.packed_stages.len();
-                let need = (r_hi - r_lo) * ninputs * tile_len;
-                if self.packed_stages[b].len() < need {
-                    self.packed_stages[b].resize(need, 0);
+            let (stage_ptrs, round_buf_c, round_local_c) = if let Some((plan, frame, _)) =
+                direct_ctx.as_ref()
+            {
+                let frame = &plan.frames[*frame];
+                (
+                    frame
+                        .stages
+                        .iter()
+                        .map(|b| b.as_ptr() as usize)
+                        .collect::<Vec<_>>(),
+                    plan.round_buf.clone(),
+                    plan.round_local.clone(),
+                )
+            } else {
+                self.packed_round_buf.clear();
+                self.packed_round_buf.resize(nrounds_p, 0);
+                self.packed_round_local.clear();
+                self.packed_round_local.resize(nrounds_p, 0);
+                self.packed_stages.truncate(nthreads.max(1));
+                while self.packed_stages.len() < nthreads.max(1) {
+                    self.packed_stages.push(Vec::new());
                 }
-                for r in r_lo..r_hi {
-                    self.packed_round_buf[r] = b;
-                    self.packed_round_local[r] = r - r_lo;
+                for b in 0..self.packed_stages.len() {
+                    let r_lo = b * nrounds_p / self.packed_stages.len();
+                    let r_hi = (b + 1) * nrounds_p / self.packed_stages.len();
+                    let need = (r_hi - r_lo) * stage_geom.round_stride;
+                    if self.packed_stages[b].len() < need {
+                        self.packed_stages[b].resize(need, 0);
+                    }
+                    for r in r_lo..r_hi {
+                        self.packed_round_buf[r] = b;
+                        self.packed_round_local[r] = r - r_lo;
+                    }
                 }
-            }
-            for (i, inp) in staged.iter().enumerate() {
-                let g = i / 8;
-                let ng = (ninputs - g * 8).min(8);
-                let plen = inp.packed.len().min(len);
-                let kbase = g * 8 * tile_len + blk * (i % 8);
-                let mut j = 0;
-                for chunk in inp.packed[..plen].chunks(blk) {
-                    let r = j / blocks_per_tile;
-                    let b = self.packed_round_buf[r];
-                    let off = self.packed_round_local[r] * ninputs * tile_len
-                        + kbase
-                        + ng * blk * (j % blocks_per_tile);
-                    self.packed_stages[b][off..off + chunk.len()].copy_from_slice(chunk);
-                    self.packed_stages[b][off + chunk.len()..off + blk].fill(0);
-                    j += 1;
+                (
+                    self.packed_stages
+                        .iter_mut()
+                        .map(|b| b.as_mut_ptr() as usize)
+                        .collect::<Vec<_>>(),
+                    self.packed_round_buf.clone(),
+                    self.packed_round_local.clone(),
+                )
+            };
+            // Parallel fallback interleave for inputs not already written by
+            // the direct pack path. Input-major tasks: input k owns interleave
+            // slot k of its group, so byte ranges never overlap across inputs
+            // (adjacent slots may share a cache line - benign false sharing).
+            let copy_input = |i: usize,
+                              stage_ptrs: &[usize],
+                              round_buf: &[usize],
+                              round_local: &[usize],
+                              inp: &StagedInput| {
+                if inp.direct.is_some() {
+                    return;
+                }
+                let g = i / pack_width;
+                let ng = (layout_inputs - g * pack_width).min(pack_width);
+                // identity-prepare kernels may carry no intermediate packed
+                // copy; interleave directly from the original input bytes
+                let src: &[u8] = if inp.packed.is_empty() {
+                    inp.buf.as_bytes()
+                } else {
+                    &inp.packed[..]
+                };
+                let plen = src.len().min(len);
+                let kbase = stage_geom.group_base(g) + blk * (i % pack_width);
+                let total_blocks = len / blk;
+                let mut r = 0usize;
+                let mut pos_in_tile = 0usize;
+                let mut b = round_buf[0];
+                let mut off = round_local[0] * stage_geom.round_stride + kbase;
+                let advance = |r: &mut usize,
+                               pos_in_tile: &mut usize,
+                               b: &mut usize,
+                               off: &mut usize| {
+                    *pos_in_tile += 1;
+                    if *pos_in_tile == blocks_per_tile {
+                        *pos_in_tile = 0;
+                        *r += 1;
+                        *b = round_buf[*r];
+                        *off = round_local[*r] * stage_geom.round_stride + kbase;
+                    } else {
+                        *off += ng * blk;
+                    }
+                };
+                let mut block_index = 0usize;
+                for chunk in src[..plen].chunks(blk) {
+                    unsafe {
+                        let dst = (stage_ptrs[b] + off) as *mut u8;
+                        copy_stage_block(dst, chunk.as_ptr(), chunk.len(), blk);
+                    }
+                    block_index += 1;
+                    if block_index < total_blocks {
+                        advance(&mut r, &mut pos_in_tile, &mut b, &mut off);
+                    }
                 }
                 // a staged input may be shorter than the slice (grew after
                 // staging or a partial tail slice) - zero its interleaved
                 // tail so it contributes c*0 = 0 instead of stale data
-                for j in (plen + blk - 1) / blk..len / blk {
-                    let r = j / blocks_per_tile;
-                    let b = self.packed_round_buf[r];
-                    let off = self.packed_round_local[r] * ninputs * tile_len
-                        + kbase
-                        + ng * blk * (j % blocks_per_tile);
-                    self.packed_stages[b][off..off + blk].fill(0);
+                while block_index < total_blocks {
+                    unsafe {
+                        zero_stage_block((stage_ptrs[b] + off) as *mut u8, blk);
+                    }
+                    block_index += 1;
+                    if block_index < total_blocks {
+                        advance(&mut r, &mut pos_in_tile, &mut b, &mut off);
+                    }
+                }
+            };
+            if nthreads > 1 && staged.len() > 3 {
+                let sp = &stage_ptrs;
+                let rb = &round_buf_c;
+                let rl = &round_local_c;
+                let ci = &copy_input;
+                let nin = staged.len();
+                let staged_rc = ShareCell::new(&staged);
+                let stg = &staged_rc;
+                let cursor = AtomicUsize::new(0);
+                let cur = &cursor;
+                crew.dispatch(&move |tid: usize| {
+                    if tid >= nthreads {
+                        return;
+                    }
+                    loop {
+                        let i = cur.fetch_add(1, Ordering::Relaxed);
+                        if i >= nin {
+                            break;
+                        }
+                        let inp = unsafe { &(**stg.0.get())[i] };
+                        ci(i, sp, rb, rl, inp);
+                    }
+                });
+            } else {
+                for (i, inp) in staged.iter().enumerate() {
+                    copy_input(i, &stage_ptrs, &round_buf_c, &round_local_c, inp);
+                }
+            }
+            // A partial tail still uses fixed-width frame geometry. Lanes
+            // with no input must contribute coefficient*0; because frames
+            // are reused, clear those lanes explicitly rather than relying
+            // on the initial allocation being zero.
+            if let Some((plan, frame, _)) = direct_ctx.as_ref() {
+                for lane in ninputs..layout_inputs {
+                    plan.zero_lane(*frame, lane);
+                }
+            }
+            // Direct-input bytes have been consumed into the interleaved
+            // stage. Return their backing store before the multiply rather
+            // than at InputDone: keeping a whole batch of reader buffers
+            // pinned for the multiply can starve the reader pool and
+            // re-create the chunked-backpressure deadlock the packed copy
+            // originally avoided.
+            for inp in staged.iter_mut() {
+                if inp.packed.is_empty() {
+                    inp.buf.release_storage();
                 }
             }
         }
-        let stages = &self.packed_stages;
-        let round_buf = &self.packed_round_buf;
-        let round_local = &self.packed_round_local;
+        let (stages, round_buf, round_local): (&[Vec<u8>], &[usize], &[usize]) =
+            match direct_ctx.as_ref() {
+                Some((plan, frame, _)) => (
+                    &plan.frames[*frame].stages[..],
+                    &plan.round_buf[..],
+                    &plan.round_local[..],
+                ),
+                None => (
+                    &self.packed_stages[..],
+                    &self.packed_round_buf[..],
+                    &self.packed_round_local[..],
+                ),
+            };
         let packed_inputs: Vec<&[u8]> = if use_packed {
             Vec::new()
         } else {
             staged.iter().map(|i| &i.packed[..]).collect()
         };
         let work = |group: Vec<(usize, usize, usize, usize)>| {
+            let mut expanded_scratch: Vec<u8> = Vec::new();
             for (toff, tl, ostart, oend) in group {
                 let round = toff / tile_len;
+                let expanded_groups = if use_packed
+                    && expanded_input
+                    && kernel_ref.supports_packed_expanded()
+                    && oend - ostart >= 4
+                {
+                    let r = toff / tile_len;
+                    let buf = &stages[round_buf[r]];
+                    let round_base = round_local[r] * stage_geom.round_stride;
+                    let mut offsets = Vec::with_capacity(ngroups);
+                    let mut total = 0usize;
+                    for g in 0..ngroups {
+                        let ng = (layout_inputs - g * pack_width).min(pack_width);
+                        let elen = kernel_ref.packed_expanded_len(tl, ng);
+                        offsets.push((total, elen));
+                        total += elen;
+                    }
+                    if expanded_scratch.len() < total {
+                        expanded_scratch.resize(total, 0);
+                    }
+                    for g in 0..ngroups {
+                        let ng = (layout_inputs - g * pack_width).min(pack_width);
+                        let base = round_base + stage_geom.group_base(g);
+                        let (off, elen) = offsets[g];
+                        kernel_ref.expand_packed_region(
+                            &mut expanded_scratch[off..off + elen],
+                            &buf[base..base + ng * tl],
+                            ng,
+                            tl,
+                        );
+                    }
+                    Some(offsets)
+                } else {
+                    None
+                };
                 for o in ostart..oend {
                 // dst tile for this (round, output) in the flat layout
                 // [round][output][tile] - raw pointer because tiles alias
@@ -862,7 +1570,11 @@ impl Worker {
                     // layout (dst[..tl] may be a short tail), so the next
                     // output's tile is always at dst+tile_len; kernels
                     // without prefetch ignore it
-                    let mut pf = dst.as_ptr().wrapping_add(tile_len);
+                    let mut pf = if no_ctrl_prefetch {
+                        std::ptr::null()
+                    } else {
+                        dst.as_ptr().wrapping_add(tile_len)
+                    };
                     if (pf as usize) >= flat_end {
                         pf = std::ptr::null();
                     }
@@ -873,25 +1585,72 @@ impl Worker {
                     };
                     if use_packed {
                         // interleaved staging already encodes the groups;
-                        // coeff-0/1 members multiply like the rest (C++ pays
-                        // the same) and coeff gaps read as 0
+                        // coeff gaps read as 0, and the packed kernel folds
+                        // an all-coefficient-1 group to a plain XOR pass
                         if first_mul {
                             dst.fill(0);
                         }
                         let r = toff / tile_len;
                         let buf = &stages[round_buf[r]];
-                        let round_base = round_local[r] * ninputs * tile_len;
-                        let vals = &coeffs_flat[o * ninputs..o * ninputs + ninputs];
+                        let round_base = round_local[r] * stage_geom.round_stride;
+                        let vals = &coeffs_flat[o * layout_inputs..o * layout_inputs + layout_inputs];
+                        // packpf input prefetch (C++ controller compute_worker):
+                        // stream the NEXT round's input region into cache,
+                        // spread across the trailing output passes so the
+                        // region arrives once. Unlike the reference's two-
+                        // group-at-a-time drive, this kernel can prefetch input
+                        // and output in the same pass, so every group is an
+                        // input-prefetch slot and each slot covers one tl-sized
+                        // unit of the next region.
+                        let pf_in_base = if !no_ctrl_prefetch && r + 1 < nrounds {
+                            let nb = &stages[round_buf[r + 1]];
+                            let nbase = round_local[r + 1] * stage_geom.round_stride;
+                            let slots = ngroups.max(1);
+                            let passes = layout_inputs.div_ceil(slots);
+                            let nrange = oend - ostart;
+                            let ipoo = nrange.saturating_sub(passes);
+                            let orel = o - ostart;
+                            if orel >= ipoo {
+                                let unit0 = (orel - ipoo) * slots;
+                                Some((nb.as_ptr() as usize + nbase, unit0))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
                         for g in 0..ngroups {
-                            let ng = (ninputs - g * 8).min(8);
-                            let base = round_base + g * 8 * tile_len;
-                            kernel_ref.muladd_multi_packed_pf(
-                                dst,
-                                &buf[base..base + ng * tl],
-                                ng,
-                                &vals[g * 8..g * 8 + ng],
-                                pf,
-                            );
+                            let ng = (layout_inputs - g * pack_width).min(pack_width);
+                            let base = round_base + stage_geom.group_base(g);
+                            let pf_out = if g == 0 { pf } else { std::ptr::null() };
+                            let pf_in = match pf_in_base {
+                                Some((b, unit0)) if unit0 + g < layout_inputs => {
+                                    (b + stage_geom.unit_offset(unit0 + g)) as *const u8
+                                }
+                                _ => std::ptr::null(),
+                            };
+                            let region = &buf[base..base + ng * tl];
+                            if let Some(offsets) = expanded_groups.as_ref() {
+                                let (eo, elen) = offsets[g];
+                                kernel_ref.muladd_multi_packed_expanded_pf(
+                                    dst,
+                                    region,
+                                    &expanded_scratch[eo..eo + elen],
+                                    ng,
+                                    &vals[g * pack_width..g * pack_width + ng],
+                                    pf_out,
+                                    pf_in,
+                                );
+                            } else {
+                                kernel_ref.muladd_multi_packed_pf(
+                                    dst,
+                                    region,
+                                    ng,
+                                    &vals[g * pack_width..g * pack_width + ng],
+                                    pf_out,
+                                    pf_in,
+                                );
+                            }
                             pf = std::ptr::null();
                         }
                         continue;
@@ -944,34 +1703,95 @@ impl Worker {
         };
         let _workt = std::time::Instant::now();
         if nthreads > 1 && ntasks > 1 {
-            // atomic work-stealing over the persistent crew: multiply
-            // tiles are uniform-size, so a shared cursor rebalances when
-            // feed/write threads preempt some workers - the static
-            // partition could not recover finish-time variance and every
-            // flush paid its slowest thread. fetch_add hands each index
-            // to exactly one thread, so the per-task &mut dst slices
-            // never alias; uncontended acquisition order stays mostly
-            // contiguous per thread, preserving dst-span locality
-            let cursor = AtomicUsize::new(0);
-            let cur = &cursor;
+            // The reference controller assigns each worker a contiguous run
+            // of rounds. Besides preserving input/output address locality,
+            // this is what makes controller-driven next-round input prefetch
+            // useful at all: under round-by-round stealing, round r+1 almost
+            // always lands on a different worker from round r. Use the
+            // reference shape on aarch64; x86 keeps atomic stealing because
+            // its tile-major output tasks are much smaller and more numerous.
+            // PARPAR_STATIC_ROUNDS=0 remains the scheduling A/B escape hatch.
+            static STATIC_ROUNDS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+            let static_rounds = *STATIC_ROUNDS.get_or_init(|| {
+                std::env::var("PARPAR_STATIC_ROUNDS")
+                    .map(|v| v != "0")
+                    .unwrap_or(cfg!(target_arch = "aarch64"))
+            });
             let shared_tasks = ShareCell::new(tasks);
             let st = &shared_tasks;
             let work_ref = &work;
-            crew.dispatch(&move |tid: usize| {
-                if tid >= nthreads {
-                    return;
-                }
-                loop {
-                    let i = cur.fetch_add(1, Ordering::Relaxed);
-                    if i >= ntasks {
-                        break;
+            if static_rounds {
+                crew.dispatch(&move |tid: usize| {
+                    if tid >= nthreads {
+                        return;
                     }
-                    let task = unsafe { &mut *st.0.get() }[i].take().unwrap();
-                    work_ref(vec![task]);
-                }
-            });
+                    let active = nthreads.min(ntasks);
+                    if tid >= active {
+                        return;
+                    }
+                    // Near-even contiguous partition. Rounds are uniform in
+                    // the creation shape; the remainder goes to the earliest
+                    // workers, matching the reference's preference for
+                    // locality over perfect tail balance.
+                    let base = ntasks / active;
+                    let rem = ntasks % active;
+                    let start = tid * base + tid.min(rem);
+                    let count = base + usize::from(tid < rem);
+                    let mut group = Vec::with_capacity(count);
+                    for i in start..start + count {
+                        group.push(unsafe { &mut *st.0.get() }[i].take().unwrap());
+                    }
+                    work_ref(group);
+                });
+            } else {
+                // atomic work-stealing over the persistent crew: multiply
+                // tiles are uniform-size, so a shared cursor rebalances when
+                // feed/write threads preempt some workers - the static
+                // partition could not recover finish-time variance and every
+                // flush paid its slowest thread. fetch_add hands each index
+                // to exactly one thread, so the per-task &mut dst slices
+                // never alias
+                let cursor = AtomicUsize::new(0);
+                let cur = &cursor;
+                // Hybrid experiment: steal contiguous chunks rather than
+                // single rounds. Most next-round prefetches inside a chunk
+                // remain useful, while the atomic cursor still rebalances
+                // worker preemption at chunk granularity.
+                static STEAL_CHUNK: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+                let steal_chunk = (*STEAL_CHUNK.get_or_init(|| {
+                    std::env::var("PARPAR_STEAL_CHUNK")
+                        .ok()
+                        .and_then(|v| v.parse::<usize>().ok())
+                        .unwrap_or(1)
+                }))
+                .clamp(1, 16);
+                crew.dispatch(&move |tid: usize| {
+                    if tid >= nthreads {
+                        return;
+                    }
+                    loop {
+                        let start = cur.fetch_add(steal_chunk, Ordering::Relaxed);
+                        if start >= ntasks {
+                            break;
+                        }
+                        let end = (start + steal_chunk).min(ntasks);
+                        let mut group = Vec::with_capacity(end - start);
+                        for i in start..end {
+                            group.push(unsafe { &mut *st.0.get() }[i].take().unwrap());
+                        }
+                        work_ref(group);
+                    }
+                });
+            }
         } else {
             work(tasks.into_iter().map(|t| t.unwrap()).collect());
+        }
+        // The frame is only needed until the multiply completes. Releasing
+        // it before InputDone lets the feed claim this staging area for a
+        // later batch immediately, mirroring the reference staging-area
+        // lifecycle.
+        for (plan, frame, batch_index) in direct_release.iter() {
+            plan.release(*batch_index, *frame);
         }
         if std::env::var_os("PARPAR_PERF").is_some() {
             eprintln!(
@@ -1015,13 +1835,54 @@ impl Worker {
         }
     }
 
-    fn finalize_cksums(&mut self, kernel: &dyn GfKernel) {
-        let len = self.aligned_size(kernel);
-        self.output_cksum = (0..self.exponents.len())
-            .map(|o| {
-                let g = self.gather_output(o);
-                cksum_update(0, &g[..len.min(g.len())])
-            })
+    fn finalize_cksums(&mut self, kernel: &dyn GfKernel, crew: &Crew, nthreads: usize) {
+        if output_cksums_disabled() {
+            self.output_cksum.clear();
+            return;
+        }
+        let len = self.aligned_size(kernel).min(self.layout_len);
+        let tile = self.out_tile.max(1);
+        let nouts = self.exponents.len();
+        let stride = nthreads.max(1).min(crew.shared.ncrew.max(1));
+        if nouts * 4 < stride * 3 {
+            self.output_cksum = (0..nouts)
+                .map(|o| {
+                    let mut c = 0;
+                    for r in 0..len.div_ceil(tile) {
+                        let tb = (len - r * tile).min(tile);
+                        let off = (r * nouts + o) * tile;
+                        c = cksum_update(c, &self.outputs_flat[off..off + tb]);
+                    }
+                    c
+                })
+                .collect();
+            return;
+        }
+        let cell = ShareCell::new(vec![None; nouts]);
+        let cellref = &cell;
+        let flat = &self.outputs_flat;
+        crew.dispatch(&|tid| {
+            if tid >= stride {
+                return;
+            }
+            let slots = unsafe { &mut *cellref.0.get() };
+            let mut o = tid;
+            while o < nouts {
+                let mut c = 0;
+                for r in 0..len.div_ceil(tile) {
+                    let tb = (len - r * tile).min(tile);
+                    let off = (r * nouts + o) * tile;
+                    c = cksum_update(c, &flat[off..off + tb]);
+                }
+                slots[o] = Some(c);
+                o += stride;
+            }
+        });
+        self.output_cksum = cell
+            .0
+            .into_inner()
+            .into_iter()
+            .map(|c| c.unwrap())
             .collect();
     }
 }
@@ -1067,7 +1928,7 @@ impl NativeGfProc {
         cpu: Option<&CpuSpec>,
         staging_areas: i32,
     ) -> Result<Self> {
-        let (batchsize, minbatch, chunk, off, sz) = match cpu {
+        let (batchsize, minbatch, chunk, off, sz, flushcap) = match cpu {
             Some(c) => (
                 c.input_batchsize.max(1),
                 c.input_minbatchsize,
@@ -1078,8 +1939,9 @@ impl NativeGfProc {
                 } else {
                     slice_size
                 },
+                c.flush_threads,
             ),
-            None => (1, 1, 0, 0, slice_size),
+            None => (1, 1, 0, 0, slice_size, 0),
         };
         // pick_explicit: unsupported/unimplemented methods error like the
         // C++ proc init rather than silently falling back
@@ -1103,11 +1965,14 @@ impl NativeGfProc {
             closed: AtomicBool::new(false),
             worker_dead: AtomicBool::new(false),
             packed_pool: Mutex::new(Vec::new()),
-        perf_prepare_ns: AtomicU64::new(0),
-        perf_full_events: AtomicU64::new(0),
-        perf_flush_ns: AtomicU64::new(0),
-        perf_recv_idle_ns: AtomicU64::new(0),
-        perf_flush_count: AtomicU64::new(0),
+            direct_plan: Mutex::new(None),
+            direct_batch: AtomicUsize::new(0),
+            perf_prepare_ns: AtomicU64::new(0),
+            perf_direct_inputs: AtomicU64::new(0),
+            perf_full_events: AtomicU64::new(0),
+            perf_flush_ns: AtomicU64::new(0),
+            perf_recv_idle_ns: AtomicU64::new(0),
+            perf_flush_count: AtomicU64::new(0),
         });
 
         let (tx, rx) = channel::<Cmd>();
@@ -1131,6 +1996,7 @@ impl NativeGfProc {
             current_slice_size: sz,
             input_batchsize: batchsize,
             chunk_size: chunk,
+            flush_threads: flushcap,
         };
         let worker = std::thread::spawn(move || {
             // a panic inside the loop must still flag the worker dead -
@@ -1200,7 +2066,7 @@ impl NativeGfProc {
                     Cmd::Input(si) => {
                         w.maybe_discard();
                         w.batch.push(si);
-                        if w.batch.len() >= w.effective_batch(&*w_kernel) {
+                        if w.batch.len() >= batch_size_for(&w_shared, &w, &*w_kernel) {
                             let ft = std::time::Instant::now();
                             w.flush_batch(&crew, &w_kernel, &w_shared, &emit, false);
                             w_shared.perf_flush_ns.fetch_add(ft.elapsed().as_nanos() as u64, Ordering::Relaxed);
@@ -1213,7 +2079,11 @@ impl NativeGfProc {
                         w.flush_batch(&crew, &w_kernel, &w_shared, &emit, true);
                         w_shared.perf_flush_ns.fetch_add(ft.elapsed().as_nanos() as u64, Ordering::Relaxed);
                         w_shared.perf_flush_count.fetch_add(1, Ordering::Relaxed);
-                        w.finalize_cksums(&*w_kernel);
+                        w.finalize_cksums(
+                            &*w_kernel,
+                            &crew,
+                            w_shared.num_threads.load(Ordering::Relaxed) as usize,
+                        );
                         emit(ProcEvent::Ended { token });
                         w.needs_discard = true;
                     }
@@ -1260,7 +2130,12 @@ impl NativeGfProc {
                             w.exponents.resize(count, 1);
                         }
                         let len = w.aligned_size(&*w_kernel);
-                        let tile = resolve_tile_len(&*w_kernel, w.chunk_size, len);
+                        let tile = resolve_tile_len(
+                            &*w_kernel,
+                            w.chunk_size,
+                            len,
+                            w_shared.num_threads.load(Ordering::Relaxed) as usize,
+                        );
                         w.out_tile = tile;
                         w.layout_len = len;
                         w.outputs_flat = vec![0u8; len.div_ceil(tile.max(1)) * count * tile];
@@ -1277,7 +2152,12 @@ impl NativeGfProc {
                         let need = w.aligned_size(&*w_kernel);
                         if need != w.layout_len && !w.outputs_flat.is_empty() {
                             let nouts = w.exponents.len();
-                            w.rebuild_outputs(&*w_kernel, need, nouts);
+                            w.rebuild_outputs(
+                                &*w_kernel,
+                                need,
+                                nouts,
+                                w_shared.num_threads.load(Ordering::Relaxed) as usize,
+                            );
                         }
                     }
                     Cmd::FreeMem => {
@@ -1298,13 +2178,14 @@ impl NativeGfProc {
             }
             if std::env::var_os("PARPAR_PERF").is_some() {
                 let prep = w_shared.perf_prepare_ns.load(Ordering::Relaxed) as f64 / 1e9;
+                let direct = w_shared.perf_direct_inputs.load(Ordering::Relaxed);
                 let full = w_shared.perf_full_events.load(Ordering::Relaxed);
                 let flush = w_shared.perf_flush_ns.load(Ordering::Relaxed) as f64 / 1e9;
                 let idle = w_shared.perf_recv_idle_ns.load(Ordering::Relaxed) as f64 / 1e9;
                 let nflush = w_shared.perf_flush_count.load(Ordering::Relaxed);
                 let crew = CREW_CPU_NS.load(Ordering::Relaxed) as f64 / 1e9;
                 eprintln!(
-                    "[perf] proc{proc_id}: prepare={prep:.2}s full_events={full} flush={flush:.2}s/{nflush} recv_idle={idle:.2}s crew_cpu={crew:.2}s"
+                    "[perf] proc{proc_id}: prepare={prep:.2}s direct_inputs={direct} full_events={full} flush={flush:.2}s/{nflush} recv_idle={idle:.2}s crew_cpu={crew:.2}s"
                 );
                 if std::env::var_os("PARPAR_PERF").is_some() {
                     let g = OUT_GATHER_NS.load(Ordering::Relaxed) as f64 / 1e9;
@@ -1332,7 +2213,44 @@ impl NativeGfProc {
         }));
         let mut pack_txs = Vec::new();
         let mut pack_threads = Vec::new();
-        for _ in 0..2 {
+        // pack threads must cover both creation (feed-rate-limited) and
+        // repair reconstruction (bandwidth-limited, no feed chain): two
+        // threads saturate neither. scale with cores, capped - packing is
+        // memcpy-bound and additional threads stop paying off well before
+        // the machine is exhausted
+        let npack = match std::env::var("PARPAR_PACK_THREADS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+        {
+            // explicit experimental override, useful to isolate copy
+            // parallelism from scheduler/memory interference
+            Some(n) => n.clamp(1, 8),
+            None => {
+                let default_parallel = std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(2)
+                    .clamp(2, 8);
+                // Direct interleaved staging is memcpy-only feed work. One
+                // producer has far more throughput than the multiply can
+                // consume on aarch64, and matches the reference controller's
+                // transfer thread; using a crew-sized set of copy threads
+                // would oversubscribe the already-saturated compute cores.
+                // Non-identity x86 prepares keep the parallel default because
+                // they perform real per-byte kernel work even when direct
+                // staging is disabled.
+                #[cfg(target_arch = "aarch64")]
+                if direct_stage_enabled() && kernel.prepare_is_identity() {
+                    1
+                } else {
+                    default_parallel
+                }
+                #[cfg(not(target_arch = "aarch64"))]
+                {
+                    default_parallel
+                }
+            }
+        };
+        for _ in 0..npack {
             let (ptx, prx) = channel::<PackJob>();
             let pk_kernel = kernel.clone();
             let pk_shared = shared.clone();
@@ -1342,36 +2260,81 @@ impl NativeGfProc {
             pack_txs.push(ptx);
             pack_threads.push(std::thread::spawn(move || {
                 while let Ok(job) = prx.recv() {
-                    let mut packed = pk_shared.packed_pool.lock().unwrap().pop().unwrap_or_default();
-                    // pooled vectors keep their length, so this is normally
-                    // only a length adjustment (mirrors stage_input's pool use)
-                    if packed.len() < job.plen {
-                        packed.resize(job.plen, 0);
+                    // identity-prepare packed kernels can interleave directly
+                    // from the original input at flush time: the intermediate
+                    // packed byte copy is pure duplication for them. Keep the
+                    // input storage alive in that copy-elimination experiment;
+                    // non-identity kernels still pack here and release the
+                    // source storage early. A direct-staging target supersedes
+                    // both paths: the pack thread writes the input into its
+                    // final interleaved lane and releases the source storage.
+                    static COPYELIM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                    let copyelim = *COPYELIM.get_or_init(|| {
+                        std::env::var("PARPAR_COPYELIM")
+                            .map(|v| v != "0")
+                            .unwrap_or(false)
+                    });
+                    let mut job = job;
+                    let direct_target = job.direct.clone();
+                    let copyelim_input = direct_target.is_none()
+                        && pk_kernel.supports_packed()
+                        && pk_kernel.prepare_is_identity()
+                        && copyelim;
+                    let mut packed = if direct_target.is_some() || copyelim_input {
+                        Vec::new()
                     } else {
-                        packed.truncate(job.plen);
-                    }
+                        let mut packed = pk_shared.packed_pool.lock().unwrap().pop().unwrap_or_default();
+                        // pooled vectors keep their length, so this is normally
+                        // only a length adjustment (mirrors stage_input's pool use)
+                        if packed.len() < job.plen {
+                            packed.resize(job.plen, 0);
+                        } else {
+                            packed.truncate(job.plen);
+                        }
+                        packed
+                    };
                     let prep_t = std::time::Instant::now();
                     // a panic here must not deadlock end_input: flag the
                     // worker dead (callers error out) and still decrement
                     // the in-flight count so the drain terminates
-                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        pk_kernel.prepare(&mut packed, job.buf.as_bytes());
-                    }));
+                    let r = if let Some(target) = direct_target.as_ref() {
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            target
+                                .plan
+                                .write_input(target.frame, target.lane, job.buf.as_bytes());
+                        }))
+                    } else if copyelim_input {
+                        Ok(())
+                    } else {
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            pk_kernel.prepare(&mut packed, job.buf.as_bytes());
+                        }))
+                    };
                     pk_shared
                         .perf_prepare_ns
                         .fetch_add(prep_t.elapsed().as_nanos() as u64, Ordering::Relaxed);
-                    let mut job = job;
                     if r.is_ok() {
-                        // the raw input is packed now - return the storage
-                        // to the origin pool here instead of at InputDone so
-                        // the pool can't starve on the way
-                        job.buf.release_storage();
+                        if direct_target.is_some() {
+                            pk_shared.perf_direct_inputs.fetch_add(1, Ordering::Relaxed);
+                        }
+                        if direct_target.is_some() || !copyelim_input {
+                            // the raw input has been consumed - return the
+                            // storage to the origin pool here instead of at
+                            // InputDone so the pool can't starve on the way
+                            job.buf.release_storage();
+                        }
                         let staged = StagedInput {
                             buf: job.buf,
                             input_index: job.input_index,
                             token: job.token,
                             coeffs: job.coeffs,
                             packed,
+                            seq: job.seq,
+                            direct: if direct_target.is_some() {
+                                job.direct.take()
+                            } else {
+                                None
+                            },
                         };
                         // ordered dispatch: park by seq, then send the
                         // contiguous run. The in-flight count decrements
@@ -1437,16 +2400,120 @@ impl NativeGfProc {
         })
     }
 
-    /// Capacity for new inputs (used by the composite's can_add probing).
-    pub fn has_staging_room(&self) -> bool {
-        let batch = Worker::effective_batch_for(
+    fn ensure_direct_plan(&self, batch: usize, len: usize) -> Option<Arc<DirectPlan>> {
+        let tile_len = resolve_tile_len(
+            &*self.kernel,
+            self.chunk_size,
+            len,
+            self.shared.num_threads.load(Ordering::Relaxed) as usize,
+        );
+        let pack_width = self.kernel.packed_interleave().max(1);
+        let block_len = self.kernel.block_len().max(1);
+        let mut guard = self.shared.direct_plan.lock().unwrap();
+        if let Some(plan) = guard.as_ref() {
+            if plan.matches(batch, len, tile_len, pack_width, block_len) {
+                return Some(plan.clone());
+            }
+            // A shape change after frames have been written cannot be
+            // reinterpreted safely. Once every frame is idle the fixed
+            // staging can be replaced; normal chunk-proc usage has a stable
+            // shape, so this path is only an API-safety fallback.
+            if !plan
+                .frames
+                .iter()
+                .all(|f| f.batch_owner.load(Ordering::Acquire) == 0)
+            {
+                return None;
+            }
+        }
+        let nthreads = (self.shared.num_threads.load(Ordering::Relaxed) as usize).clamp(1, 256);
+        let plan = Arc::new(DirectPlan::new(
+            batch,
+            len,
+            tile_len,
+            pack_width,
+            block_len,
+            self.staging_limit,
+            nthreads,
+        ));
+        self.shared.direct_batch.store(batch, Ordering::Release);
+        *guard = Some(plan.clone());
+        Some(plan)
+    }
+
+    /// Derive and claim the fixed staging slot for input ordinal `seq`.
+    /// `Busy` is caller-visible backpressure: the frame for this batch is
+    /// still multiplying, exactly like a full reference staging area.
+    fn direct_target_for_seq(&self, seq: u64) -> DirectClaim {
+        if !direct_stage_enabled()
+            || !self.kernel.supports_packed()
+            || !self.kernel.prepare_is_identity()
+            || std::env::var_os("PARPAR_NO_PACKED").is_some()
+        {
+            return DirectClaim::Disabled;
+        }
+        let len = self.aligned_size();
+        if len == 0 {
+            return DirectClaim::Disabled;
+        }
+        let dynamic_batch = Worker::effective_batch_for(
             self.shared.outputs_count.load(Ordering::Acquire),
             self.input_batchsize as usize,
-            packed_len(
-                &*self.kernel,
-                self.shared.current_slice_size.load(Ordering::Acquire) as usize,
-            ),
+            len,
         );
+        let batch = match self.shared.direct_batch.load(Ordering::Acquire) {
+            0 => dynamic_batch,
+            b => b,
+        };
+        if batch == 0 {
+            return DirectClaim::Disabled;
+        }
+        let batch_index = (seq as usize) / batch;
+        let lane = (seq as usize) % batch;
+        let frame = batch_index % self.staging_limit.max(1);
+        let Some(plan) = self.ensure_direct_plan(batch, len) else {
+            return DirectClaim::Disabled;
+        };
+        // Recheck geometry after plan construction: a stale frozen batch
+        // must agree with the slot arithmetic used for this ordinal.
+        if plan.batch != batch {
+            return DirectClaim::Disabled;
+        }
+        if lane == 0 {
+            if !plan.try_claim(batch_index, frame) {
+                return DirectClaim::Busy;
+            }
+        } else if !plan.is_claimed_for(batch_index, frame) {
+            // Lane zero was accepted before direct staging became possible
+            // (or fell back after a shape change). This input can still use
+            // the legacy packed path; the flush copies it into the frame.
+            return DirectClaim::Disabled;
+        }
+        DirectClaim::Target(DirectTarget {
+            plan,
+            batch_index,
+            frame,
+            lane,
+        })
+    }
+
+    /// Capacity for new inputs (used by the composite's can_add probing).
+    pub fn has_staging_room(&self) -> bool {
+        let batch = {
+            let direct = self.shared.direct_batch.load(Ordering::Acquire);
+            if direct != 0 {
+                direct
+            } else {
+                Worker::effective_batch_for(
+                    self.shared.outputs_count.load(Ordering::Acquire),
+                    self.input_batchsize as usize,
+                    packed_len(
+                        &*self.kernel,
+                        self.shared.current_slice_size.load(Ordering::Acquire) as usize,
+                    ),
+                )
+            }
+        };
         let cap = self.staging_limit * batch;
         self.shared.pending.load(Ordering::Acquire) < cap
     }
@@ -1493,7 +2560,7 @@ impl NativeGfProc {
     }
 
     fn aligned_size(&self) -> usize {
-        packed_len(
+        proc_packed_len(
             &*self.kernel,
             self.shared.current_slice_size.load(Ordering::Relaxed) as usize,
         )
@@ -1565,6 +2632,15 @@ impl NativeGfProc {
         if self.pack_txs.is_empty() {
             return Err(BackendError::new("proc worker stopped"));
         }
+        let seq = self.pack_seq;
+        let direct = match self.direct_target_for_seq(seq) {
+            DirectClaim::Disabled => None,
+            DirectClaim::Busy => {
+                self.shared.perf_full_events.fetch_add(1, Ordering::Relaxed);
+                return Ok(AddResult::Full(buf));
+            }
+            DirectClaim::Target(t) => Some(t),
+        };
         // count the job in-flight before enqueueing so end_input's drain
         // can never observe a premature zero. `pending` likewise increments
         // here rather than after packing: inputs waiting in the pack queue
@@ -1575,9 +2651,15 @@ impl NativeGfProc {
             *n += 1;
         }
         self.shared.pending.fetch_add(1, Ordering::AcqRel);
-        let seq = self.pack_seq;
         self.pack_seq = self.pack_seq.wrapping_add(1);
-        let slot = (seq as usize) % self.pack_txs.len();
+        // Interleave slots advance in 32-byte lane units, so adjacent lanes
+        // share a 64-byte store line. Keep each adjacent pair on one pack
+        // thread for direct staging; the copy still parallelises across
+        // pairs without turning every line into a cross-core ping-pong.
+        let slot = match direct.as_ref() {
+            Some(t) => (t.lane / 2) % self.pack_txs.len(),
+            None => (seq as usize) % self.pack_txs.len(),
+        };
         if self.pack_txs[slot]
             .send(PackJob {
                 buf,
@@ -1586,6 +2668,7 @@ impl NativeGfProc {
                 token,
                 plen,
                 seq,
+                direct,
             })
             .is_err()
         {
@@ -1716,6 +2799,17 @@ impl GfProc for NativeGfProc {
             n = self.pack_sync.cv.wait(n).unwrap();
         }
         drop(n);
+        // A completed end epoch is a batch-boundary reset for fixed direct
+        // staging. All earlier pack jobs have already been sent, so the
+        // dispatch sequence can restart at zero without reordering anything;
+        // channel order still places this End before any later input.
+        {
+            let mut disp = self.pack_dispatch.lock().unwrap();
+            debug_assert!(disp.ready.is_empty());
+            debug_assert_eq!(disp.next_seq, self.pack_seq);
+            disp.next_seq = 0;
+            self.pack_seq = 0;
+        }
         self.send(Cmd::End { token })?;
         self.input_ended = true;
         Ok(())
@@ -1794,6 +2888,15 @@ impl GfProc for NativeGfProc {
 mod tests {
     use super::*;
 
+    #[cfg(target_arch = "aarch64")]
+    #[test]
+    fn aarch64_tile_matches_reference_distribution() {
+        let k = crate::clmul_neon::ClmulNeon;
+        assert_eq!(resolve_tile_len(&k, 0, 1024 * 1024, 12), 7968);
+        assert_eq!(resolve_tile_len(&k, 0, 1024 * 1024, 32), 8192);
+        assert_eq!(resolve_tile_len(&k, 4096, 1024 * 1024, 12), 4096);
+    }
+
     #[test]
     fn smoke() {
         let q: EventQueues = Default::default();
@@ -1804,6 +2907,7 @@ mod tests {
             chunk_size: 0,
             slice_offset: 0,
             slice_size: 0,
+            flush_threads: 0,
         };
         let mut p = NativeGfProc::new(0, q.clone(), 64, Some(&cpu), 2).unwrap();
         p.set_recovery_slices(None, 3).unwrap();
@@ -1846,6 +2950,7 @@ mod tests {
             chunk_size: 0,
             slice_offset: 0,
             slice_size: 0,
+            flush_threads: 0,
         };
         let words = 32usize; // 64 bytes, some values triggering reduction
         let mut p = NativeGfProc::new(0, q.clone(), 64, Some(&cpu), 2).unwrap();
@@ -1912,6 +3017,252 @@ mod tests {
         }
     }
 
+    #[test]
+    fn batched_multi_input_coeffs_roundtrip() {
+        use crate::gf::gf16_mul;
+        let q: EventQueues = Default::default();
+        let cpu = CpuSpec {
+            method: 0,
+            input_batchsize: 4,
+            input_minbatchsize: 1,
+            chunk_size: 0,
+            slice_offset: 0,
+            slice_size: 0,
+            flush_threads: 4,
+        };
+        let mut p = NativeGfProc::new(0, q.clone(), 96, Some(&cpu), 2).unwrap();
+        p.set_recovery_slices(None, 2).unwrap();
+        let specs: [(usize, u64, [u16; 2]); 4] = [
+            (48, 0x1234, [0x1234, 0x9abc]),
+            (35, 0x5678, [0x5678, 0x0001]),
+            (16, 0x9abc, [0x0002, 0xffff]),
+            (7, 0xdef0, [0x0000, 0x4000]),
+        ];
+        let inputs: Vec<Vec<u16>> = specs
+            .iter()
+            .map(|&(words, seed, _)| {
+                let mut x = seed | 1;
+                (0..words)
+                    .map(|_| {
+                        x ^= x << 13;
+                        x ^= x >> 7;
+                        x ^= x << 17;
+                        (x >> 3) as u16
+                    })
+                    .collect()
+            })
+            .collect();
+        for (i, input) in inputs.iter().enumerate() {
+            let bytes: Vec<u8> = input.iter().flat_map(|w| w.to_le_bytes()).collect();
+            p.add_input_coeffs(
+                SliceBuf::new(bytes.into_boxed_slice(), input.len() * 2),
+                specs[i].2.to_vec(),
+                i as u64 + 1,
+            )
+            .unwrap();
+        }
+        p.end_input(5).unwrap();
+        for out_idx in 0..2 {
+            let out = SliceBuf::new(vec![0u8; 96].into_boxed_slice(), 96);
+            p.get_output(out_idx, out, 10 + out_idx as u64).unwrap();
+        }
+        let mut outputs: Vec<Vec<u8>> = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while outputs.len() < 2 && Instant::now() < deadline {
+            if let Some(ProcEvent::OutputDone { buf, .. }) =
+                p.wait_own_event(Duration::from_millis(50))
+            {
+                outputs.push(buf.data[..buf.len].to_vec());
+            }
+        }
+        assert_eq!(outputs.len(), 2);
+        for out_idx in 0..2usize {
+            for w in 0..48usize {
+                let mut expect = 0u16;
+                for (i, input) in inputs.iter().enumerate() {
+                    if w < input.len() {
+                        expect ^= gf16_mul(specs[i].2[out_idx], input[w]);
+                    }
+                }
+                let got = u16::from_le_bytes([outputs[out_idx][w * 2], outputs[out_idx][w * 2 + 1]]);
+                assert_eq!(got, expect, "output {} word {}", out_idx, w);
+            }
+        }
+    }
+
+    #[test]
+    fn batched_multi_group_packed_roundtrip() {
+        use crate::gf::gf16_mul;
+        let q: EventQueues = Default::default();
+        let cpu = CpuSpec {
+            method: 0,
+            input_batchsize: 20,
+            input_minbatchsize: 1,
+            chunk_size: 0,
+            slice_offset: 0,
+            slice_size: 0,
+            flush_threads: 4,
+        };
+        let mut p = NativeGfProc::new(0, q.clone(), 96, Some(&cpu), 2).unwrap();
+        p.set_recovery_slices(None, 3).unwrap();
+        let inputs: Vec<Vec<u16>> = (0..20usize)
+            .map(|i| {
+                let words = 96usize / 2 - i * 2;
+                let mut x = (0x2468 + i as u64 * 0x101) | 1;
+                (0..words)
+                    .map(|_| {
+                        x ^= x << 13;
+                        x ^= x >> 7;
+                        x ^= x << 17;
+                        (x >> 3) as u16
+                    })
+                    .collect()
+            })
+            .collect();
+        let coeffs: Vec<[u16; 3]> = (0..20usize)
+            .map(|i| {
+                [
+                    (0x100 + i as u32 * 0x2d3) as u16,
+                    if i % 7 == 0 { 1 } else { (0x321 + i as u32 * 0x111) as u16 },
+                    if i % 11 == 0 { 0 } else { (0x7001 + i as u32 * 0x77) as u16 },
+                ]
+            })
+            .collect();
+        for (i, input) in inputs.iter().enumerate() {
+            let bytes: Vec<u8> = input.iter().flat_map(|w| w.to_le_bytes()).collect();
+            p.add_input_coeffs(
+                SliceBuf::new(bytes.into_boxed_slice(), input.len() * 2),
+                coeffs[i].to_vec(),
+                i as u64 + 1,
+            )
+            .unwrap();
+        }
+        p.end_input(21).unwrap();
+        for out_idx in 0..3 {
+            let out = SliceBuf::new(vec![0u8; 96].into_boxed_slice(), 96);
+            p.get_output(out_idx, out, 30 + out_idx as u64).unwrap();
+        }
+        let mut outputs: Vec<Vec<u8>> = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while outputs.len() < 3 && Instant::now() < deadline {
+            if let Some(ProcEvent::OutputDone { buf, .. }) =
+                p.wait_own_event(Duration::from_millis(50))
+            {
+                outputs.push(buf.data[..buf.len].to_vec());
+            }
+        }
+        assert_eq!(outputs.len(), 3);
+        for out_idx in 0..3usize {
+            for w in 0..48usize {
+                let mut expect = 0u16;
+                for (i, input) in inputs.iter().enumerate() {
+                    if w < input.len() {
+                        expect ^= gf16_mul(coeffs[i][out_idx], input[w]);
+                    }
+                }
+                let got = u16::from_le_bytes([outputs[out_idx][w * 2], outputs[out_idx][w * 2 + 1]]);
+                assert_eq!(got, expect, "output {} word {}", out_idx, w);
+            }
+        }
+    }
+
+    /// Many fixed-size batches plus a partial tail, sized to wrap the
+    /// staging-frame ring (20 inputs per batch, two areas, 45 inputs).
+    /// This is the shape direct staging must keep lane-stable across reuse;
+    /// it is also a useful legacy packed-staging regression when the
+    /// experiment is disabled.
+    #[test]
+    fn multi_batch_frame_reuse_roundtrip() {
+        use crate::gf::gf16_mul;
+        let q: EventQueues = Default::default();
+        let cpu = CpuSpec {
+            method: 0,
+            input_batchsize: 20,
+            input_minbatchsize: 1,
+            chunk_size: 0,
+            slice_offset: 0,
+            slice_size: 0,
+            flush_threads: 4,
+        };
+        let mut p = NativeGfProc::new(0, q.clone(), 96, Some(&cpu), 2).unwrap();
+        p.set_recovery_slices(None, 3).unwrap();
+        let ninputs = 45usize;
+        let inputs: Vec<Vec<u16>> = (0..ninputs)
+            .map(|i| {
+                let words = match i % 5 {
+                    0 => 48,
+                    1 => 35,
+                    2 => 17,
+                    3 => 8,
+                    _ => 3,
+                };
+                let mut x = (0x2468 + i as u64 * 0x101) | 1;
+                (0..words)
+                    .map(|_| {
+                        x ^= x << 13;
+                        x ^= x >> 7;
+                        x ^= x << 17;
+                        (x >> 3) as u16
+                    })
+                    .collect()
+            })
+            .collect();
+        let coeffs: Vec<[u16; 3]> = (0..ninputs)
+            .map(|i| {
+                [
+                    (0x100 + i as u32 * 0x2d3) as u16,
+                    if i % 7 == 0 { 1 } else { (0x321 + i as u32 * 0x111) as u16 },
+                    if i % 11 == 0 { 0 } else { (0x7001 + i as u32 * 0x77) as u16 },
+                ]
+            })
+            .collect();
+        for (i, input) in inputs.iter().enumerate() {
+            let bytes: Vec<u8> = input.iter().flat_map(|w| w.to_le_bytes()).collect();
+            let mut buf = SliceBuf::new(bytes.into_boxed_slice(), input.len() * 2);
+            loop {
+                match p.add_input_coeffs(buf, coeffs[i].to_vec(), i as u64 + 1).unwrap() {
+                    AddResult::Accepted => break,
+                    AddResult::Full(returned) => {
+                        buf = returned;
+                        let deadline = Instant::now() + Duration::from_secs(5);
+                        while Instant::now() < deadline {
+                            if p.wait_own_event(Duration::from_millis(10)).is_some() {
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        p.end_input(99).unwrap();
+        for out_idx in 0..3 {
+            let out = SliceBuf::new(vec![0u8; 96].into_boxed_slice(), 96);
+            p.get_output(out_idx, out, 100 + out_idx as u64).unwrap();
+        }
+        let mut outputs: Vec<Vec<u8>> = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while outputs.len() < 3 && Instant::now() < deadline {
+            if let Some(ProcEvent::OutputDone { buf, .. }) =
+                p.wait_own_event(Duration::from_millis(50))
+            {
+                outputs.push(buf.data[..buf.len].to_vec());
+            }
+        }
+        assert_eq!(outputs.len(), 3);
+        for out_idx in 0..3usize {
+            for w in 0..48usize {
+                let mut expect = 0u16;
+                for (i, input) in inputs.iter().enumerate() {
+                    if w < input.len() {
+                        expect ^= gf16_mul(coeffs[i][out_idx], input[w]);
+                    }
+                }
+                let got = u16::from_le_bytes([outputs[out_idx][w * 2], outputs[out_idx][w * 2 + 1]]);
+                assert_eq!(got, expect, "output {} word {}", out_idx, w);
+            }
+        }
+    }
+
     /// input_index indexes a 32768-entry gf matrix - values >= 32768 must
     /// error, not panic the worker mid-coefficient-lookup
     #[test]
@@ -1924,6 +3275,7 @@ mod tests {
             chunk_size: 0,
             slice_offset: 0,
             slice_size: 0,
+            flush_threads: 0,
         };
         let mut p = NativeGfProc::new(0, q.clone(), 64, Some(&cpu), 2).unwrap();
         p.set_recovery_slices(None, 3).unwrap();
@@ -1951,6 +3303,7 @@ mod tests {
             chunk_size: 0,
             slice_offset: 0,
             slice_size: 0,
+            flush_threads: 0,
         };
         let mk = || NativeGfProc::new(0, q.clone(), 64, Some(&cpu), 2).unwrap();
 
@@ -1987,6 +3340,7 @@ mod tests {
             chunk_size: 0,
             slice_offset: 0,
             slice_size: 0,
+            flush_threads: 0,
         };
         let mut p = NativeGfProc::new(0, q.clone(), 64, Some(&cpu), 2).unwrap();
         p.set_recovery_slices(None, 3).unwrap();
@@ -2019,6 +3373,7 @@ mod tests {
             chunk_size: 0,
             slice_offset: 0,
             slice_size: 0,
+            flush_threads: 0,
         };
         let mut p = NativeGfProc::new(0, q.clone(), 64, Some(&cpu), 2).unwrap();
         p.set_recovery_slices(None, 2).unwrap();
@@ -2078,6 +3433,7 @@ mod tests {
             chunk_size: 0,
             slice_offset: 0,
             slice_size: 0,
+            flush_threads: 0,
         };
         let mut p = NativeGfProc::new(0, q.clone(), 64, Some(&cpu), 2).unwrap();
         p.set_recovery_slices(None, 3).unwrap();

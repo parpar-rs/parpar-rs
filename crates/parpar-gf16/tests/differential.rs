@@ -14,6 +14,7 @@ fn cpu(batchsize: i32, method: i32) -> CpuSpec {
         chunk_size: 0,
         slice_offset: 0,
         slice_size: 0,
+        flush_threads: 0,
     }
 }
 

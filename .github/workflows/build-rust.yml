@@ -41,6 +41,35 @@ jobs:
         with:
           targets: ${{ matrix.target }}
       - uses: Swatinem/rust-cache@v2
+      # mimalloc compiles its C core with the target's C compiler; musl
+      # cross targets have none on the runner, so provide zig cc as a
+      # self-contained musl gcc (one zig binary covers every musl target).
+      # the cc crate discovers <arch>-linux-musl-gcc on PATH; the wrapper
+      # pins the zig target and drops the rust-style target flags zig
+      # cannot parse.
+      - name: zig cc for musl targets
+        if: contains(matrix.target, 'musl')
+        shell: bash
+        run: |
+          curl -sL https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz | tar xJ
+          arch=$(echo "${{ matrix.target }}" | sed 's/-unknown.*//;s/riscv64gc/riscv64/')
+          zt=$(echo "${{ matrix.target }}" | sed 's/-unknown//;s/riscv64gc/riscv64/')
+          mkdir -p zcc
+          w="zcc/${arch}-linux-musl-gcc"
+          printf '%s\n' \
+            '#!/bin/sh' \
+            'out=""' \
+            'for a in "$@"; do' \
+            '  case "$a" in' \
+            '    --target=*|-target|-march=*) ;;' \
+            '    *) out="$out' \
+            '$a" ;;' \
+            '  esac' \
+            'done' \
+            "exec $PWD/zig-linux-x86_64-0.13.0/zig cc -target $zt \$out" \
+            > "$w"
+          chmod +x "$w"
+          echo "$PWD/zcc" >> "$GITHUB_PATH"
       - name: build
         run: cargo build --release --no-default-features --target ${{ matrix.target }} -p parpar
       - name: smoke test
@@ -251,7 +280,7 @@ jobs:
       TAG: ${{ github.event.release.tag_name || github.ref_name }}
     steps:
       - uses: actions/checkout@v7
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@v7
         with:
           node-version: 22
       - name: upgrade npm for trusted publishing

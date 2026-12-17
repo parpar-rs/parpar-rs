@@ -373,6 +373,7 @@ fn selftest() -> i32 {
         chunk_size: 0,
         slice_offset: 0,
         slice_size: 0, // full slice
+        flush_threads: 0,
     };
     let mut proc = match backend.new_proc(slice_size, Some(&cpu), &[], 0) {
         Ok(p) => p,

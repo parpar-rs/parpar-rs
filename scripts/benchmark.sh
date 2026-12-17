@@ -78,8 +78,8 @@ FILES="file1.bin file2.bin file3.bin file4.bin file5.bin file6.bin file7.bin fil
 echo "--- create" >&2
 rm -rf cmulti && mkdir cmulti && cd cmulti
 cp ../multi/*.bin .
-timecpu "create-multi-r10-parpar" "rm -f *.par2" $PP -s1M -r10 -o set -- $FILES
-timeit "create-multi-r10-parpar" "rm -f *.par2" $PP -s1M -r10 -o set -- $FILES
+timecpu "create-multi-r10-parpar" "rm -f *.par2" $PP -s1M -r10% -o set -- $FILES
+timeit "create-multi-r10-parpar" "rm -f *.par2" $PP -s1M -r10% -o set -- $FILES
 if [ -n "$TURBO" ]; then
   timecpu "create-multi-r10-turbo" "rm -f *.par2" $TURBO c -s1048576 -r10 -q -q -- turbo.par2 $FILES
   timeit "create-multi-r10-turbo" "rm -f *.par2" $TURBO c -s1048576 -r10 -q -q -- turbo.par2 $FILES
@@ -90,15 +90,15 @@ rm -rf cmulti
 rm -rf csingle && mkdir csingle && cd csingle
 cp ../single.bin .
 for r in 0 10 50; do
-  timecpu "create-single-r$r-parpar" "rm -f *.par2" $PP -s1M -r$r -o set -- single.bin
-  timeit "create-single-r$r-parpar" "rm -f *.par2" $PP -s1M -r$r -o set -- single.bin
+  timecpu "create-single-r$r-parpar" "rm -f *.par2" $PP -s1M -r$r% -o set -- single.bin
+  timeit "create-single-r$r-parpar" "rm -f *.par2" $PP -s1M -r$r% -o set -- single.bin
 done
 if [ -n "$TURBO" ]; then
   timecpu "create-single-r10-turbo" "rm -f *.par2" $TURBO c -s1048576 -r10 -q -q -- turbo.par2 single.bin
   timeit "create-single-r10-turbo" "rm -f *.par2" $TURBO c -s1048576 -r10 -q -q -- turbo.par2 single.bin
 fi
 rm -f *.par2
-$PP -s1M -r10 -o single -- single.bin >/dev/null 2>&1
+$PP -s1M -r10% -o single -- single.bin >/dev/null 2>&1
 cd ..
 
 # ================= VERIFY =================
@@ -118,7 +118,7 @@ cd ..
 rm -rf vmulti && mkdir vmulti && cd vmulti
 rm -rf ../csingle
 cp ../multi/*.bin .
-$PP -s1M -r10 -o set -- $FILES >/dev/null 2>&1
+$PP -s1M -r10% -o set -- $FILES >/dev/null 2>&1
 timeit "verify-multi-parallel-parpar" "true" $PP2 v set.par2
 timeit "verify-multi-t1-parpar" "true" $PP2 v -t1 set.par2
 if [ -n "$TURBO" ]; then
@@ -127,7 +127,7 @@ fi
 cd ..
 
 # ================= REPAIR =================
-# corruption: 15MB overwritten mid-file (well inside r10 repair capacity)
+# corruption: 15MB overwritten mid-file (well inside the 10% repair capacity)
 echo "--- repair" >&2
 rm -rf rtest && mkdir rtest && cd rtest
 cp ../multi/*.bin .
@@ -149,20 +149,26 @@ rm -rf rtest
 echo "--- scan" >&2
 rm -rf scan && mkdir scan && cd scan
 for i in $(seq 1 20); do cp ../multi/file$i.bin .; done
-cp file5.bin ref.bin
-$PP -s1M -r10 -o set -- $FILES >/dev/null 2>&1
-MISALIGN="cp ref.bin file5.bin; python3 -c \"
-with open('file5.bin','r+b') as f:
-    f.seek(40*1024*1024)
-    tail = f.read()
-    f.seek(40*1024*1024+100)
-    f.write(tail)
-    f.truncate(40*1024*1024+100+len(tail))
+$PP -s1M -r10% -o set -- $FILES >/dev/null 2>&1
+# a 7.5 MiB region cut out mid-file: interior slices are lost, everything
+# after shifts misaligned. the pristine source stays OUTSIDE the scan tree
+# (a backup inside it would trivially satisfy the scanner and measure
+# nothing), damage re-applied fresh per run, output validated at the end.
+MISALIGN="cp ../multi/file5.bin file5.bin; python3 -c \"
+data = open('file5.bin','rb').read()
+cut0 = 40*1024*1024
+cut1 = 47*1024*1024 + 512*1024
+open('file5.bin','wb').write(data[:cut0] + data[cut1:])
 \""
 timeit "scan-misalign-parpar" "$MISALIGN" $PP2 r set.par2
 if [ -n "$TURBO" ]; then
   timeit "scan-misalign-turbo" "$MISALIGN" $TURBO r -q -q set.par2
 fi
+$MISALIGN >/dev/null 2>&1
+$PP2 r -q set.par2 >/dev/null 2>&1
+for i in $(seq 1 20); do
+  cmp -s "file$i.bin" "../multi/file$i.bin" || echo "WARNING: scan-repair output file$i.bin not byte-identical" >&2
+done
 cd ..
 rm -rf scan
 echo "DONE|$TAG"

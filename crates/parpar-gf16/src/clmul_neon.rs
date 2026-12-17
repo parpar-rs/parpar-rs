@@ -17,14 +17,37 @@ use std::arch::aarch64::*;
 pub struct ClmulNeon;
 
 const BLK: usize = 32; // packed block: 16 u16 words
+/// Inputs per block-interleaved packed pass. On Neoverse-N1, width-32
+/// expanded passes measured fastest overall while staying well inside the
+/// coefficient/register working set; wider widths remain experiment controls.
+pub(crate) const PACKED_INTERLEAVE: usize = 32;
+pub(crate) const MAX_PACKED_INTERLEAVE: usize = 64;
+
+fn configured_packed_interleave() -> usize {
+    static WIDTH: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *WIDTH.get_or_init(|| {
+        std::env::var("PARPAR_PACKED_WIDTH")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&w| (1..=MAX_PACKED_INTERLEAVE).contains(&w))
+            .unwrap_or_else(|| {
+                // Explicitly opting out of expanded input preserves the old
+                // width-16 canonical shape for A/B diagnostics.
+                if std::env::var("PARPAR_EXPANDED_INPUT")
+                    .map(|v| v == "0")
+                    .unwrap_or(false)
+                {
+                    16
+                } else {
+                    PACKED_INTERLEAVE
+                }
+            })
+    })
+}
 
 #[inline]
-unsafe fn pmull_low(a: poly8x16_t, b: poly8x16_t) -> poly16x8_t {
-    vmull_p8(vget_low_p8(a), vget_low_p8(b))
-}
-#[inline]
-unsafe fn pmull_high(a: poly8x16_t, b: poly8x16_t) -> poly16x8_t {
-    vmull_high_p8(a, b)
+unsafe fn veor_p8(a: poly8x8_t, b: poly8x8_t) -> poly8x8_t {
+    vreinterpret_p8_u8(veor_u8(vreinterpret_u8_p8(a), vreinterpret_u8_p8(b)))
 }
 #[inline]
 unsafe fn veorq_p8(a: poly8x16_t, b: poly8x16_t) -> poly8x16_t {
@@ -44,14 +67,14 @@ unsafe fn eor3q_u8(a: uint8x16_t, b: uint8x16_t, c: uint8x16_t) -> uint8x16_t {
 
 /// Per-coefficient broadcast vectors: [c_lo, c_hi, c_lo^c_hi].
 #[derive(Clone, Copy)]
-pub(crate) struct Coeffs([poly8x16_t; 3]);
+pub(crate) struct Coeffs([poly8x8_t; 3]);
 
 #[inline]
 #[target_feature(enable = "aes")]
 pub(crate) unsafe fn make_coeffs(val: u16) -> Coeffs {
-    let lo = vdupq_n_p8((val & 0xff) as u8);
-    let hi = vdupq_n_p8((val >> 8) as u8);
-    Coeffs([lo, hi, veorq_p8(lo, hi)])
+    let lo = vdup_n_p8((val & 0xff) as u8);
+    let hi = vdup_n_p8((val >> 8) as u8);
+    Coeffs([lo, hi, veor_p8(lo, hi)])
 }
 
 #[inline]
@@ -116,15 +139,20 @@ unsafe fn reduction(
 #[inline]
 #[target_feature(enable = "aes")]
 pub(crate) unsafe fn muladd_block(dst: *mut u8, src: *const u8, c: &Coeffs, add: bool) {
-    let data = vld2q_p8(src); // data.0 = lo bytes, data.1 = hi bytes
-    let mid = veorq_p8(data.0, data.1);
+    // Two 16-byte half-block LD2s expose the upper eight words as ordinary
+    // low-half PMULL operands. On Neoverse-N1 this avoids PMULL2's second
+    // V0-only uop without paying for high-half extraction instructions.
+    let data_lo = vld2_p8(src);
+    let data_hi = vld2_p8(src.add(16));
+    let mid_lo = veor_p8(data_lo.0, data_lo.1);
+    let mid_hi = veor_p8(data_hi.0, data_hi.1);
 
-    let mut low1 = pmull_low(data.0, c.0[0]);
-    let mut low2 = pmull_high(data.0, c.0[0]);
-    let mid1 = pmull_low(mid, c.0[2]);
-    let mid2 = pmull_high(mid, c.0[2]);
-    let mut high1 = pmull_low(data.1, c.0[1]);
-    let mut high2 = pmull_high(data.1, c.0[1]);
+    let mut low1 = vmull_p8(data_lo.0, c.0[0]);
+    let mut low2 = vmull_p8(data_hi.0, c.0[0]);
+    let mid1 = vmull_p8(mid_lo, c.0[2]);
+    let mid2 = vmull_p8(mid_hi, c.0[2]);
+    let mut high1 = vmull_p8(data_lo.1, c.0[1]);
+    let mut high2 = vmull_p8(data_hi.1, c.0[1]);
 
     reduction(&mut low1, &mut low2, mid1, mid2, &mut high1, &mut high2);
 
@@ -139,10 +167,14 @@ pub(crate) unsafe fn muladd_block(dst: *mut u8, src: *const u8, c: &Coeffs, add:
 }
 
 /// First-src round: fresh pmull accumulators for one 32B block.
+/// In the expanded representation each source block is three contiguous
+/// 16-byte planes (low bytes, high bytes, low^high), so the hot loop only
+/// loads and multiplies; the canonical representation deinterleaves and
+/// forms the Karatsuba middle plane here instead.
 #[inline]
 #[target_feature(enable = "aes")]
 #[allow(clippy::type_complexity)]
-unsafe fn round1(
+unsafe fn round1<const EXPANDED: bool>(
     src: *const u8,
     c: &Coeffs,
 ) -> (
@@ -153,15 +185,34 @@ unsafe fn round1(
     poly16x8_t,
     poly16x8_t,
 ) {
-    let data = vld2q_p8(src);
-    let mid = veorq_p8(data.0, data.1);
+    let (lo0, lo1, hi0, hi1, midlo, midhi) = if EXPANDED {
+        (
+            vld1_p8(src),
+            vld1_p8(src.add(8)),
+            vld1_p8(src.add(16)),
+            vld1_p8(src.add(24)),
+            vld1_p8(src.add(32)),
+            vld1_p8(src.add(40)),
+        )
+    } else {
+        let data_lo = vld2_p8(src);
+        let data_hi = vld2_p8(src.add(16));
+        (
+            data_lo.0,
+            data_hi.0,
+            data_lo.1,
+            data_hi.1,
+            veor_p8(data_lo.0, data_lo.1),
+            veor_p8(data_hi.0, data_hi.1),
+        )
+    };
     (
-        pmull_low(data.0, c.0[0]),
-        pmull_high(data.0, c.0[0]),
-        pmull_low(mid, c.0[2]),
-        pmull_high(mid, c.0[2]),
-        pmull_low(data.1, c.0[1]),
-        pmull_high(data.1, c.0[1]),
+        vmull_p8(lo0, c.0[0]),
+        vmull_p8(lo1, c.0[0]),
+        vmull_p8(midlo, c.0[2]),
+        vmull_p8(midhi, c.0[2]),
+        vmull_p8(hi0, c.0[1]),
+        vmull_p8(hi1, c.0[1]),
     )
 }
 
@@ -169,7 +220,7 @@ unsafe fn round1(
 #[inline]
 #[target_feature(enable = "aes")]
 #[allow(clippy::too_many_arguments)]
-unsafe fn round(
+unsafe fn round<const EXPANDED: bool>(
     low1: &mut poly16x8_t,
     low2: &mut poly16x8_t,
     mid1: &mut poly16x8_t,
@@ -179,14 +230,48 @@ unsafe fn round(
     src: *const u8,
     c: &Coeffs,
 ) {
-    let data = vld2q_p8(src);
-    let mid = veorq_p8(data.0, data.1);
-    *low1 = veorq_p16(*low1, pmull_low(data.0, c.0[0]));
-    *low2 = veorq_p16(*low2, pmull_high(data.0, c.0[0]));
-    *mid1 = veorq_p16(*mid1, pmull_low(mid, c.0[2]));
-    *mid2 = veorq_p16(*mid2, pmull_high(mid, c.0[2]));
-    *high1 = veorq_p16(*high1, pmull_low(data.1, c.0[1]));
-    *high2 = veorq_p16(*high2, pmull_high(data.1, c.0[1]));
+    let (lo0, lo1, hi0, hi1, midlo, midhi) = if EXPANDED {
+        (
+            vld1_p8(src),
+            vld1_p8(src.add(8)),
+            vld1_p8(src.add(16)),
+            vld1_p8(src.add(24)),
+            vld1_p8(src.add(32)),
+            vld1_p8(src.add(40)),
+        )
+    } else {
+        let data_lo = vld2_p8(src);
+        let data_hi = vld2_p8(src.add(16));
+        (
+            data_lo.0,
+            data_hi.0,
+            data_lo.1,
+            data_hi.1,
+            veor_p8(data_lo.0, data_lo.1),
+            veor_p8(data_hi.0, data_hi.1),
+        )
+    };
+    *low1 = veorq_p16(*low1, vmull_p8(lo0, c.0[0]));
+    *low2 = veorq_p16(*low2, vmull_p8(lo1, c.0[0]));
+    *mid1 = veorq_p16(*mid1, vmull_p8(midlo, c.0[2]));
+    *mid2 = veorq_p16(*mid2, vmull_p8(midhi, c.0[2]));
+    *high1 = veorq_p16(*high1, vmull_p8(hi0, c.0[1]));
+    *high2 = veorq_p16(*high2, vmull_p8(hi1, c.0[1]));
+}
+
+/// Controller-driven prefetches target data consumed one or more output
+/// passes later, far beyond L1 residency on Neoverse-class cores. The
+/// reference therefore uses L2 (`__builtin_prefetch(..., locality=2)`,
+/// visible as PLDL2/PSTL2); L1 remains available as a measurement escape
+/// hatch for the self-prefetch comparison matrix.
+#[inline]
+fn ctrl_prefetch_l1() -> bool {
+    static PF_L1: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *PF_L1.get_or_init(|| {
+        std::env::var("PARPAR_CTRL_PF_L1")
+            .map(|v| v != "0")
+            .unwrap_or(false)
+    })
 }
 
 /// Fused multi-source muladd - port of C++ gf16_clmul_muladd_x with
@@ -212,21 +297,26 @@ pub(crate) unsafe fn muladd_multi_run(
         .min()
         .unwrap_or(0)
         .min(dst.len());
-    let mut co = [Coeffs([vdupq_n_p8(0); 3]); 8];
+    let mut co = [Coeffs([vdup_n_p8(0); 3]); 8];
     for (k, &(_, c)) in inputs[..n].iter().enumerate() {
         co[k] = make_coeffs(c);
     }
+    let ctrl_l1 = ctrl_prefetch_l1();
     let mut i = 0;
     while i + BLK <= len {
         // packpf: pull the next dst tile one 64B line per iteration
         let pfa = pf_dst.wrapping_add(i);
         if !pf_dst.is_null() && (pfa as usize) & 63 == 0 {
-            // PRFM PSTL1KEEP: prefetch-for-store, L1 - dst write target
+            // PRFM PSTL2KEEP: prefetch-for-store, L2 - dst write target
             // (std::arch::_prefetch is unstable on aarch64)
-            std::arch::asm!("prfm pstl1keep, [{p}]", p = in(reg) pfa, options(nostack));
+            if ctrl_l1 {
+                std::arch::asm!("prfm pstl1keep, [{p}]", p = in(reg) pfa, options(nostack));
+            } else {
+                std::arch::asm!("prfm pstl2keep, [{p}]", p = in(reg) pfa, options(nostack));
+            }
         }
         let (mut low1, mut low2, mut mid1, mut mid2, mut high1, mut high2) =
-            round1(inputs[0].0.as_ptr().add(i), &co[0]);
+            round1::<false>(inputs[0].0.as_ptr().add(i), &co[0]);
         // C++ `if(srcCount > k) gf16_clmul_neon_round(...)` guards: fixed
         // indices keep each round inlined with constant coeff addressing;
         // a runtime loop leaves the rounds rolled and the coeff table
@@ -234,7 +324,7 @@ pub(crate) unsafe fn muladd_multi_run(
         macro_rules! add_src {
             ($s:literal) => {
                 if n > $s {
-                    round(
+                    round::<false>(
                         &mut low1,
                         &mut low2,
                         &mut mid1,
@@ -285,47 +375,83 @@ pub(crate) unsafe fn muladd_multi_run(
 /// `region.len() == interleave * dst.len()`; scalar tail slots are
 /// contiguous per src.
 #[target_feature(enable = "aes")]
-pub(crate) unsafe fn muladd_multi_packed_run(
+unsafe fn muladd_multi_packed_pass<const N: usize, const EXPANDED: bool>(
     dst: &mut [u8],
     region: &[u8],
     interleave: usize,
     coeffs: &[u16],
+    first_lane: usize,
     pf_dst: *const u8,
+    pf_in: *const u8,
 ) {
-    let n = coeffs.len().min(interleave);
-    debug_assert!(n > 0);
-    debug_assert!(region.len() >= interleave * dst.len());
+    debug_assert!(coeffs.len() >= N);
     let len = dst.len();
     let base = region.as_ptr();
-    let mut co = [Coeffs([vdupq_n_p8(0); 3]); 8];
-    for (k, &c) in coeffs[..n].iter().enumerate() {
-        co[k] = make_coeffs(c);
-    }
+    let co = std::array::from_fn::<_, N, _>(|k| make_coeffs(coeffs[k]));
+    // The expanded stream is already a single sequential 48-byte-per-lane
+    // walk and the explicit PRFM was a measured front-end loss on N1. Keep
+    // self-prefetch for the canonical stream; PARPAR_SRC_PREFETCH=1 restores
+    // it for expanded-input experiments, while PARPAR_NO_SRC_PREFETCH still
+    // disables it unconditionally.
+    static SRC_PREFETCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let src_prefetch = *SRC_PREFETCH.get_or_init(|| {
+        if std::env::var_os("PARPAR_NO_SRC_PREFETCH").is_some() {
+            false
+        } else if std::env::var("PARPAR_SRC_PREFETCH")
+            .map(|v| v != "0")
+            .unwrap_or(false)
+        {
+            true
+        } else {
+            !EXPANDED
+        }
+    });
+    let ctrl_l1 = ctrl_prefetch_l1();
     let mut i = 0;
     while i + BLK <= len {
         let pfa = pf_dst.wrapping_add(i);
-        if !pf_dst.is_null() && (pfa as usize) & 63 == 0 {
-            std::arch::asm!("prfm pstl1keep, [{p}]", p = in(reg) pfa, options(nostack));
+        if !pf_dst.is_null() && i & 63 == 0 {
+            if ctrl_l1 {
+                std::arch::asm!("prfm pstl1keep, [{p}]", p = in(reg) pfa, options(nostack));
+            } else {
+                std::arch::asm!("prfm pstl2keep, [{p}]", p = in(reg) pfa, options(nostack));
+            }
+        }
+        let pfi = pf_in.wrapping_add(i);
+        if !pf_in.is_null() && i & 63 == 0 {
+            if ctrl_l1 {
+                std::arch::asm!("prfm pldl1keep, [{p}]", p = in(reg) pfi, options(nostack));
+            } else {
+                std::arch::asm!("prfm pldl2keep, [{p}]", p = in(reg) pfi, options(nostack));
+            }
         }
         // self-prefetch: keep ~1KB of the src stream in flight - the
         // interleaved walk is sequential so one stream prefetch covers
         // all inputs (matches what C++ gets from its layout on cores
         // whose hw prefetcher lags); prfm never faults, no bound check
-        let pfs = base.add(interleave * i + 1024);
-        std::arch::asm!("prfm pldl1keep, [{p}]", p = in(reg) pfs, options(nostack));
+        let src_blk = if EXPANDED { 48 } else { BLK };
+        let lane0 = src_blk * first_lane + src_blk * interleave * (i / BLK);
+        if src_prefetch {
+            let pfs = base.add(lane0 + 1024);
+            std::arch::asm!("prfm pldl1keep, [{p}]", p = in(reg) pfs, options(nostack));
+        }
         let (mut low1, mut low2, mut mid1, mut mid2, mut high1, mut high2) =
-            round1(base.add(interleave * i), &co[0]);
+            round1::<EXPANDED>(base.add(lane0), &co[0]);
+        // N is a type parameter, so every guard folds away and the selected
+        // width is straight-line code with one loop backedge. This is the
+        // same structural trick as the reference encoder's generated
+        // fixed-width region sequences.
         macro_rules! add_src {
             ($s:literal) => {
-                if n > $s {
-                    round(
+                if N > $s {
+                    round::<EXPANDED>(
                         &mut low1,
                         &mut low2,
                         &mut mid1,
                         &mut mid2,
                         &mut high1,
                         &mut high2,
-                        base.add(BLK * $s + interleave * i),
+                        base.add(src_blk * (first_lane + $s) + src_blk * interleave * (i / BLK)),
                         &co[$s],
                     );
                 }
@@ -338,6 +464,62 @@ pub(crate) unsafe fn muladd_multi_packed_run(
         add_src!(5);
         add_src!(6);
         add_src!(7);
+        add_src!(8);
+        add_src!(9);
+        add_src!(10);
+        add_src!(11);
+        add_src!(12);
+        add_src!(13);
+        add_src!(14);
+        add_src!(15);
+        add_src!(16);
+        add_src!(17);
+        add_src!(18);
+        add_src!(19);
+        add_src!(20);
+        add_src!(21);
+        add_src!(22);
+        add_src!(23);
+        add_src!(24);
+        add_src!(25);
+        add_src!(26);
+        add_src!(27);
+        add_src!(28);
+        add_src!(29);
+        add_src!(30);
+        add_src!(31);
+        add_src!(32);
+        add_src!(33);
+        add_src!(34);
+        add_src!(35);
+        add_src!(36);
+        add_src!(37);
+        add_src!(38);
+        add_src!(39);
+        add_src!(40);
+        add_src!(41);
+        add_src!(42);
+        add_src!(43);
+        add_src!(44);
+        add_src!(45);
+        add_src!(46);
+        add_src!(47);
+        add_src!(48);
+        add_src!(49);
+        add_src!(50);
+        add_src!(51);
+        add_src!(52);
+        add_src!(53);
+        add_src!(54);
+        add_src!(55);
+        add_src!(56);
+        add_src!(57);
+        add_src!(58);
+        add_src!(59);
+        add_src!(60);
+        add_src!(61);
+        add_src!(62);
+        add_src!(63);
         reduction(&mut low1, &mut low2, mid1, mid2, &mut high1, &mut high2);
         let d = vld2q_u8(dst.as_mut_ptr().add(i));
         vst2q_u8(
@@ -350,18 +532,354 @@ pub(crate) unsafe fn muladd_multi_packed_run(
         i += BLK;
     }
     if i < len {
-        for k in 0..n {
+        for k in 0..N {
             if coeffs[k] == 0 {
                 continue;
             }
-            let slot = BLK * k + interleave * i;
-            muladd_scalar(
-                &mut dst[i..len],
-                &region[slot..slot + (len - i)],
-                coeffs[k],
-                true,
+            if EXPANDED {
+                // Packed proc tiles are always full 32-byte blocks; this
+                // defensive tail reconstructs the canonical byte order for
+                // direct kernel tests. Plane layout per source block:
+                // [lo0..15][hi0..15][mid0..15], eight words per half-plane.
+                let mut tmp = [0u8; BLK];
+                let block = i / BLK;
+                let lane_base = 48 * (first_lane + k) + 48 * interleave * block;
+                for (j, t) in tmp.iter_mut().enumerate().take(len - i) {
+                    let word = j / 2;
+                    let plane = if j & 1 == 0 { 0 } else { 16 };
+                    *t = region[lane_base + plane + (word / 8) * 8 + (word % 8)];
+                }
+                muladd_scalar(&mut dst[i..len], &tmp[..len - i], coeffs[k], true);
+            } else {
+                let slot = BLK * (first_lane + k) + interleave * i;
+                muladd_scalar(
+                    &mut dst[i..len],
+                    &region[slot..slot + (len - i)],
+                    coeffs[k],
+                    true,
+                );
+            }
+        }
+    }
+}
+
+#[target_feature(enable = "aes")]
+unsafe fn muladd_multi_packed_narrow<const EXPANDED: bool>(
+    dst: &mut [u8],
+    region: &[u8],
+    interleave: usize,
+    coeffs: &[u16],
+    n: usize,
+    first_lane: usize,
+    pf_dst: *const u8,
+    pf_in: *const u8,
+) {
+    match n {
+        1 => muladd_multi_packed_pass::<1, EXPANDED>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
+        2 => muladd_multi_packed_pass::<2, EXPANDED>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
+        3 => muladd_multi_packed_pass::<3, EXPANDED>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
+        4 => muladd_multi_packed_pass::<4, EXPANDED>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
+        5 => muladd_multi_packed_pass::<5, EXPANDED>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
+        6 => muladd_multi_packed_pass::<6, EXPANDED>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
+        7 => muladd_multi_packed_pass::<7, EXPANDED>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
+        _ => muladd_multi_packed_pass::<8, EXPANDED>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
+    }
+}
+
+/// Bytes in one expanded source block: three 16-byte planes.
+const EXPANDED_BLK: usize = 48;
+
+#[inline]
+#[target_feature(enable = "aes")]
+unsafe fn expand_block48(dst: *mut u8, src: *const u8) {
+    let data = vld2q_p8(src);
+    let mid = veorq_p8(data.0, data.1);
+    vst1q_p8(dst, data.0);
+    vst1q_p8(dst.add(16), data.1);
+    vst1q_p8(dst.add(32), mid);
+}
+
+/// Transform the canonical lane/block-interleaved input stream into the
+/// plane-expanded stream consumed by the expanded multiply passes. Both
+/// layouts use the same lane-inner block order, so this is one sequential
+/// read stream and one sequential 1.5x write stream.
+#[target_feature(enable = "aes")]
+pub(crate) unsafe fn expand_packed_region_run(
+    scratch: &mut [u8],
+    region: &[u8],
+    interleave: usize,
+    len: usize,
+) {
+    let blocks = len.div_ceil(BLK) * interleave;
+    debug_assert!(region.len() >= blocks * BLK);
+    debug_assert!(scratch.len() >= blocks * EXPANDED_BLK);
+    for b in 0..blocks {
+        expand_block48(
+            scratch.as_mut_ptr().add(b * EXPANDED_BLK),
+            region.as_ptr().add(b * BLK),
+        );
+    }
+}
+
+/// Expanded-plane variant of the packed multi-source driver. The canonical
+/// region is retained for the all-coefficient-1 XOR fast path; nontrivial
+/// coefficients read only the expanded stream.
+#[target_feature(enable = "aes")]
+pub(crate) unsafe fn muladd_multi_packed_expanded_run(
+    dst: &mut [u8],
+    canonical: &[u8],
+    expanded: &[u8],
+    interleave: usize,
+    coeffs: &[u16],
+    pf_dst: *const u8,
+    pf_in: *const u8,
+) {
+    let n = coeffs.len().min(interleave).min(MAX_PACKED_INTERLEAVE);
+    debug_assert!(n > 0);
+    if coeffs[..n].iter().all(|&c| c == 1) {
+        xor_multi_packed_run(dst, canonical, interleave, n);
+        return;
+    }
+    if n == 64 {
+        muladd_multi_packed_pass::<64, true>(dst, expanded, interleave, coeffs, 0, pf_dst, pf_in);
+    } else if n > 32 {
+        muladd_multi_packed_pass::<32, true>(dst, expanded, interleave, coeffs, 0, pf_dst, pf_in);
+        let rem = n - 32;
+        if rem >= 16 {
+            muladd_multi_packed_pass::<16, true>(
+                dst,
+                expanded,
+                interleave,
+                &coeffs[32..48],
+                32,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+            if rem > 16 {
+                muladd_multi_packed_narrow::<true>(
+                    dst,
+                    expanded,
+                    interleave,
+                    &coeffs[48..n],
+                    rem - 16,
+                    48,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                );
+            }
+        } else {
+            muladd_multi_packed_narrow::<true>(
+                dst,
+                expanded,
+                interleave,
+                &coeffs[32..n],
+                rem,
+                32,
+                std::ptr::null(),
+                std::ptr::null(),
             );
         }
+    } else if n == 32 {
+        muladd_multi_packed_pass::<32, true>(dst, expanded, interleave, coeffs, 0, pf_dst, pf_in);
+    } else if n == 16 {
+        muladd_multi_packed_pass::<16, true>(dst, expanded, interleave, coeffs, 0, pf_dst, pf_in);
+    } else if n > 16 {
+        muladd_multi_packed_pass::<16, true>(dst, expanded, interleave, coeffs, 0, pf_dst, pf_in);
+        let rem = n - 16;
+        if rem > 8 {
+            muladd_multi_packed_pass::<8, true>(
+                dst,
+                expanded,
+                interleave,
+                &coeffs[16..24],
+                16,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+            muladd_multi_packed_narrow::<true>(
+                dst,
+                expanded,
+                interleave,
+                &coeffs[24..n],
+                rem - 8,
+                24,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+        } else {
+            muladd_multi_packed_narrow::<true>(
+                dst,
+                expanded,
+                interleave,
+                &coeffs[16..n],
+                rem,
+                16,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+        }
+    } else if n > 8 {
+        muladd_multi_packed_pass::<8, true>(dst, expanded, interleave, coeffs, 0, pf_dst, pf_in);
+        muladd_multi_packed_narrow::<true>(
+            dst,
+            expanded,
+            interleave,
+            &coeffs[8..n],
+            n - 8,
+            8,
+            std::ptr::null(),
+            std::ptr::null(),
+        );
+    } else {
+        muladd_multi_packed_narrow::<true>(dst, expanded, interleave, coeffs, n, 0, pf_dst, pf_in);
+    }
+}
+
+#[target_feature(enable = "aes")]
+unsafe fn xor_multi_packed_run(
+    dst: &mut [u8],
+    region: &[u8],
+    interleave: usize,
+    n: usize,
+) {
+    let len = dst.len();
+    let base = region.as_ptr();
+    let mut i = 0;
+    while i + BLK <= len {
+        let dp = dst.as_mut_ptr().add(i);
+        let mut acc = vld2q_u8(dp);
+        for k in 0..n {
+            let data = vld2q_u8(base.add(BLK * k + interleave * i));
+            acc.0 = veorq_u8(acc.0, data.0);
+            acc.1 = veorq_u8(acc.1, data.1);
+        }
+        vst2q_u8(dp, acc);
+        i += BLK;
+    }
+    if i < len {
+        for k in 0..n {
+            let slot = BLK * k + interleave * i;
+            for (d, &s) in dst[i..len]
+                .iter_mut()
+                .zip(region[slot..slot + (len - i)].iter())
+            {
+                *d ^= s;
+            }
+        }
+    }
+}
+
+#[target_feature(enable = "aes")]
+pub(crate) unsafe fn muladd_multi_packed_run(
+    dst: &mut [u8],
+    region: &[u8],
+    interleave: usize,
+    coeffs: &[u16],
+    pf_dst: *const u8,
+    pf_in: *const u8,
+) {
+    let n = coeffs.len().min(interleave).min(MAX_PACKED_INTERLEAVE);
+    debug_assert!(n > 0);
+    debug_assert!(region.len() >= interleave * dst.len());
+    if coeffs[..n].iter().all(|&c| c == 1) {
+        xor_multi_packed_run(dst, region, interleave, n);
+        return;
+    }
+    if n == 64 {
+        muladd_multi_packed_pass::<64, false>(dst, region, interleave, coeffs, 0, pf_dst, pf_in);
+    } else if n > 32 {
+        muladd_multi_packed_pass::<32, false>(dst, region, interleave, coeffs, 0, pf_dst, pf_in);
+        let rem = n - 32;
+        if rem >= 16 {
+            muladd_multi_packed_pass::<16, false>(
+                dst,
+                region,
+                interleave,
+                &coeffs[32..48],
+                32,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+            if rem > 16 {
+                muladd_multi_packed_narrow::<false>(
+                    dst,
+                    region,
+                    interleave,
+                    &coeffs[48..n],
+                    rem - 16,
+                    48,
+                    std::ptr::null(),
+                    std::ptr::null(),
+                );
+            }
+        } else {
+            muladd_multi_packed_narrow::<false>(
+                dst,
+                region,
+                interleave,
+                &coeffs[32..n],
+                rem,
+                32,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+        }
+    } else if n == 32 {
+        muladd_multi_packed_pass::<32, false>(dst, region, interleave, coeffs, 0, pf_dst, pf_in);
+    } else if n == 16 {
+        muladd_multi_packed_pass::<16, false>(dst, region, interleave, coeffs, 0, pf_dst, pf_in);
+    } else if n > 16 {
+        muladd_multi_packed_pass::<16, false>(dst, region, interleave, coeffs, 0, pf_dst, pf_in);
+        let rem = n - 16;
+        if rem > 8 {
+            muladd_multi_packed_pass::<8, false>(
+                dst,
+                region,
+                interleave,
+                &coeffs[16..24],
+                16,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+            muladd_multi_packed_narrow::<false>(
+                dst,
+                region,
+                interleave,
+                &coeffs[24..n],
+                rem - 8,
+                24,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+        } else {
+            muladd_multi_packed_narrow::<false>(
+                dst,
+                region,
+                interleave,
+                &coeffs[16..n],
+                rem,
+                16,
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+        }
+    } else if n > 8 {
+        // Partial wide groups keep the reference width-8 shape: one full
+        // narrow pass plus a narrow remainder. Only a full sixteen pays for
+        // the wide coefficient working set.
+        muladd_multi_packed_pass::<8, false>(dst, region, interleave, coeffs, 0, pf_dst, pf_in);
+        muladd_multi_packed_narrow::<false>(
+            dst,
+            region,
+            interleave,
+            &coeffs[8..n],
+            n - 8,
+            8,
+            std::ptr::null(),
+            std::ptr::null(),
+        );
+    } else {
+        muladd_multi_packed_narrow::<false>(dst, region, interleave, coeffs, n, 0, pf_dst, pf_in);
     }
 }
 
@@ -424,6 +942,9 @@ impl GfKernel for ClmulNeon {
             *b = 0;
         }
     }
+    fn prepare_is_identity(&self) -> bool {
+        true
+    }
     fn finish(&self, dst: &mut [u8], src: &[u8]) {
         let n = dst.len().min(src.len());
         dst[..n].copy_from_slice(&src[..n]);
@@ -448,9 +969,12 @@ impl GfKernel for ClmulNeon {
     fn supports_packed(&self) -> bool {
         true
     }
+    fn packed_interleave(&self) -> usize {
+        configured_packed_interleave()
+    }
 
     fn muladd_multi_packed(&self, dst: &mut [u8], region: &[u8], interleave: usize, coeffs: &[u16]) {
-        self.muladd_multi_packed_pf(dst, region, interleave, coeffs, std::ptr::null());
+        self.muladd_multi_packed_pf(dst, region, interleave, coeffs, std::ptr::null(), std::ptr::null());
     }
 
     fn muladd_multi_packed_pf(
@@ -460,8 +984,41 @@ impl GfKernel for ClmulNeon {
         interleave: usize,
         coeffs: &[u16],
         pf_dst: *const u8,
+        pf_in: *const u8,
     ) {
-        unsafe { muladd_multi_packed_run(dst, region, interleave, coeffs, pf_dst) }
+        unsafe { muladd_multi_packed_run(dst, region, interleave, coeffs, pf_dst, pf_in) }
+    }
+
+    fn supports_packed_expanded(&self) -> bool {
+        true
+    }
+    fn packed_expanded_len(&self, len: usize, interleave: usize) -> usize {
+        len.div_ceil(BLK) * interleave * EXPANDED_BLK
+    }
+    fn expand_packed_region(
+        &self,
+        scratch: &mut [u8],
+        region: &[u8],
+        interleave: usize,
+        len: usize,
+    ) {
+        unsafe { expand_packed_region_run(scratch, region, interleave, len) }
+    }
+    fn muladd_multi_packed_expanded_pf(
+        &self,
+        dst: &mut [u8],
+        region: &[u8],
+        expanded: &[u8],
+        interleave: usize,
+        coeffs: &[u16],
+        pf_dst: *const u8,
+        pf_in: *const u8,
+    ) {
+        unsafe {
+            muladd_multi_packed_expanded_run(
+                dst, region, expanded, interleave, coeffs, pf_dst, pf_in,
+            )
+        }
     }
 
     fn mul(&self, dst: &mut [u8], src: &[u8], coeff: u16) {
@@ -497,6 +1054,9 @@ impl GfKernel for ClmulSha3 {
             *b = 0;
         }
     }
+    fn prepare_is_identity(&self) -> bool {
+        true
+    }
     fn finish(&self, dst: &mut [u8], src: &[u8]) {
         let n = dst.len().min(src.len());
         dst[..n].copy_from_slice(&src[..n]);
@@ -520,9 +1080,12 @@ impl GfKernel for ClmulSha3 {
     fn supports_packed(&self) -> bool {
         true
     }
+    fn packed_interleave(&self) -> usize {
+        configured_packed_interleave()
+    }
 
     fn muladd_multi_packed(&self, dst: &mut [u8], region: &[u8], interleave: usize, coeffs: &[u16]) {
-        self.muladd_multi_packed_pf(dst, region, interleave, coeffs, std::ptr::null());
+        self.muladd_multi_packed_pf(dst, region, interleave, coeffs, std::ptr::null(), std::ptr::null());
     }
 
     fn muladd_multi_packed_pf(
@@ -532,8 +1095,41 @@ impl GfKernel for ClmulSha3 {
         interleave: usize,
         coeffs: &[u16],
         pf_dst: *const u8,
+        pf_in: *const u8,
     ) {
-        unsafe { muladd_multi_packed_run(dst, region, interleave, coeffs, pf_dst) }
+        unsafe { muladd_multi_packed_run(dst, region, interleave, coeffs, pf_dst, pf_in) }
+    }
+
+    fn supports_packed_expanded(&self) -> bool {
+        true
+    }
+    fn packed_expanded_len(&self, len: usize, interleave: usize) -> usize {
+        len.div_ceil(BLK) * interleave * EXPANDED_BLK
+    }
+    fn expand_packed_region(
+        &self,
+        scratch: &mut [u8],
+        region: &[u8],
+        interleave: usize,
+        len: usize,
+    ) {
+        unsafe { expand_packed_region_run(scratch, region, interleave, len) }
+    }
+    fn muladd_multi_packed_expanded_pf(
+        &self,
+        dst: &mut [u8],
+        region: &[u8],
+        expanded: &[u8],
+        interleave: usize,
+        coeffs: &[u16],
+        pf_dst: *const u8,
+        pf_in: *const u8,
+    ) {
+        unsafe {
+            muladd_multi_packed_expanded_run(
+                dst, region, expanded, interleave, coeffs, pf_dst, pf_in,
+            )
+        }
     }
 
     fn mul(&self, dst: &mut [u8], src: &[u8], coeff: u16) {
@@ -668,12 +1264,53 @@ mod tests {
     }
 
     #[test]
+    fn muladd_multi_packed_all_coeff_one() {
+        if !std::arch::is_aarch64_feature_detected!("aes") {
+            return;
+        }
+        let k = ClmulNeon;
+        for nsrcs in [1usize, 2, 7, 8, 9, 16, 32] {
+            for len in [BLK, BLK * 8, 33usize, 100] {
+                let srcs: Vec<Vec<u8>> = (0..nsrcs)
+                    .map(|i| {
+                        let mut s = vec![0u8; len];
+                        fill(&mut s, 0x2468 + i as u64 * 13 + len as u64);
+                        s
+                    })
+                    .collect();
+                let padded = len.div_ceil(BLK) * BLK;
+                let mut region = vec![0u8; nsrcs * padded];
+                for (k, s) in srcs.iter().enumerate() {
+                    for j in 0..padded / BLK {
+                        let lo = j * BLK;
+                        let hi = (lo + BLK).min(len);
+                        if hi > lo {
+                            region[32 * (k + nsrcs * j)..32 * (k + nsrcs * j) + (hi - lo)]
+                                .copy_from_slice(&s[lo..hi]);
+                        }
+                    }
+                }
+                let mut want = vec![0u8; len];
+                fill(&mut want, 0x1357);
+                let mut got = want.clone();
+                for s in &srcs {
+                    for (d, &x) in want.iter_mut().zip(s.iter()) {
+                        *d ^= x;
+                    }
+                }
+                k.muladd_multi_packed(&mut got, &region, nsrcs, &vec![1u16; nsrcs]);
+                assert_eq!(got, want, "nsrcs {} len {}", nsrcs, len);
+            }
+        }
+    }
+
+    #[test]
     fn muladd_multi_packed_vs_sequential() {
         if !std::arch::is_aarch64_feature_detected!("aes") {
             return;
         }
         let k = ClmulNeon;
-        for nsrcs in [1usize, 2, 3, 5, 8] {
+        for nsrcs in [1usize, 2, 3, 5, 8, 9, 12, 16, 24, 32, 48, 64] {
             for len in [BLK, BLK * 8, 33usize, 100] {
                 let srcs: Vec<Vec<u8>> = (0..nsrcs)
                     .map(|i| {
@@ -713,4 +1350,72 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn muladd_multi_packed_expanded_matches_canonical() {
+        if !std::arch::is_aarch64_feature_detected!("aes") {
+            return;
+        }
+        let k = ClmulNeon;
+        for nsrcs in [1usize, 2, 5, 8, 9, 16, 24, 32, 48, 64] {
+            for len in [BLK, BLK * 8, 33usize, 100] {
+                let srcs: Vec<Vec<u8>> = (0..nsrcs)
+                    .map(|i| {
+                        let mut s = vec![0u8; len];
+                        fill(&mut s, 0x1e70 + i as u64 * 17 + len as u64);
+                        s
+                    })
+                    .collect();
+                let padded = len.div_ceil(BLK) * BLK;
+                let mut region = vec![0u8; nsrcs * padded];
+                for (lane, src) in srcs.iter().enumerate() {
+                    for j in 0..padded / BLK {
+                        let lo = j * BLK;
+                        let hi = (lo + BLK).min(len);
+                        if hi > lo {
+                            region[32 * (lane + nsrcs * j)..32 * (lane + nsrcs * j) + (hi - lo)]
+                                .copy_from_slice(&src[lo..hi]);
+                        }
+                    }
+                }
+                for coeff1 in [false, true] {
+                    let coeffs: Vec<u16> = if coeff1 {
+                        vec![1u16; nsrcs]
+                    } else {
+                        (0..nsrcs)
+                            .map(|i| {
+                                if i % 7 == 6 {
+                                    0
+                                } else {
+                                    0x120 + (i as u16) * 0x1b7
+                                }
+                            })
+                            .collect()
+                    };
+                    let mut d0 = vec![0u8; len];
+                    fill(&mut d0, 0x456);
+                    let mut canonical = d0.clone();
+                    k.muladd_multi_packed(&mut canonical, &region, nsrcs, &coeffs);
+
+                    let mut expanded = vec![0u8; k.packed_expanded_len(len, nsrcs)];
+                    k.expand_packed_region(&mut expanded, &region, nsrcs, len);
+                    let mut got = d0;
+                    k.muladd_multi_packed_expanded_pf(
+                        &mut got,
+                        &region,
+                        &expanded,
+                        nsrcs,
+                        &coeffs,
+                        std::ptr::null(),
+                        std::ptr::null(),
+                    );
+                    assert_eq!(
+                        got, canonical,
+                        "nsrcs {} len {} coeff1 {}",
+                        nsrcs, len, coeff1
+                    );
+                }
+            }
+        }
+    }
+
 }

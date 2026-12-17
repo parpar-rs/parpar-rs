@@ -285,72 +285,178 @@ pub fn repair_set(
 
         // ---- run the engine ----
         let queues: EventQueues = Default::default();
+        // reconstruction feeds are cheap cached reads while the multiply
+        // dominates - batch inputs deeply (fewer output passes) and declare
+        // the compute-heavy shape so flush parallelism is not capped by the
+        // creation-tuned output-count heuristic
         let cpu = CpuSpec {
             method: 0,
-            input_batchsize: 1,
+            input_batchsize: 24,
             input_minbatchsize: 1,
             chunk_size: 0,
             slice_offset: 0,
             slice_size: 0,
+            flush_threads: max_workers
+                .map(|c| c.max(1) as u32)
+                .or_else(|| {
+                    std::thread::available_parallelism()
+                        .map(|n| n.get() as u32)
+                        .ok()
+                })
+                .unwrap_or(0),
         };
         let mut proc = NativeGfProc::new(0, queues, slice_size as u64, Some(&cpu), 8)
             .map_err(|e| RepairError::Backend(e.message))?;
+        if let Some(cap) = max_workers {
+            // the -t contract bounds the whole repair, engine crew included
+            proc.set_num_threads(cap.max(1) as i32)
+                .map_err(|e| RepairError::Backend(e.message))?;
+        }
         proc.set_recovery_slices(None, num_missing)
             .map_err(|e| RepairError::Backend(e.message))?;
 
-        // feed inputs, respecting staging backpressure
+        // feed inputs, respecting staging backpressure. reads run on a
+        // pool of reader threads (ticket + bounded channel) because the
+        // feed is the reconstruction bottleneck: 2 GiB of input slices
+        // read serially costs over a second on tmpfs while the gf16
+        // compute behind it is a fraction of that. submission itself
+        // stays on this thread - the proc takes &mut self - but it is
+        // cheap next to the reads it no longer performs. mathematical
+        // correctness is input-order independent (each input carries
+        // its own coefficient column), so out-of-order completion is fine
         let timing = std::env::var("PAR2_TIME").is_ok();
         let feed_start = std::time::Instant::now();
-        let mut feed_iter = feeds.into_iter().enumerate().peekable();
-        let mut token_counter = 1u64;
-        // open file handles cached per path
-        let mut handles: HashMap<PathBuf, File> = HashMap::new();
-
-        while let Some((i, feed)) = feed_iter.next() {
-            let _ = i;
-            // read input data zero-padded to slice_size
-            let file = match handles.get_mut(&feed.source) {
-                Some(f) => f,
-                None => {
-                    handles.insert(feed.source.clone(), File::open(&feed.source)?);
-                    handles.get_mut(&feed.source).unwrap()
-                }
-            };
-            file.seek(SeekFrom::Start(feed.offset))?;
-            let mut data = vec![0u8; slice_size];
-            let read_len = feed.len.min(slice_size);
-            file.read_exact(&mut data[..read_len])?;
-
-            let token = token_counter;
-            token_counter += 1;
-            let buf = SliceBuf::new(data.into_boxed_slice(), slice_size);
-            let coeffs = feed.coeffs.clone();
-            let mut buf = buf;
-            loop {
-                // coeffs are tiny (one u16 per output) - clone per attempt
-                // since Full consumes the submission
-                match proc
-                    .add_input_coeffs(buf, coeffs.clone(), token)
-                    .map_err(|e| RepairError::Backend(e.message))?
-                {
-                    AddResult::Accepted => {
-                        break;
-                    }
-                    AddResult::Full(returned) => {
-                        // staging full: drain one event and retry
-                        buf = returned;
-                        if wait_progress(&mut proc).is_none() {
-                            return Err(RepairError::Backend("proc stalled".into()));
+        let nfeeds = feeds.len();
+        let nreaders = max_workers
+            .unwrap_or_else(|| {
+                std::thread::available_parallelism()
+                    .map(|n| n.get())
+                    .unwrap_or(4)
+            })
+            .max(1)
+            .min(16)
+            .min(nfeeds.max(1));
+        {
+            use std::sync::atomic::{AtomicUsize, Ordering as AOrd};
+            use std::sync::mpsc::sync_channel;
+            let next = AtomicUsize::new(0);
+            let feeds = &feeds;
+            // readers may run ahead of submission by at most this many
+            // slices; staging backpressure below applies on top
+            let bound = nreaders * 2 + 4;
+            let (tx, rx) = sync_channel::<(usize, SliceBuf, Vec<u16>)>(bound);
+            let io_error = std::sync::Mutex::new(None::<std::io::Error>);
+            let io_error_ref = &io_error;
+            std::thread::scope(|scope| -> std::result::Result<(), RepairError> {
+                for _ in 0..nreaders {
+                    let next = &next;
+                    let tx = tx.clone();
+                    scope.spawn(move || {
+                        let mut cache: Option<(PathBuf, File)> = None;
+                        loop {
+                            if io_error_ref.lock().unwrap().is_some() {
+                                return;
+                            }
+                            let i = next.fetch_add(1, AOrd::Relaxed);
+                            if i >= nfeeds {
+                                return;
+                            }
+                            let feed = &feeds[i];
+                            let need_open =
+                                !matches!(&cache, Some((p, _)) if *p == feed.source);
+                            if need_open {
+                                match File::open(&feed.source) {
+                                    Ok(f) => cache = Some((feed.source.clone(), f)),
+                                    Err(e) => {
+                                        *io_error_ref.lock().unwrap() = Some(e);
+                                        return;
+                                    }
+                                }
+                            }
+                            let f = &mut cache.as_mut().unwrap().1;
+                            let mut data = vec![0u8; slice_size];
+                            let read_len = feed.len.min(slice_size);
+                            let io_ok = (|| {
+                                if f.seek(SeekFrom::Start(feed.offset)).is_err() {
+                                    return false;
+                                }
+                                f.read_exact(&mut data[..read_len]).is_ok()
+                            })();
+                            if !io_ok {
+                                *io_error_ref.lock().unwrap() = Some(
+                                    std::io::Error::new(
+                                        std::io::ErrorKind::Other,
+                                        "feed read failed",
+                                    ),
+                                );
+                                return;
+                            }
+                            // token = feed index + 1: unique regardless of
+                            // completion order
+                            if tx
+                                .send((
+                                    i,
+                                    SliceBuf::new(data.into_boxed_slice(), slice_size),
+                                    feed.coeffs.clone(),
+                                ))
+                                .is_err()
+                            {
+                                return;
+                            }
                         }
-                    }
+                    });
                 }
-            }
+                drop(tx);
+                let mut submitted = 0usize;
+                let scope_result: std::result::Result<(), RepairError> = (|| {
+                    while submitted < nfeeds {
+                        let (i, buf, coeffs) = match rx.recv() {
+                            Ok(x) => x,
+                            Err(_) => {
+                                // channel closed early: a reader hit an io error
+                                if let Some(e) = io_error_ref.lock().unwrap().take() {
+                                    return Err(RepairError::Io(e));
+                                }
+                                return Err(RepairError::Backend(
+                                    "feed channel closed early".into(),
+                                ));
+                            }
+                        };
+                        let token = (i + 1) as u64;
+                        let mut buf = buf;
+                        loop {
+                            // coeffs are tiny (one u16 per output) - clone per attempt
+                            // since Full consumes the submission
+                            match proc
+                                .add_input_coeffs(buf, coeffs.clone(), token)
+                                .map_err(|e| RepairError::Backend(e.message))?
+                            {
+                                AddResult::Accepted => {
+                                    break;
+                                }
+                                AddResult::Full(returned) => {
+                                    // staging full: drain one event and retry
+                                    buf = returned;
+                                    if wait_progress(&mut proc).is_none() {
+                                        return Err(RepairError::Backend(
+                                            "proc stalled".into(),
+                                        ));
+                                    }
+                                }
+                            }
+                        }
+                        submitted += 1;
+                    }
+                    Ok(())
+                })();
+                scope_result
+            })?;
         }
         if timing {
             eprintln!("[time] feed phase: {:?}", feed_start.elapsed());
         }
         let compute_start = std::time::Instant::now();
-        proc.end_input(token_counter)
+        proc.end_input(nfeeds as u64 + 1)
             .map_err(|e| RepairError::Backend(e.message))?;
 
         // collect outputs in matrix row order = missing_positions order
