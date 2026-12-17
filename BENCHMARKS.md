@@ -190,16 +190,29 @@ the other rows.
 | multi @10% | 1.61 s (4) | **0.88 s** (3) | 1.41 s (3) |
 | single @10% | 1.62 s (4) | **~1.16 s** (3) | 1.41 s (3) |
 
-This is a loss, recorded honestly: **on GFNI-capable hardware the ParPar
-reference wins creation by ~25-35%, while on AVX2-only hardware
-parpar-rs wins or ties.** turbo vendors the same gf16 kernel library
-as ParPar, so on GFNI machines both competitors run the reference
-multiply - yet turbo still loses wall clock to its serial pipeline
-structure. The conclusion is that parpar-rs's GFNI-affine path (kernel
-or its integration) is measurably behind the reference gf16
-implementation, not merely its x86 pipeline. This is the same
-kernel-vs-context pattern that the aarch64 work resolved via layout
-and traffic changes rather than instruction choice.
+The rows above were measured before the GFNI gap was diagnosed and
+fixed. The root cause was twofold: every x86 kernel lacked a fused
+multi-input packed multiply (each output tile was read-modify-written
+once per input instead of once per 6-input group), and the
+controller-driven input/output prefetch hints cost front-end
+throughput the hardware prefetcher recovered for free. The fix
+(commits `84fd549`, `779c3b4`) ports the C++ `gf16_affine_muladd_x`
+register-resident fusion to the affine-1x kernels, disables the
+controller prefetch by default, and lets non-identity kernels
+direct-stage into the interleave after preparing. Byte-identical
+volumes in every check.
+
+Post-fix, same machine and dataset (2 GiB multi @10%, 8 vCPU Genoa):
+
+| | wall | cpu |
+|---|---:|---:|
+| parpar-rs | 2.21-2.40 s | 14.2-14.7 cpu-s |
+| ParPar ref | 1.98-2.05 s | 12.4-13.1 cpu-s |
+
+The isolated kernel now matches the C++ oracle (~55 GB/s/core both),
+crew cpu is ~9 s, and the residual wall/cpu delta sits in the feed and
+recovery-hash lanes, not the multiply. On AVX2-only hardware
+parpar-rs keeps its earlier advantage.
 
 ### Verify / repair / scan (wall clock; parpar-rs vs turbo)
 
