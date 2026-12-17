@@ -124,6 +124,44 @@ pub trait GfKernel: Send + Sync {
         let _ = (pf_dst, pf_in);
         self.muladd_multi_packed(dst, region, interleave, coeffs);
     }
+    /// Whether this kernel has an expanded plane representation for a
+    /// block-interleaved group tile. The representation is internal to the
+    /// multiply path; the canonical staging layout remains unchanged.
+    fn supports_packed_expanded(&self) -> bool {
+        false
+    }
+    /// Bytes needed by [`GfKernel::expand_packed_region`] for one group tile.
+    fn packed_expanded_len(&self, len: usize, interleave: usize) -> usize {
+        let _ = (len, interleave);
+        0
+    }
+    /// Transform one canonical interleaved group tile into this kernel's
+    /// expanded representation. `region` uses the layout documented for
+    /// [`GfKernel::muladd_multi_packed`].
+    fn expand_packed_region(
+        &self,
+        scratch: &mut [u8],
+        region: &[u8],
+        interleave: usize,
+        len: usize,
+    ) {
+        let _ = (scratch, region, interleave, len);
+    }
+    /// Multiply from the expanded representation. `region` is also supplied
+    /// so coefficient-1 lanes can keep the cheap canonical XOR path.
+    fn muladd_multi_packed_expanded_pf(
+        &self,
+        dst: &mut [u8],
+        region: &[u8],
+        expanded: &[u8],
+        interleave: usize,
+        coeffs: &[u16],
+        pf_dst: *const u8,
+        pf_in: *const u8,
+    ) {
+        let _ = expanded;
+        self.muladd_multi_packed_pf(dst, region, interleave, coeffs, pf_dst, pf_in);
+    }
     /// dst = src * coeff (overwrite) over a packed region.
     fn mul(&self, dst: &mut [u8], src: &[u8], coeff: u16);
 }

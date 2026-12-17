@@ -1273,6 +1273,17 @@ impl Worker {
         static NO_CTRL_PREFETCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let no_ctrl_prefetch = *NO_CTRL_PREFETCH
             .get_or_init(|| std::env::var_os("PARPAR_NO_CTRL_PREFETCH").is_some());
+        // Experimental expanded-plane multiply input. Hoisting the LD2
+        // deinterleave and Karatsuba middle-plane XOR out of the per-output
+        // loop costs a 1.5x scratch stream once per round, but removes
+        // vector-pipe work from every output pass. Keep this opt-in until
+        // the Neoverse-N1 tradeoff is measured on hardware.
+        static EXPANDED_INPUT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let expanded_input = *EXPANDED_INPUT.get_or_init(|| {
+            std::env::var("PARPAR_EXPANDED_INPUT")
+                .map(|v| v != "0")
+                .unwrap_or(false)
+        });
         // packed path (C++ INTERLEAVE_INPUTS): for kernels that can read
         // block-interleaved staging, input k of each pack_width-input group
         // gets its block j at stage[group_base + ng*32*j + 32k] - the fused
@@ -1472,8 +1483,43 @@ impl Worker {
             staged.iter().map(|i| &i.packed[..]).collect()
         };
         let work = |group: Vec<(usize, usize, usize, usize)>| {
+            let mut expanded_scratch: Vec<u8> = Vec::new();
             for (toff, tl, ostart, oend) in group {
                 let round = toff / tile_len;
+                let expanded_groups = if use_packed
+                    && expanded_input
+                    && kernel_ref.supports_packed_expanded()
+                    && oend - ostart >= 4
+                {
+                    let r = toff / tile_len;
+                    let buf = &stages[round_buf[r]];
+                    let round_base = round_local[r] * stage_geom.round_stride;
+                    let mut offsets = Vec::with_capacity(ngroups);
+                    let mut total = 0usize;
+                    for g in 0..ngroups {
+                        let ng = (layout_inputs - g * pack_width).min(pack_width);
+                        let elen = kernel_ref.packed_expanded_len(tl, ng);
+                        offsets.push((total, elen));
+                        total += elen;
+                    }
+                    if expanded_scratch.len() < total {
+                        expanded_scratch.resize(total, 0);
+                    }
+                    for g in 0..ngroups {
+                        let ng = (layout_inputs - g * pack_width).min(pack_width);
+                        let base = round_base + stage_geom.group_base(g);
+                        let (off, elen) = offsets[g];
+                        kernel_ref.expand_packed_region(
+                            &mut expanded_scratch[off..off + elen],
+                            &buf[base..base + ng * tl],
+                            ng,
+                            tl,
+                        );
+                    }
+                    Some(offsets)
+                } else {
+                    None
+                };
                 for o in ostart..oend {
                 // dst tile for this (round, output) in the flat layout
                 // [round][output][tile] - raw pointer because tiles alias
@@ -1558,14 +1604,28 @@ impl Worker {
                                 }
                                 _ => std::ptr::null(),
                             };
-                            kernel_ref.muladd_multi_packed_pf(
-                                dst,
-                                &buf[base..base + ng * tl],
-                                ng,
-                                &vals[g * pack_width..g * pack_width + ng],
-                                pf_out,
-                                pf_in,
-                            );
+                            let region = &buf[base..base + ng * tl];
+                            if let Some(offsets) = expanded_groups.as_ref() {
+                                let (eo, elen) = offsets[g];
+                                kernel_ref.muladd_multi_packed_expanded_pf(
+                                    dst,
+                                    region,
+                                    &expanded_scratch[eo..eo + elen],
+                                    ng,
+                                    &vals[g * pack_width..g * pack_width + ng],
+                                    pf_out,
+                                    pf_in,
+                                );
+                            } else {
+                                kernel_ref.muladd_multi_packed_pf(
+                                    dst,
+                                    region,
+                                    ng,
+                                    &vals[g * pack_width..g * pack_width + ng],
+                                    pf_out,
+                                    pf_in,
+                                );
+                            }
                             pf = std::ptr::null();
                         }
                         continue;
