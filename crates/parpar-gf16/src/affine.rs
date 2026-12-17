@@ -98,7 +98,7 @@ fn muladd_scalar_1x(dst: &mut [u8], src: &[u8], coeff: u16, add: bool, plane: us
 
 macro_rules! affine1x {
     ($modn:ident, $name:ident, $id:expr, $nm:literal, $blk:expr, $plane:expr, $modp:ident,
-     $load:ident, $store:ident, $xor:ident, $aff:ident, $set1q:ident, $feat:literal) => {
+     $load:ident, $store:ident, $xor:ident, $aff:ident, $set1q:ident, $acc3:expr, $feat:literal) => {
         mod $modn {
             use super::*;
             pub struct $name;
@@ -156,6 +156,138 @@ macro_rules! affine1x {
                 }
             }
 
+            // Fused multi-input pass over a block-interleaved group tile:
+            // input k's packed block j sits at region[BLK*(k + interleave*j)].
+            // N inputs accumulate into one dst register pair per block, so
+            // the dst tile is read+written once per call instead of once per
+            // input - the C++ gf16_affine_muladd_x srcCount structure. The
+            // coefficient matrices must stay register-resident (named
+            // locals, like C++'s mat_All..mat_Fhh): an indexed array spills
+            // to stack and re-loads per block.
+            macro_rules! mvec {
+                ($k:literal, $cs:ident) => {{
+                    let (m_ll, m_hl, m_lh, m_hh) = if N > $k && $cs[$k] != 0 {
+                        mats($cs[$k])
+                    } else {
+                        (0, 0, 0, 0)
+                    };
+                    (
+                        $set1q(m_ll as _),
+                        $set1q(m_hl as _),
+                        $set1q(m_lh as _),
+                        $set1q(m_hh as _),
+                    )
+                }};
+            }
+            // C++ gf16_affine_muladd_round folds both product halves and the
+            // dst accumulator into one vpternlogd on avx512; on <=avx2 the
+            // acc3 helper is the same two-xor sequence the reference emits
+            macro_rules! add_src {
+                ($k:literal, $m:ident, $cs:ident, $base:ident, $lane0:ident, $first:ident, $lo:ident, $hi:ident) => {
+                    if N > $k && $cs[$k] != 0 {
+                        let sp = $base.add(BLK * ($first + $k) + $lane0);
+                        let ta = $load(sp as _);
+                        let tb = $load(sp.add(PLANE) as _);
+                        let (m_ll, m_hl, m_lh, m_hh) = $m;
+                        $lo = ($acc3)($aff(ta, m_lh, 0), $aff(tb, m_ll, 0), $lo);
+                        $hi = ($acc3)($aff(ta, m_hh, 0), $aff(tb, m_hl, 0), $hi);
+                    }
+                };
+            }
+            #[target_feature(enable = $feat)]
+            unsafe fn muladd_packed_pass<const N: usize>(
+                dst: &mut [u8],
+                region: &[u8],
+                interleave: usize,
+                coeffs: &[u16],
+                first_lane: usize,
+                pf_dst: *const u8,
+                pf_in: *const u8,
+            ) {
+                let len = dst.len();
+                let base = region.as_ptr();
+                let dptr = dst.as_mut_ptr();
+                let m0 = mvec!(0, coeffs);
+                let m1 = mvec!(1, coeffs);
+                let m2 = mvec!(2, coeffs);
+                let m3 = mvec!(3, coeffs);
+                let m4 = mvec!(4, coeffs);
+                let m5 = mvec!(5, coeffs);
+                let mut i = 0;
+                while i + BLK <= len {
+                    if !pf_dst.is_null() && i & 63 == 0 {
+                        _mm_prefetch::<_MM_HINT_ET0>(pf_dst.add(i) as _);
+                    }
+                    if !pf_in.is_null() && i & 63 == 0 {
+                        _mm_prefetch::<_MM_HINT_T0>(pf_in.add(i) as _);
+                    }
+                    let lane0 = BLK * interleave * (i / BLK);
+                    let mut tph = $load(dptr.add(i) as _);
+                    let mut tpl = $load(dptr.add(i + PLANE) as _);
+                    add_src!(0, m0, coeffs, base, lane0, first_lane, tpl, tph);
+                    add_src!(1, m1, coeffs, base, lane0, first_lane, tpl, tph);
+                    add_src!(2, m2, coeffs, base, lane0, first_lane, tpl, tph);
+                    add_src!(3, m3, coeffs, base, lane0, first_lane, tpl, tph);
+                    add_src!(4, m4, coeffs, base, lane0, first_lane, tpl, tph);
+                    add_src!(5, m5, coeffs, base, lane0, first_lane, tpl, tph);
+                    $store(dptr.add(i) as _, tph);
+                    $store(dptr.add(i + PLANE) as _, tpl);
+                    i += BLK;
+                }
+                if i < len {
+                    // partial tail block: gather each input's interleaved
+                    // bytes into a contiguous scratch for the scalar path
+                    let rem = len - i;
+                    let mut tmp = [0u8; BLK];
+                    for k in 0..N {
+                        let c = coeffs[k];
+                        if c == 0 {
+                            continue;
+                        }
+                        let off = BLK * (first_lane + k + interleave * (i / BLK));
+                        std::ptr::copy_nonoverlapping(base.add(off), tmp.as_mut_ptr(), rem);
+                        muladd_scalar_1x(&mut dst[i..], &tmp[..rem], c, true, PLANE);
+                    }
+                }
+            }
+
+            /// C++ fuses at most 6 sources per register-resident pass over
+            /// the tile; wider groups run successive <=6-input passes.
+            const PACK_FUSE: usize = 6;
+
+            #[target_feature(enable = $feat)]
+            unsafe fn muladd_multi_packed_run(
+                dst: &mut [u8],
+                region: &[u8],
+                interleave: usize,
+                coeffs: &[u16],
+                pf_dst: *const u8,
+                pf_in: *const u8,
+            ) {
+                let n = coeffs.len().min(interleave);
+                let mut lane = 0usize;
+                let mut first = true;
+                while lane < n {
+                    let w = (n - lane).min(PACK_FUSE);
+                    let (pd, pi) = if first {
+                        (pf_dst, pf_in)
+                    } else {
+                        (std::ptr::null(), std::ptr::null())
+                    };
+                    let cs = &coeffs[lane..lane + w];
+                    match w {
+                        1 => muladd_packed_pass::<1>(dst, region, interleave, cs, lane, pd, pi),
+                        2 => muladd_packed_pass::<2>(dst, region, interleave, cs, lane, pd, pi),
+                        3 => muladd_packed_pass::<3>(dst, region, interleave, cs, lane, pd, pi),
+                        4 => muladd_packed_pass::<4>(dst, region, interleave, cs, lane, pd, pi),
+                        5 => muladd_packed_pass::<5>(dst, region, interleave, cs, lane, pd, pi),
+                        _ => muladd_packed_pass::<6>(dst, region, interleave, cs, lane, pd, pi),
+                    }
+                    first = false;
+                    lane += w;
+                }
+            }
+
             #[target_feature(enable = $feat)]
             unsafe fn muladd_run(dst: &mut [u8], src: &[u8], coeff: u16, add: bool) {
                 let m = mats(coeff);
@@ -201,6 +333,48 @@ macro_rules! affine1x {
                 fn mul(&self, dst: &mut [u8], src: &[u8], coeff: u16) {
                     unsafe { muladd_run(dst, src, coeff, false) }
                 }
+
+                fn supports_packed(&self) -> bool {
+                    true
+                }
+                /// Groups of PACK_FUSE keep each fused pass walking a fully
+                /// contiguous interleaved region (input blocks of a group
+                /// are adjacent), and ceil(batch/6) dst passes is already
+                /// the minimum a 6-wide fusion achieves.
+                fn packed_interleave(&self) -> usize {
+                    PACK_FUSE
+                }
+                fn muladd_multi_packed(
+                    &self,
+                    dst: &mut [u8],
+                    region: &[u8],
+                    interleave: usize,
+                    coeffs: &[u16],
+                ) {
+                    unsafe {
+                        muladd_multi_packed_run(
+                            dst,
+                            region,
+                            interleave,
+                            coeffs,
+                            std::ptr::null(),
+                            std::ptr::null(),
+                        )
+                    }
+                }
+                fn muladd_multi_packed_pf(
+                    &self,
+                    dst: &mut [u8],
+                    region: &[u8],
+                    interleave: usize,
+                    coeffs: &[u16],
+                    pf_dst: *const u8,
+                    pf_in: *const u8,
+                ) {
+                    unsafe {
+                        muladd_multi_packed_run(dst, region, interleave, coeffs, pf_dst, pf_in)
+                    }
+                }
             }
         }
         pub use $modn::$name;
@@ -220,6 +394,7 @@ affine1x!(
     _mm_xor_si128,
     _mm_gf2p8affine_epi64_epi8,
     _mm_set1_epi64x,
+    |a: __m128i, b: __m128i, c: __m128i| _mm_xor_si128(_mm_xor_si128(a, b), c),
     "gfni,ssse3"
 );
 affine1x!(
@@ -235,6 +410,7 @@ affine1x!(
     _mm256_xor_si256,
     _mm256_gf2p8affine_epi64_epi8,
     _mm256_set1_epi64x,
+    |a: __m256i, b: __m256i, c: __m256i| _mm256_xor_si256(_mm256_xor_si256(a, b), c),
     "gfni,avx2"
 );
 affine1x!(
@@ -250,6 +426,7 @@ affine1x!(
     _mm512_xor_si512,
     _mm512_gf2p8affine_epi64_epi8,
     _mm512_set1_epi64,
+    |a: __m512i, b: __m512i, c: __m512i| _mm512_ternarylogic_epi64(a, b, c, 0x96),
     "gfni,avx512f,avx512bw"
 );
 

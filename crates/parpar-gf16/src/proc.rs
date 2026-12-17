@@ -1293,12 +1293,15 @@ impl Worker {
             }
         }
         let coeffs_flat = &coeffs_flat;
-        // Experiment escape hatch: disable controller-driven next-output /
-        // next-input prefetch without a rebuild. The hint wires are otherwise
-        // part of the reference structure, so keep them enabled by default.
+        // Controller-driven next-output / next-input prefetch is measured
+        // slower than letting the hardware prefetcher stream the regions:
+        // on Zen 4 Genoa (8 vCPU, packed affine-avx512) it cost ~20% crew
+        // cpu on a 2GiB create (15.3s -> 12.2s), and on Neoverse-N1 the
+        // ARM front-end loses issue slots to the extra prefetch ops.
+        // PARPAR_CTRL_PREFETCH=1 re-enables for experiments.
         static NO_CTRL_PREFETCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let no_ctrl_prefetch = *NO_CTRL_PREFETCH
-            .get_or_init(|| std::env::var_os("PARPAR_NO_CTRL_PREFETCH").is_some());
+            .get_or_init(|| std::env::var_os("PARPAR_CTRL_PREFETCH").is_none());
         // Expanded-plane multiply input. Hoisting the LD2 deinterleave and
         // Karatsuba middle-plane XOR out of the per-output loop costs a 1.5x
         // scratch stream once per round, but measured faster than canonical
@@ -1323,6 +1326,9 @@ impl Worker {
                 StageGeometry::new(layout_inputs, tile_len, pack_width, kernel_ref.block_len())
             });
         if use_packed {
+            if std::env::var_os("PARPAR_PERF").is_some() {
+                eprintln!("[perfdbg] packed flush engaged: pack_width={pack_width} ngroups={ngroups}");
+            }
             let blk = kernel_ref.block_len();
             // chunk-major layout (C++ srcPtr = input + round*chunkSize*
             // inputGrouping): [round][group][interleaved blocks] so a
