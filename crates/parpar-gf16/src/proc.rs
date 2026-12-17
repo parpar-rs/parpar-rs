@@ -807,22 +807,6 @@ impl Worker {
         proc_packed_len(kernel, self.current_slice_size as usize)
     }
 
-    /// Contiguous copy of output `idx`'s accumulated packed data
-    /// (`layout_len` bytes) out of the interleaved layout - used by the
-    /// Output command and the output checksum.
-    fn gather_output(&self, idx: usize) -> Vec<u8> {
-        let len = self.layout_len;
-        let tile = self.out_tile.max(1);
-        let nouts = self.exponents.len().max(1);
-        let mut tmp = vec![0u8; len];
-        for r in 0..len.div_ceil(tile) {
-            let tb = (len - r * tile).min(tile);
-            let off = (r * nouts + idx) * tile;
-            tmp[r * tile..r * tile + tb].copy_from_slice(&self.outputs_flat[off..off + tb]);
-        }
-        tmp
-    }
-
     /// Parallel processing of a batch of output requests across the
     /// crew: each output is gathered out of the interleaved layout,
     /// checksum-verified and finished into its caller buffer. During the
@@ -1810,17 +1794,54 @@ impl Worker {
         }
     }
 
-    fn finalize_cksums(&mut self, kernel: &dyn GfKernel) {
+    fn finalize_cksums(&mut self, kernel: &dyn GfKernel, crew: &Crew, nthreads: usize) {
         if output_cksums_disabled() {
             self.output_cksum.clear();
             return;
         }
-        let len = self.aligned_size(kernel);
-        self.output_cksum = (0..self.exponents.len())
-            .map(|o| {
-                let g = self.gather_output(o);
-                cksum_update(0, &g[..len.min(g.len())])
-            })
+        let len = self.aligned_size(kernel).min(self.layout_len);
+        let tile = self.out_tile.max(1);
+        let nouts = self.exponents.len();
+        let stride = nthreads.max(1).min(crew.shared.ncrew.max(1));
+        if nouts * 4 < stride * 3 {
+            self.output_cksum = (0..nouts)
+                .map(|o| {
+                    let mut c = 0;
+                    for r in 0..len.div_ceil(tile) {
+                        let tb = (len - r * tile).min(tile);
+                        let off = (r * nouts + o) * tile;
+                        c = cksum_update(c, &self.outputs_flat[off..off + tb]);
+                    }
+                    c
+                })
+                .collect();
+            return;
+        }
+        let cell = ShareCell::new(vec![None; nouts]);
+        let cellref = &cell;
+        let flat = &self.outputs_flat;
+        crew.dispatch(&|tid| {
+            if tid >= stride {
+                return;
+            }
+            let slots = unsafe { &mut *cellref.0.get() };
+            let mut o = tid;
+            while o < nouts {
+                let mut c = 0;
+                for r in 0..len.div_ceil(tile) {
+                    let tb = (len - r * tile).min(tile);
+                    let off = (r * nouts + o) * tile;
+                    c = cksum_update(c, &flat[off..off + tb]);
+                }
+                slots[o] = Some(c);
+                o += stride;
+            }
+        });
+        self.output_cksum = cell
+            .0
+            .into_inner()
+            .into_iter()
+            .map(|c| c.unwrap())
             .collect();
     }
 }
@@ -2017,7 +2038,11 @@ impl NativeGfProc {
                         w.flush_batch(&crew, &w_kernel, &w_shared, &emit, true);
                         w_shared.perf_flush_ns.fetch_add(ft.elapsed().as_nanos() as u64, Ordering::Relaxed);
                         w_shared.perf_flush_count.fetch_add(1, Ordering::Relaxed);
-                        w.finalize_cksums(&*w_kernel);
+                        w.finalize_cksums(
+                            &*w_kernel,
+                            &crew,
+                            w_shared.num_threads.load(Ordering::Relaxed) as usize,
+                        );
                         emit(ProcEvent::Ended { token });
                         w.needs_discard = true;
                     }
