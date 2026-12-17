@@ -755,6 +755,21 @@ impl Worker {
         static NO_PACKED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let no_packed = *NO_PACKED.get_or_init(|| std::env::var_os("PARPAR_NO_PACKED").is_some());
         let use_packed = kernel_ref.supports_packed() && ninputs > 1 && !no_packed;
+        let pack_width = kernel_ref.packed_interleave().max(1);
+        // Identity-prepare inputs normally skip their intermediate packed
+        // copy on the pack threads. The scalar fallback paths still need a
+        // real packed buffer (single-input flushes and the PARPAR_NO_PACKED
+        // A/B escape hatch), so materialise it here only for those cases.
+        if kernel_ref.prepare_is_identity() && !use_packed {
+            for inp in staged.iter_mut() {
+                if inp.packed.is_empty() {
+                    let mut packed = vec![0u8; packed_len(kernel_ref, self.slice_size as usize)];
+                    kernel_ref.prepare(&mut packed, inp.buf.as_bytes());
+                    inp.packed = packed;
+                    inp.buf.release_storage();
+                }
+            }
+        }
         // output-major coeff rows for the packed path (C++
         // `vals = coeffs + out*inputGrouping`): one contiguous u16 row
         // per output - no per-task pointer chasing
@@ -768,16 +783,23 @@ impl Worker {
             }
         }
         let coeffs_flat = &coeffs_flat;
+        // Experiment escape hatch: disable controller-driven next-output /
+        // next-input prefetch without a rebuild. The hint wires are otherwise
+        // part of the reference structure, so keep them enabled by default.
+        static NO_CTRL_PREFETCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        let no_ctrl_prefetch = *NO_CTRL_PREFETCH
+            .get_or_init(|| std::env::var_os("PARPAR_NO_CTRL_PREFETCH").is_some());
         // packed path (C++ INTERLEAVE_INPUTS): for kernels that can read
-        // block-interleaved staging, input k of each 8-input group gets
-        // its block j at stage[g*8*len + ng*32*j + 32k] - the fused
-        // muladd then walks one sequential src stream per group instead
-        // of 8 separate ones. Short inputs leave zeroed slots (c*0 = 0).
-        let ngroups = ninputs.div_ceil(8);
+        // block-interleaved staging, input k of each pack_width-input group
+        // gets its block j at stage[group_base + ng*32*j + 32k] - the fused
+        // muladd then walks one sequential src stream per group instead of
+        // separate per-input streams. Short inputs leave zeroed slots
+        // (c*0 = 0).
+        let ngroups = ninputs.div_ceil(pack_width);
         if use_packed {
             let blk = kernel_ref.block_len();
             // chunk-major layout (C++ srcPtr = input + round*chunkSize*
-            // inputGrouping): [round][group][8-interleaved blocks] so a
+            // inputGrouping): [round][group][interleaved blocks] so a
             // task's whole src window per round is one contiguous span.
             // Rounds partition contiguously across nthreads buffers -
             // separate allocations spread L3 home-node traffic
@@ -803,20 +825,43 @@ impl Worker {
                     self.packed_round_local[r] = r - r_lo;
                 }
             }
-            for (i, inp) in staged.iter().enumerate() {
-                let g = i / 8;
-                let ng = (ninputs - g * 8).min(8);
-                let plen = inp.packed.len().min(len);
-                let kbase = g * 8 * tile_len + blk * (i % 8);
+            // parallel interleave: the crew is idle until the multiply
+            // dispatch anyway, so the prep copy fans out across it instead of
+            // running serially on the worker thread. Input-major tasks: input
+            // k owns interleave slot k of its group, so byte ranges never
+            // overlap across inputs (adjacent slots may share a cache line -
+            // benign false sharing). Copies are input-sequential, which keeps
+            // the read stream prefetcher-friendly.
+            let copy_input = |i: usize,
+                              stage_ptrs: &[usize],
+                              round_buf: &[usize],
+                              round_local: &[usize],
+                              inp: &StagedInput| {
+                let g = i / pack_width;
+                let ng = (ninputs - g * pack_width).min(pack_width);
+                // identity-prepare kernels carry no intermediate packed copy;
+                // interleave directly from the original input bytes instead
+                let src: &[u8] = if inp.packed.is_empty() {
+                    inp.buf.as_bytes()
+                } else {
+                    &inp.packed[..]
+                };
+                let plen = src.len().min(len);
+                let kbase = g * pack_width * tile_len + blk * (i % pack_width);
                 let mut j = 0;
-                for chunk in inp.packed[..plen].chunks(blk) {
+                for chunk in src[..plen].chunks(blk) {
                     let r = j / blocks_per_tile;
-                    let b = self.packed_round_buf[r];
-                    let off = self.packed_round_local[r] * ninputs * tile_len
+                    let b = round_buf[r];
+                    let off = round_local[r] * ninputs * tile_len
                         + kbase
                         + ng * blk * (j % blocks_per_tile);
-                    self.packed_stages[b][off..off + chunk.len()].copy_from_slice(chunk);
-                    self.packed_stages[b][off + chunk.len()..off + blk].fill(0);
+                    unsafe {
+                        let dst = (stage_ptrs[b] + off) as *mut u8;
+                        std::ptr::copy_nonoverlapping(chunk.as_ptr(), dst, chunk.len());
+                        if chunk.len() < blk {
+                            std::ptr::write_bytes(dst.add(chunk.len()), 0, blk - chunk.len());
+                        }
+                    }
                     j += 1;
                 }
                 // a staged input may be shorter than the slice (grew after
@@ -824,11 +869,70 @@ impl Worker {
                 // tail so it contributes c*0 = 0 instead of stale data
                 for j in (plen + blk - 1) / blk..len / blk {
                     let r = j / blocks_per_tile;
-                    let b = self.packed_round_buf[r];
-                    let off = self.packed_round_local[r] * ninputs * tile_len
+                    let b = round_buf[r];
+                    let off = round_local[r] * ninputs * tile_len
                         + kbase
                         + ng * blk * (j % blocks_per_tile);
-                    self.packed_stages[b][off..off + blk].fill(0);
+                    unsafe {
+                        std::ptr::write_bytes((stage_ptrs[b] + off) as *mut u8, 0, blk);
+                    }
+                }
+            };
+            if nthreads > 1 && staged.len() > 3 {
+                let stage_ptrs: Vec<usize> = self
+                    .packed_stages
+                    .iter_mut()
+                    .map(|b| b.as_mut_ptr() as usize)
+                    .collect();
+                let round_buf_c = self.packed_round_buf.clone();
+                let round_local_c = self.packed_round_local.clone();
+                let sp = &stage_ptrs;
+                let rb = &round_buf_c;
+                let rl = &round_local_c;
+                let ci = &copy_input;
+                let nin = staged.len();
+                let staged_rc = ShareCell::new(&staged);
+                let stg = &staged_rc;
+                let cursor = AtomicUsize::new(0);
+                let cur = &cursor;
+                crew.dispatch(&move |tid: usize| {
+                    if tid >= nthreads {
+                        return;
+                    }
+                    loop {
+                        let i = cur.fetch_add(1, Ordering::Relaxed);
+                        if i >= nin {
+                            break;
+                        }
+                        let inp = unsafe { &(**stg.0.get())[i] };
+                        ci(i, sp, rb, rl, inp);
+                    }
+                });
+            } else {
+                let stage_ptrs: Vec<usize> = self
+                    .packed_stages
+                    .iter_mut()
+                    .map(|b| b.as_mut_ptr() as usize)
+                    .collect();
+                for (i, inp) in staged.iter().enumerate() {
+                    copy_input(
+                        i,
+                        &stage_ptrs,
+                        &self.packed_round_buf,
+                        &self.packed_round_local,
+                        inp,
+                    );
+                }
+            }
+            // Direct-input bytes have been consumed into the interleaved
+            // stage. Return their backing store before the multiply rather
+            // than at InputDone: keeping a whole batch of reader buffers
+            // pinned for the multiply can starve the reader pool and
+            // re-create the chunked-backpressure deadlock the packed copy
+            // originally avoided.
+            for inp in staged.iter_mut() {
+                if inp.packed.is_empty() {
+                    inp.buf.release_storage();
                 }
             }
         }
@@ -868,7 +972,11 @@ impl Worker {
                     // layout (dst[..tl] may be a short tail), so the next
                     // output's tile is always at dst+tile_len; kernels
                     // without prefetch ignore it
-                    let mut pf = dst.as_ptr().wrapping_add(tile_len);
+                    let mut pf = if no_ctrl_prefetch {
+                        std::ptr::null()
+                    } else {
+                        dst.as_ptr().wrapping_add(tile_len)
+                    };
                     if (pf as usize) >= flat_end {
                         pf = std::ptr::null();
                     }
@@ -888,15 +996,48 @@ impl Worker {
                         let buf = &stages[round_buf[r]];
                         let round_base = round_local[r] * ninputs * tile_len;
                         let vals = &coeffs_flat[o * ninputs..o * ninputs + ninputs];
+                        // packpf input prefetch (C++ controller compute_worker):
+                        // stream the NEXT round's input region into cache,
+                        // spread across the trailing output passes so the
+                        // region arrives once. Unlike the reference's two-
+                        // group-at-a-time drive, this kernel can prefetch input
+                        // and output in the same pass, so every group is an
+                        // input-prefetch slot and each slot covers one tl-sized
+                        // unit of the next region.
+                        let pf_in_base = if !no_ctrl_prefetch && r + 1 < nrounds {
+                            let nb = &stages[round_buf[r + 1]];
+                            let nbase = round_local[r + 1] * ninputs * tile_len;
+                            let slots = ngroups.max(1);
+                            let passes = ninputs.div_ceil(slots);
+                            let nrange = oend - ostart;
+                            let ipoo = nrange.saturating_sub(passes);
+                            let orel = o - ostart;
+                            if orel >= ipoo {
+                                let unit0 = (orel - ipoo) * slots;
+                                Some((nb.as_ptr() as usize + nbase, unit0))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
                         for g in 0..ngroups {
-                            let ng = (ninputs - g * 8).min(8);
-                            let base = round_base + g * 8 * tile_len;
+                            let ng = (ninputs - g * pack_width).min(pack_width);
+                            let base = round_base + g * pack_width * tile_len;
+                            let pf_out = if g == 0 { pf } else { std::ptr::null() };
+                            let pf_in = match pf_in_base {
+                                Some((b, unit0)) if unit0 + g < ninputs => {
+                                    (b + (unit0 + g) * tl) as *const u8
+                                }
+                                _ => std::ptr::null(),
+                            };
                             kernel_ref.muladd_multi_packed_pf(
                                 dst,
                                 &buf[base..base + ng * tl],
                                 ng,
-                                &vals[g * 8..g * 8 + ng],
-                                pf,
+                                &vals[g * pack_width..g * pack_width + ng],
+                                pf_out,
+                                pf_in,
                             );
                             pf = std::ptr::null();
                         }
@@ -1359,30 +1500,55 @@ impl NativeGfProc {
             pack_txs.push(ptx);
             pack_threads.push(std::thread::spawn(move || {
                 while let Ok(job) = prx.recv() {
-                    let mut packed = pk_shared.packed_pool.lock().unwrap().pop().unwrap_or_default();
-                    // pooled vectors keep their length, so this is normally
-                    // only a length adjustment (mirrors stage_input's pool use)
-                    if packed.len() < job.plen {
-                        packed.resize(job.plen, 0);
+                    // identity-prepare packed kernels can interleave directly
+                    // from the original input at flush time: the intermediate
+                    // packed byte copy is pure duplication for them. Keep the
+                    // input storage alive in that case; non-identity kernels
+                    // still pack here and release the source storage early.
+                    static COPYELIM: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+                    let copyelim = *COPYELIM.get_or_init(|| {
+                        std::env::var("PARPAR_COPYELIM")
+                            .map(|v| v != "0")
+                            .unwrap_or(false)
+                    });
+                    let direct_input = pk_kernel.supports_packed()
+                        && pk_kernel.prepare_is_identity()
+                        && copyelim;
+                    let mut packed = if direct_input {
+                        Vec::new()
                     } else {
-                        packed.truncate(job.plen);
-                    }
+                        let mut packed = pk_shared.packed_pool.lock().unwrap().pop().unwrap_or_default();
+                        // pooled vectors keep their length, so this is normally
+                        // only a length adjustment (mirrors stage_input's pool use)
+                        if packed.len() < job.plen {
+                            packed.resize(job.plen, 0);
+                        } else {
+                            packed.truncate(job.plen);
+                        }
+                        packed
+                    };
                     let prep_t = std::time::Instant::now();
                     // a panic here must not deadlock end_input: flag the
                     // worker dead (callers error out) and still decrement
                     // the in-flight count so the drain terminates
-                    let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                        pk_kernel.prepare(&mut packed, job.buf.as_bytes());
-                    }));
+                    let r = if direct_input {
+                        Ok(())
+                    } else {
+                        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            pk_kernel.prepare(&mut packed, job.buf.as_bytes());
+                        }))
+                    };
                     pk_shared
                         .perf_prepare_ns
                         .fetch_add(prep_t.elapsed().as_nanos() as u64, Ordering::Relaxed);
                     let mut job = job;
                     if r.is_ok() {
-                        // the raw input is packed now - return the storage
-                        // to the origin pool here instead of at InputDone so
-                        // the pool can't starve on the way
-                        job.buf.release_storage();
+                        if !direct_input {
+                            // the raw input is packed now - return the storage
+                            // to the origin pool here instead of at InputDone so
+                            // the pool can't starve on the way
+                            job.buf.release_storage();
+                        }
                         let staged = StagedInput {
                             buf: job.buf,
                             input_index: job.input_index,
@@ -1925,6 +2091,155 @@ mod tests {
             let cb = coeff_b[out_idx];
             for w in 0..words {
                 let expect = gf16_mul(ca, input_a[w]) ^ gf16_mul(cb, input_b[w]);
+                let got = u16::from_le_bytes([outputs[out_idx][w * 2], outputs[out_idx][w * 2 + 1]]);
+                assert_eq!(got, expect, "output {} word {}", out_idx, w);
+            }
+        }
+    }
+
+    #[test]
+    fn batched_multi_input_coeffs_roundtrip() {
+        use crate::gf::gf16_mul;
+        let q: EventQueues = Default::default();
+        let cpu = CpuSpec {
+            method: 0,
+            input_batchsize: 4,
+            input_minbatchsize: 1,
+            chunk_size: 0,
+            slice_offset: 0,
+            slice_size: 0,
+            flush_threads: 4,
+        };
+        let mut p = NativeGfProc::new(0, q.clone(), 96, Some(&cpu), 2).unwrap();
+        p.set_recovery_slices(None, 2).unwrap();
+        let specs: [(usize, u64, [u16; 2]); 4] = [
+            (48, 0x1234, [0x1234, 0x9abc]),
+            (35, 0x5678, [0x5678, 0x0001]),
+            (16, 0x9abc, [0x0002, 0xffff]),
+            (7, 0xdef0, [0x0000, 0x4000]),
+        ];
+        let inputs: Vec<Vec<u16>> = specs
+            .iter()
+            .map(|&(words, seed, _)| {
+                let mut x = seed | 1;
+                (0..words)
+                    .map(|_| {
+                        x ^= x << 13;
+                        x ^= x >> 7;
+                        x ^= x << 17;
+                        (x >> 3) as u16
+                    })
+                    .collect()
+            })
+            .collect();
+        for (i, input) in inputs.iter().enumerate() {
+            let bytes: Vec<u8> = input.iter().flat_map(|w| w.to_le_bytes()).collect();
+            p.add_input_coeffs(
+                SliceBuf::new(bytes.into_boxed_slice(), input.len() * 2),
+                specs[i].2.to_vec(),
+                i as u64 + 1,
+            )
+            .unwrap();
+        }
+        p.end_input(5).unwrap();
+        for out_idx in 0..2 {
+            let out = SliceBuf::new(vec![0u8; 96].into_boxed_slice(), 96);
+            p.get_output(out_idx, out, 10 + out_idx as u64).unwrap();
+        }
+        let mut outputs: Vec<Vec<u8>> = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while outputs.len() < 2 && Instant::now() < deadline {
+            if let Some(ProcEvent::OutputDone { buf, .. }) =
+                p.wait_own_event(Duration::from_millis(50))
+            {
+                outputs.push(buf.data[..buf.len].to_vec());
+            }
+        }
+        assert_eq!(outputs.len(), 2);
+        for out_idx in 0..2usize {
+            for w in 0..48usize {
+                let mut expect = 0u16;
+                for (i, input) in inputs.iter().enumerate() {
+                    if w < input.len() {
+                        expect ^= gf16_mul(specs[i].2[out_idx], input[w]);
+                    }
+                }
+                let got = u16::from_le_bytes([outputs[out_idx][w * 2], outputs[out_idx][w * 2 + 1]]);
+                assert_eq!(got, expect, "output {} word {}", out_idx, w);
+            }
+        }
+    }
+
+    #[test]
+    fn batched_multi_group_packed_roundtrip() {
+        use crate::gf::gf16_mul;
+        let q: EventQueues = Default::default();
+        let cpu = CpuSpec {
+            method: 0,
+            input_batchsize: 20,
+            input_minbatchsize: 1,
+            chunk_size: 0,
+            slice_offset: 0,
+            slice_size: 0,
+            flush_threads: 4,
+        };
+        let mut p = NativeGfProc::new(0, q.clone(), 96, Some(&cpu), 2).unwrap();
+        p.set_recovery_slices(None, 3).unwrap();
+        let inputs: Vec<Vec<u16>> = (0..20usize)
+            .map(|i| {
+                let words = 96usize / 2 - i * 2;
+                let mut x = (0x2468 + i as u64 * 0x101) | 1;
+                (0..words)
+                    .map(|_| {
+                        x ^= x << 13;
+                        x ^= x >> 7;
+                        x ^= x << 17;
+                        (x >> 3) as u16
+                    })
+                    .collect()
+            })
+            .collect();
+        let coeffs: Vec<[u16; 3]> = (0..20usize)
+            .map(|i| {
+                [
+                    (0x100 + i as u32 * 0x2d3) as u16,
+                    if i % 7 == 0 { 1 } else { (0x321 + i as u32 * 0x111) as u16 },
+                    if i % 11 == 0 { 0 } else { (0x7001 + i as u32 * 0x77) as u16 },
+                ]
+            })
+            .collect();
+        for (i, input) in inputs.iter().enumerate() {
+            let bytes: Vec<u8> = input.iter().flat_map(|w| w.to_le_bytes()).collect();
+            p.add_input_coeffs(
+                SliceBuf::new(bytes.into_boxed_slice(), input.len() * 2),
+                coeffs[i].to_vec(),
+                i as u64 + 1,
+            )
+            .unwrap();
+        }
+        p.end_input(21).unwrap();
+        for out_idx in 0..3 {
+            let out = SliceBuf::new(vec![0u8; 96].into_boxed_slice(), 96);
+            p.get_output(out_idx, out, 30 + out_idx as u64).unwrap();
+        }
+        let mut outputs: Vec<Vec<u8>> = Vec::new();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while outputs.len() < 3 && Instant::now() < deadline {
+            if let Some(ProcEvent::OutputDone { buf, .. }) =
+                p.wait_own_event(Duration::from_millis(50))
+            {
+                outputs.push(buf.data[..buf.len].to_vec());
+            }
+        }
+        assert_eq!(outputs.len(), 3);
+        for out_idx in 0..3usize {
+            for w in 0..48usize {
+                let mut expect = 0u16;
+                for (i, input) in inputs.iter().enumerate() {
+                    if w < input.len() {
+                        expect ^= gf16_mul(coeffs[i][out_idx], input[w]);
+                    }
+                }
                 let got = u16::from_le_bytes([outputs[out_idx][w * 2], outputs[out_idx][w * 2 + 1]]);
                 assert_eq!(got, expect, "output {} word {}", out_idx, w);
             }

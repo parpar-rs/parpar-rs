@@ -144,6 +144,9 @@ impl GfKernel for ShuffleNeon {
             *b = 0;
         }
     }
+    fn prepare_is_identity(&self) -> bool {
+        true
+    }
     fn finish(&self, dst: &mut [u8], src: &[u8]) {
         dst.copy_from_slice(&src[..dst.len()]);
     }

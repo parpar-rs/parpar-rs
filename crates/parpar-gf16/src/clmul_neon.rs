@@ -17,14 +17,53 @@ use std::arch::aarch64::*;
 pub struct ClmulNeon;
 
 const BLK: usize = 32; // packed block: 16 u16 words
+/// Inputs per block-interleaved packed pass. Sixteen halves the destination
+/// read-modify-write and Barrett-reduction passes of the reference width-8
+/// drive; coefficient spill reloads are load-pipe work on Neoverse cores.
+pub(crate) const PACKED_INTERLEAVE: usize = 16;
+
+/// A/B escape hatch for the experimental wide pass. The staging layout and
+/// kernel drive both read this process-stable value, so widths cannot drift
+/// apart within a run; values above 16 are rejected because the coefficient
+/// table is sized for the wide pass.
+fn configured_packed_interleave() -> usize {
+    static WIDTH: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+    *WIDTH.get_or_init(|| {
+        std::env::var("PARPAR_PACKED_WIDTH")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .filter(|&w| (1..=PACKED_INTERLEAVE).contains(&w))
+            .unwrap_or(PACKED_INTERLEAVE)
+    })
+}
 
 #[inline]
 unsafe fn pmull_low(a: poly8x16_t, b: poly8x16_t) -> poly16x8_t {
-    vmull_p8(vget_low_p8(a), vget_low_p8(b))
+    let result: uint16x8_t;
+    std::arch::asm!(
+        "pmull {r:v}.8h, {a:v}.8b, {b:v}.8b",
+        r = lateout(vreg) result,
+        a = in(vreg) vreinterpretq_u8_p8(a),
+        b = in(vreg) vreinterpretq_u8_p8(b),
+        options(pure, nomem, nostack),
+    );
+    vreinterpretq_p16_u16(result)
 }
 #[inline]
 unsafe fn pmull_high(a: poly8x16_t, b: poly8x16_t) -> poly16x8_t {
-    vmull_high_p8(a, b)
+    // `vmull_high_p8` is a pessimisation here: LLVM knows coefficient
+    // vectors are broadcasts and rewrites it as a high-half extract plus a
+    // low PMULL, turning one vector instruction into two throughout the
+    // multi-source block loop. Emit the PMULL2 encoding directly.
+    let result: uint16x8_t;
+    std::arch::asm!(
+        "pmull2 {r:v}.8h, {a:v}.16b, {b:v}.16b",
+        r = lateout(vreg) result,
+        a = in(vreg) vreinterpretq_u8_p8(a),
+        b = in(vreg) vreinterpretq_u8_p8(b),
+        options(pure, nomem, nostack),
+    );
+    vreinterpretq_p16_u16(result)
 }
 #[inline]
 unsafe fn veorq_p8(a: poly8x16_t, b: poly8x16_t) -> poly8x16_t {
@@ -285,39 +324,62 @@ pub(crate) unsafe fn muladd_multi_run(
 /// `region.len() == interleave * dst.len()`; scalar tail slots are
 /// contiguous per src.
 #[target_feature(enable = "aes")]
-pub(crate) unsafe fn muladd_multi_packed_run(
+unsafe fn muladd_multi_packed_pass<const N: usize>(
     dst: &mut [u8],
     region: &[u8],
     interleave: usize,
     coeffs: &[u16],
+    first_lane: usize,
     pf_dst: *const u8,
+    pf_in: *const u8,
 ) {
-    let n = coeffs.len().min(interleave);
-    debug_assert!(n > 0);
-    debug_assert!(region.len() >= interleave * dst.len());
+    debug_assert!(coeffs.len() >= N);
     let len = dst.len();
     let base = region.as_ptr();
-    let mut co = [Coeffs([vdupq_n_p8(0); 3]); 8];
-    for (k, &c) in coeffs[..n].iter().enumerate() {
-        co[k] = make_coeffs(c);
+    // Duplicate lane zero during initialisation so no lane ever carries a
+    // zero coefficient by construction; every lane is overwritten below.
+    // Keeping the table exact-width lets LLVM hoist/spill coefficient
+    // registers without a runtime lane count in the block loop.
+    let first = make_coeffs(coeffs[0]);
+    let mut co = [first; N];
+    for (k, &c) in coeffs[1..N].iter().enumerate() {
+        co[k + 1] = make_coeffs(c);
     }
+    // Experiment escape hatch: unlike the reference kernel, this packed port
+    // has a sparse self-prefetch of the current interleaved source stream.
+    // Keep it default-on for continuity with the measured v6/v7 line, but
+    // allow the hardware-prefetcher hypothesis to be tested without a rebuild.
+    static NO_SRC_PREFETCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    let src_prefetch = !*NO_SRC_PREFETCH
+        .get_or_init(|| std::env::var_os("PARPAR_NO_SRC_PREFETCH").is_some());
     let mut i = 0;
     while i + BLK <= len {
         let pfa = pf_dst.wrapping_add(i);
-        if !pf_dst.is_null() && (pfa as usize) & 63 == 0 {
+        if !pf_dst.is_null() && i & 63 == 0 {
             std::arch::asm!("prfm pstl1keep, [{p}]", p = in(reg) pfa, options(nostack));
+        }
+        let pfi = pf_in.wrapping_add(i);
+        if !pf_in.is_null() && i & 63 == 0 {
+            std::arch::asm!("prfm pldl1keep, [{p}]", p = in(reg) pfi, options(nostack));
         }
         // self-prefetch: keep ~1KB of the src stream in flight - the
         // interleaved walk is sequential so one stream prefetch covers
         // all inputs (matches what C++ gets from its layout on cores
         // whose hw prefetcher lags); prfm never faults, no bound check
-        let pfs = base.add(interleave * i + 1024);
-        std::arch::asm!("prfm pldl1keep, [{p}]", p = in(reg) pfs, options(nostack));
+        let lane0 = BLK * first_lane + interleave * i;
+        if src_prefetch {
+            let pfs = base.add(lane0 + 1024);
+            std::arch::asm!("prfm pldl1keep, [{p}]", p = in(reg) pfs, options(nostack));
+        }
         let (mut low1, mut low2, mut mid1, mut mid2, mut high1, mut high2) =
-            round1(base.add(interleave * i), &co[0]);
+            round1(base.add(lane0), &co[0]);
+        // N is a type parameter, so every guard folds away and the selected
+        // width is straight-line code with one loop backedge. This is the
+        // same structural trick as the reference encoder's generated
+        // fixed-width region sequences.
         macro_rules! add_src {
             ($s:literal) => {
-                if n > $s {
+                if N > $s {
                     round(
                         &mut low1,
                         &mut low2,
@@ -325,7 +387,7 @@ pub(crate) unsafe fn muladd_multi_packed_run(
                         &mut mid2,
                         &mut high1,
                         &mut high2,
-                        base.add(BLK * $s + interleave * i),
+                        base.add(BLK * (first_lane + $s) + interleave * i),
                         &co[$s],
                     );
                 }
@@ -338,6 +400,14 @@ pub(crate) unsafe fn muladd_multi_packed_run(
         add_src!(5);
         add_src!(6);
         add_src!(7);
+        add_src!(8);
+        add_src!(9);
+        add_src!(10);
+        add_src!(11);
+        add_src!(12);
+        add_src!(13);
+        add_src!(14);
+        add_src!(15);
         reduction(&mut low1, &mut low2, mid1, mid2, &mut high1, &mut high2);
         let d = vld2q_u8(dst.as_mut_ptr().add(i));
         vst2q_u8(
@@ -350,11 +420,11 @@ pub(crate) unsafe fn muladd_multi_packed_run(
         i += BLK;
     }
     if i < len {
-        for k in 0..n {
+        for k in 0..N {
             if coeffs[k] == 0 {
                 continue;
             }
-            let slot = BLK * k + interleave * i;
+            let slot = BLK * (first_lane + k) + interleave * i;
             muladd_scalar(
                 &mut dst[i..len],
                 &region[slot..slot + (len - i)],
@@ -362,6 +432,63 @@ pub(crate) unsafe fn muladd_multi_packed_run(
                 true,
             );
         }
+    }
+}
+
+#[target_feature(enable = "aes")]
+unsafe fn muladd_multi_packed_narrow(
+    dst: &mut [u8],
+    region: &[u8],
+    interleave: usize,
+    coeffs: &[u16],
+    n: usize,
+    first_lane: usize,
+    pf_dst: *const u8,
+    pf_in: *const u8,
+) {
+    match n {
+        1 => muladd_multi_packed_pass::<1>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
+        2 => muladd_multi_packed_pass::<2>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
+        3 => muladd_multi_packed_pass::<3>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
+        4 => muladd_multi_packed_pass::<4>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
+        5 => muladd_multi_packed_pass::<5>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
+        6 => muladd_multi_packed_pass::<6>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
+        7 => muladd_multi_packed_pass::<7>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
+        _ => muladd_multi_packed_pass::<8>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
+    }
+}
+
+#[target_feature(enable = "aes")]
+pub(crate) unsafe fn muladd_multi_packed_run(
+    dst: &mut [u8],
+    region: &[u8],
+    interleave: usize,
+    coeffs: &[u16],
+    pf_dst: *const u8,
+    pf_in: *const u8,
+) {
+    let n = coeffs.len().min(interleave).min(16);
+    debug_assert!(n > 0);
+    debug_assert!(region.len() >= interleave * dst.len());
+    if n == 16 {
+        muladd_multi_packed_pass::<16>(dst, region, interleave, coeffs, 0, pf_dst, pf_in);
+    } else if n > 8 {
+        // Partial wide groups keep the reference width-8 shape: one full
+        // narrow pass plus a narrow remainder. Only a full sixteen pays for
+        // the wide coefficient working set.
+        muladd_multi_packed_pass::<8>(dst, region, interleave, coeffs, 0, pf_dst, pf_in);
+        muladd_multi_packed_narrow(
+            dst,
+            region,
+            interleave,
+            &coeffs[8..n],
+            n - 8,
+            8,
+            std::ptr::null(),
+            std::ptr::null(),
+        );
+    } else {
+        muladd_multi_packed_narrow(dst, region, interleave, coeffs, n, 0, pf_dst, pf_in);
     }
 }
 
@@ -424,6 +551,9 @@ impl GfKernel for ClmulNeon {
             *b = 0;
         }
     }
+    fn prepare_is_identity(&self) -> bool {
+        true
+    }
     fn finish(&self, dst: &mut [u8], src: &[u8]) {
         let n = dst.len().min(src.len());
         dst[..n].copy_from_slice(&src[..n]);
@@ -448,9 +578,12 @@ impl GfKernel for ClmulNeon {
     fn supports_packed(&self) -> bool {
         true
     }
+    fn packed_interleave(&self) -> usize {
+        configured_packed_interleave()
+    }
 
     fn muladd_multi_packed(&self, dst: &mut [u8], region: &[u8], interleave: usize, coeffs: &[u16]) {
-        self.muladd_multi_packed_pf(dst, region, interleave, coeffs, std::ptr::null());
+        self.muladd_multi_packed_pf(dst, region, interleave, coeffs, std::ptr::null(), std::ptr::null());
     }
 
     fn muladd_multi_packed_pf(
@@ -460,8 +593,9 @@ impl GfKernel for ClmulNeon {
         interleave: usize,
         coeffs: &[u16],
         pf_dst: *const u8,
+        pf_in: *const u8,
     ) {
-        unsafe { muladd_multi_packed_run(dst, region, interleave, coeffs, pf_dst) }
+        unsafe { muladd_multi_packed_run(dst, region, interleave, coeffs, pf_dst, pf_in) }
     }
 
     fn mul(&self, dst: &mut [u8], src: &[u8], coeff: u16) {
@@ -497,6 +631,9 @@ impl GfKernel for ClmulSha3 {
             *b = 0;
         }
     }
+    fn prepare_is_identity(&self) -> bool {
+        true
+    }
     fn finish(&self, dst: &mut [u8], src: &[u8]) {
         let n = dst.len().min(src.len());
         dst[..n].copy_from_slice(&src[..n]);
@@ -520,9 +657,12 @@ impl GfKernel for ClmulSha3 {
     fn supports_packed(&self) -> bool {
         true
     }
+    fn packed_interleave(&self) -> usize {
+        configured_packed_interleave()
+    }
 
     fn muladd_multi_packed(&self, dst: &mut [u8], region: &[u8], interleave: usize, coeffs: &[u16]) {
-        self.muladd_multi_packed_pf(dst, region, interleave, coeffs, std::ptr::null());
+        self.muladd_multi_packed_pf(dst, region, interleave, coeffs, std::ptr::null(), std::ptr::null());
     }
 
     fn muladd_multi_packed_pf(
@@ -532,8 +672,9 @@ impl GfKernel for ClmulSha3 {
         interleave: usize,
         coeffs: &[u16],
         pf_dst: *const u8,
+        pf_in: *const u8,
     ) {
-        unsafe { muladd_multi_packed_run(dst, region, interleave, coeffs, pf_dst) }
+        unsafe { muladd_multi_packed_run(dst, region, interleave, coeffs, pf_dst, pf_in) }
     }
 
     fn mul(&self, dst: &mut [u8], src: &[u8], coeff: u16) {
@@ -673,7 +814,7 @@ mod tests {
             return;
         }
         let k = ClmulNeon;
-        for nsrcs in [1usize, 2, 3, 5, 8] {
+        for nsrcs in [1usize, 2, 3, 5, 8, 9, 12, 16] {
             for len in [BLK, BLK * 8, 33usize, 100] {
                 let srcs: Vec<Vec<u8>> = (0..nsrcs)
                     .map(|i| {

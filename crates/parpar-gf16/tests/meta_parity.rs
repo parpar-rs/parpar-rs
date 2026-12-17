@@ -29,3 +29,18 @@ fn kernel_meta_matches_method_info() {
         );
     }
 }
+
+/// The C++ oracle's NEON input grouping is aarch64-specific (32-bit ARM uses
+/// smaller groups). Creation sizes its input batch from this value, so a
+/// regression here changes the multiply-pass structure, not just reporting.
+#[cfg(target_arch = "aarch64")]
+#[test]
+fn neon_method_info_matches_aarch64_oracle_grouping() {
+    assert_eq!(parpar_gf16::kernel::method_info(4).target_grouping, 2);
+    assert_eq!(parpar_gf16::kernel::method_info(28).target_grouping, 8);
+    assert_eq!(parpar_gf16::kernel::method_info(29).target_grouping, 8);
+    let auto = parpar_gf16::kernel::method_info(0);
+    if auto.id == 28 || auto.id == 29 {
+        assert_eq!(auto.target_grouping, 8);
+    }
+}
