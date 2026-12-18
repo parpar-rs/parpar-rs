@@ -33,6 +33,10 @@ RUN set -eux; \
 RUN set -eux; \
     mkdir -p /opt/parpar; cd /opt/parpar; \
     curl -fsSL "https://github.com/smeinecke/ParPar/archive/refs/tags/${PARPAR_VER}.tar.gz" | tar xz --strip-components=1; \
+    sed -i 's/-march=armv8-a+sve2/-march=armv8-a+sve2+sha3/g' binding.gyp; \
+    if [ "${TARGETARCH:-amd64}" = arm64 ]; then \
+        export GYP_DEFINES="enable_native_tuning=0"; \
+    fi; \
     npm install --omit=dev --no-audit --no-fund
 
 # tailscale binaries (upstream multi-arch image: amd64 + arm64 for Apple Silicon)
