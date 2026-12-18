@@ -14,30 +14,22 @@
 # volunteer needs.
 
 # ---- comparison implementations (same pins as Dockerfile.bench) ----
-# Upstream ParPar (node, smeinecke fork that continues animetosho/ParPar)
-# and par2cmdline-turbo's static release binary, pinned to the versions
-# BENCHMARKS.md measures against.
-# Node 24: ParPar 0.6.0's native addon needs V8 APIs removed in Node 26.
-FROM node:24-bookworm AS refs
+# par2cmdline-turbo static binary + ParPar's bundled-node musl release
+# binary, pinned to the versions BENCHMARKS.md measures against.
+FROM debian:bookworm-slim AS refs
 ARG PARPAR_VER=v0.6.0
 ARG TURBO_VER=v1.5.0
 ARG TARGETARCH
 RUN set -eux; \
     apt-get update; \
-    apt-get install -y --no-install-recommends unzip; \
+    apt-get install -y --no-install-recommends ca-certificates curl xz-utils unzip; \
     rm -rf /var/lib/apt/lists/*; \
     arch=$([ "${TARGETARCH:-amd64}" = arm64 ] && echo arm64 || echo amd64); \
     curl -fsSL "https://github.com/animetosho/par2cmdline-turbo/releases/download/${TURBO_VER}/par2cmdline-turbo-${TURBO_VER#v}-linux-${arch}.zip" -o /tmp/turbo.zip; \
     unzip /tmp/turbo.zip -d /opt; \
-    mv /opt/par2 /opt/turbo-par2
-RUN set -eux; \
-    mkdir -p /opt/parpar; cd /opt/parpar; \
-    curl -fsSL "https://github.com/smeinecke/ParPar/archive/refs/tags/${PARPAR_VER}.tar.gz" | tar xz --strip-components=1; \
-    sed -i 's/-march=armv8-a+sve2/-march=armv8-a+sve2+sha3/g' binding.gyp; \
-    if [ "${TARGETARCH:-amd64}" = arm64 ]; then \
-        export GYP_DEFINES="enable_native_tuning=0"; \
-    fi; \
-    npm install --omit=dev --no-audit --no-fund
+    mv /opt/par2 /opt/turbo-par2; \
+    curl -fsSL "https://github.com/smeinecke/ParPar/releases/download/${PARPAR_VER}/parpar-${PARPAR_VER}-linux-musl-${arch}.tar.xz" | tar xJ -C /opt; \
+    mv /opt/parpar /opt/parpar-ref
 
 # tailscale binaries (upstream multi-arch image: amd64 + arm64 for Apple Silicon)
 FROM tailscale/tailscale:stable AS tailscale
@@ -48,9 +40,8 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends \
       git openssh-server python3 ca-certificates curl \
  && rm -rf /var/lib/apt/lists/*
-COPY --from=refs /usr/local/bin/node /usr/local/bin/node
 COPY --from=refs /opt/turbo-par2 /opt/turbo-par2
-COPY --from=refs /opt/parpar /opt/parpar
+COPY --from=refs /opt/parpar-ref /opt/parpar-ref
 COPY --from=tailscale /usr/local/bin/tailscaled /usr/local/bin/tailscaled
 COPY --from=tailscale /usr/local/bin/tailscale /usr/local/bin/tailscale
 COPY scripts/benchbox-entrypoint.sh /usr/local/bin/benchbox-entrypoint

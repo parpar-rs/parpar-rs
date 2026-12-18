@@ -8,5 +8,5 @@ cd /src
 [ -f /etc/benchbox-env ] && . /etc/benchbox-env
 exec python3 scripts/bench.py --no-build \
     --turbo /opt/turbo-par2 \
-    --ref /opt/parpar/bin/parpar.js \
+    --ref /opt/parpar-ref \
     --tag "${BENCH_TAG:-${TS_HOSTNAME:-$(hostname)}}" "$@"
