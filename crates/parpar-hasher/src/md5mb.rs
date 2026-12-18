@@ -189,13 +189,13 @@ impl<const N: usize> Md5Mb<N> {
 
 // shared round tables
 #[cfg(target_arch = "x86_64")]
-const S: [i32; 64] = [
+pub(crate) const S: [i32; 64] = [
     7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9,
     14, 20, 5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15,
     21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21,
 ];
 #[cfg(target_arch = "x86_64")]
-const K: [u32; 64] = [
+pub(crate) const K: [u32; 64] = [
     0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
     0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
     0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa, 0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8,
@@ -206,7 +206,7 @@ const K: [u32; 64] = [
     0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1, 0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391,
 ];
 #[cfg(target_arch = "x86_64")]
-const MI: [usize; 64] = [
+pub(crate) const MI: [usize; 64] = [
     0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 1, 6, 11, 0, 5, 10, 15, 4, 9, 14, 3, 8,
     13, 2, 7, 12, 5, 8, 11, 14, 1, 4, 7, 10, 13, 0, 3, 6, 9, 12, 15, 2, 0, 7, 14, 5, 12, 3, 10, 1,
     8, 15, 6, 13, 4, 11, 2, 9,
@@ -414,11 +414,10 @@ unsafe fn mb16_scatter(st: *mut u32, w: usize, v: __m512i) {
 
 #[cfg(target_arch = "x86_64")]
 macro_rules! mb_rx_zmm {
-    ($f:literal, $a:ident, $b:ident, $c:ident, $d:ident, $m:expr, $k:literal, $r:literal) => {{
-        let mk = _mm512_add_epi32($m, _mm512_set1_epi32($k as i32));
+    ($f:literal, $a:ident, $b:ident, $c:ident, $d:ident, $mk:expr, $r:literal) => {{
         let t = _mm512_add_epi32(
             _mm512_add_epi32($a, _mm512_ternarylogic_epi32::<$f>($d, $c, $b)),
-            mk,
+            $mk,
         );
         $a = _mm512_add_epi32(_mm512_rol_epi32::<$r>(t), $b);
     }};
@@ -437,9 +436,15 @@ unsafe fn md5_mb16_block_avx512(st: *mut [[u32; 4]; 16], ptrs: &[&[u8]; 16]) {
     let mut d = mb16_gather(stp, 3);
     let (a0, b0, c0, d0) = (a, b, c, d);
 
+    // per-step m+k table: LLVM can't reassociate a load back into the
+    // round's add tree, keeping the serial chain at 4c/step
+    let mk: [__m512i; 64] = std::array::from_fn(|s| {
+        _mm512_add_epi32(m[MI[s]], _mm512_set1_epi32(K[s] as i32))
+    });
+
     macro_rules! rx {
-        ($f:literal, $a:ident, $b:ident, $c:ident, $d:ident, $mi:literal, $k:literal, $r:literal) => {
-            mb_rx_zmm!($f, $a, $b, $c, $d, m[$mi], $k, $r)
+        ($s:literal, $f:literal, $a:ident, $b:ident, $c:ident, $d:ident, $mi:literal, $k:literal, $r:literal) => {
+            mb_rx_zmm!($f, $a, $b, $c, $d, mk[$s], $r)
         };
     }
     crate::md5::md5_avx512_schedule!(rx, m, a, b, c, d);
@@ -475,12 +480,19 @@ unsafe fn md5_mb32_block_avx512(st: *mut [[u32; 4]; 32], ptrs: &[&[u8]; 32]) {
     let (a0, b0, c0, d0) = (a, b, c, d);
     let (e0, f0, g0, h0) = (e, f, g, h);
 
+    let mk0: [__m512i; 64] = std::array::from_fn(|s| {
+        _mm512_add_epi32(m0[MI[s]], _mm512_set1_epi32(K[s] as i32))
+    });
+    let mk1: [__m512i; 64] = std::array::from_fn(|s| {
+        _mm512_add_epi32(m1[MI[s]], _mm512_set1_epi32(K[s] as i32))
+    });
+
     macro_rules! rx {
-        ($imm:literal, $a:ident, $b:ident, $c:ident, $d:ident,
+        ($s:literal, $imm:literal, $a:ident, $b:ident, $c:ident, $d:ident,
          $e:ident, $f:ident, $g:ident, $h:ident,
          $mi:literal, $k:literal, $r:literal) => {{
-            mb_rx_zmm!($imm, $a, $b, $c, $d, m0[$mi], $k, $r);
-            mb_rx_zmm!($imm, $e, $f, $g, $h, m1[$mi], $k, $r);
+            mb_rx_zmm!($imm, $a, $b, $c, $d, mk0[$s], $r);
+            mb_rx_zmm!($imm, $e, $f, $g, $h, mk1[$s], $r);
         }};
     }
     crate::md5::md5_avx512_schedule2!(rx, m0, m1, a, b, c, d, e, f, g, h);
@@ -528,12 +540,15 @@ unsafe fn md5_mb8_block_avx512(st: *mut [[u32; 4]; 8], ptrs: &[&[u8]; 8]) {
     let mut d = ld(3);
     let (a0, b0, c0, d0) = (a, b, c, d);
 
+    let mk: [__m256i; 64] = std::array::from_fn(|s| {
+        _mm256_add_epi32(m[MI[s]], _mm256_set1_epi32(K[s] as i32))
+    });
+
     macro_rules! rx {
-        ($f:literal, $a:ident, $b:ident, $c:ident, $d:ident, $mi:literal, $k:literal, $r:literal) => {{
-            let mk = _mm256_add_epi32(m[$mi], _mm256_set1_epi32($k as i32));
+        ($s:literal, $f:literal, $a:ident, $b:ident, $c:ident, $d:ident, $mi:literal, $k:literal, $r:literal) => {{
             let t = _mm256_add_epi32(
                 _mm256_add_epi32($a, _mm256_ternarylogic_epi32::<$f>($d, $c, $b)),
-                mk,
+                mk[$s],
             );
             $a = _mm256_add_epi32(_mm256_rol_epi32::<$r>(t), $b);
         }};
