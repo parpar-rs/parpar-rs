@@ -2625,76 +2625,526 @@ pub(crate) use md5_avx512_schedule;
 #[cfg(target_arch = "x86_64")]
 pub(crate) use md5_avx512_schedule2;
 
-/// Two-lane MD5 block on ymm halves (vpternlogd/vprold). state = 8 u32:
-/// [lane0 a,b,c,d | lane1 a,b,c,d]; src0 = lane0 block, src1 = lane1 block.
+// C++ md5-avx512-asm.h constant table: round-0 K vectors, then
+// per-round deltas (G-F, H-G, I-H) folded into the in regs between rounds
+#[cfg(target_arch = "x86_64")]
+static KAVX: [u32; 64] = [
+    0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee,
+    0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501,
+    0x698098d8, 0x8b44f7af, 0xffff5bb1, 0x895cd7be,
+    0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821,
+    0x124c2332, 0x0d566e0c, 0xd8cf331d, 0x33173e99,
+    0xf257ec19, 0x8ea74a33, 0x18106d2d, 0x6a286dd8,
+    0xdbd97c15, 0x969cd637, 0x0244b8a2, 0x9d018293,
+    0x219a3b68, 0xac4b7772, 0x1cbdc448, 0x8eedde60,
+    0x00ea6050, 0xaea0c4e2, 0xc7bcb26d, 0xe01a22fe,
+    0x640ad3e1, 0x29cb28e5, 0x444769c5, 0x8f4c4887,
+    0x4217e194, 0xb7f30253, 0xbc7ba81d, 0x473f06d1,
+    0x59b14d5b, 0x7eb795c1, 0x3aae3036, 0x47009677,
+    0x0987fa4a, 0xe0c5738d, 0x662b7c56, 0xba1d9c0d,
+    0xab74aed9, 0xfc9966f7, 0x9e79260f, 0x4c6fb437,
+    0xe83687ce, 0x11b20358, 0x4130380d, 0x4f9d9113,
+    0x7e7fbfde, 0x256c92db, 0xadaeeb9b, 0xde8a69e8,
+];
+
+// KYB[g] = KAVX[4g..4g+3] duplicated into both ymm halves
+#[cfg(target_arch = "x86_64")]
+const KYB: [u32; 128] = {
+    let mut t = [0u32; 128];
+    let mut g = 0;
+    while g < 16 {
+        let mut j = 0;
+        while j < 4 {
+            t[8 * g + j] = KAVX[4 * g + j];
+            t[8 * g + j + 4] = KAVX[4 * g + j];
+            j += 1;
+        }
+        g += 1;
+    }
+    t
+};
+
+/// Two-lane MD5 block on ymm halves, port of C++ md5-avx512-asm.h
+/// md5_process_block_avx512: 4 message regs each [s0 w4g..w4g+3 | s1 same],
+/// K folded in as deltas between rounds, 4c/step serial chain.
+/// state = 8 u32: [lane0 a,b,c,d | lane1 a,b,c,d].
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512f,avx512vl")]
 unsafe fn md5_block_x2_avx512(state: *mut u32, src0: *const u8, src1: *const u8) {
     use std::arch::x86_64::*;
-    let w0 = _mm256_loadu_si256(src0 as _);
-    let w1 = _mm256_loadu_si256(src0.add(32) as _);
-    let v0 = _mm256_loadu_si256(src1 as _);
-    let v1 = _mm256_loadu_si256(src1.add(32) as _);
-    // m[i] = [lane0 word_i x4 | lane1 word_i x4] via one vpermt2d per word
-    macro_rules! msel {
-        ($w:expr, $v:expr, $i:literal) => {
-            _mm256_permutex2var_epi32(
-                $w,
-                _mm256_set_epi32($i + 8, $i + 8, $i + 8, $i + 8, $i, $i, $i, $i),
-                $v,
-            )
-        };
-    }
-    let m: [__m256i; 16] = [
-        msel!(w0, v0, 0),
-        msel!(w0, v0, 1),
-        msel!(w0, v0, 2),
-        msel!(w0, v0, 3),
-        msel!(w0, v0, 4),
-        msel!(w0, v0, 5),
-        msel!(w0, v0, 6),
-        msel!(w0, v0, 7),
-        msel!(w1, v1, 0),
-        msel!(w1, v1, 1),
-        msel!(w1, v1, 2),
-        msel!(w1, v1, 3),
-        msel!(w1, v1, 4),
-        msel!(w1, v1, 5),
-        msel!(w1, v1, 6),
-        msel!(w1, v1, 7),
-    ];
-    // state ymm: [lane0 word x4 | lane1 word x4]
     let pair = |w: usize| -> __m256i {
         let l0 = _mm_set1_epi32(state.add(w).read() as i32);
         let l1 = _mm_set1_epi32(state.add(4 + w).read() as i32);
         _mm256_inserti128_si256(_mm256_castsi128_si256(l0), l1, 1)
     };
-    let mut a = pair(0);
-    let mut b = pair(1);
-    let mut c = pair(2);
-    let mut d = pair(3);
-    let (a0, b0, c0, d0) = (a, b, c, d);
+    let (a0, b0, c0, d0) = (pair(0), pair(1), pair(2), pair(3));
+    let a: __m256i;
+    let b: __m256i;
+    let c: __m256i;
+    let d: __m256i;
+    std::arch::asm!(
+		"vmovdqa {TMP2}, {ID}\n",
+		"vmovdqu {IN0:x}, xmmword ptr [{s0} + 0]\n",
+		"vinserti128 {IN0}, {IN0}, xmmword ptr [{s1} + 0], 1\n",
+		"vpaddd {IN0}, {IN0}, ymmword ptr [{ky} + 0]\n",
+		"vpaddd {A}, {IA}, {IN0}\n",
+		"vpternlogd {TMP2}, {IC}, {IB}, 0xd8\n",
+		"vpaddd {A}, {A}, {TMP2}\n",
+		"vprord {A}, {A}, 25\n",
+		"vmovdqa {TMP2}, {IC}\n",
+		"vpaddd {A}, {A}, {IB}\n",
+		"vpsrlq {TMP1}, {IN0}, 32\n",
+		"vpaddd {D}, {ID}, {TMP1}\n",
+		"vpternlogd {TMP2}, {IB}, {A}, 0xd8\n",
+		"vpaddd {D}, {D}, {TMP2}\n",
+		"vprord {D}, {D}, 20\n",
+		"vmovdqa {TMP2}, {IB}\n",
+		"vpaddd {D}, {D}, {A}\n",
+		"vpunpckhqdq {TMP1}, {IN0}, {IN0}\n",
+		"vpaddd {C}, {IC}, {TMP1}\n",
+		"vpternlogd {TMP2}, {A}, {D}, 0xd8\n",
+		"vpaddd {C}, {C}, {TMP2}\n",
+		"vprord {C}, {C}, 15\n",
+		"vmovdqa {TMP2}, {A}\n",
+		"vpaddd {C}, {C}, {D}\n",
+		"vpsrlq {TMP1}, {TMP1}, 32\n",
+		"vpaddd {B}, {IB}, {TMP1}\n",
+		"vpternlogd {TMP2}, {D}, {C}, 0xd8\n",
+		"vpaddd {B}, {B}, {TMP2}\n",
+		"vprord {B}, {B}, 10\n",
+		"vmovdqa {TMP2}, {D}\n",
+		"vpaddd {B}, {B}, {C}\n",
+		"vmovdqu {IN4:x}, xmmword ptr [{s0} + 16]\n",
+		"vinserti128 {IN4}, {IN4}, xmmword ptr [{s1} + 16], 1\n",
+		"vpaddd {IN4}, {IN4}, ymmword ptr [{ky} + 32]\n",
+		"vpaddd {A}, {A}, {IN4}\n",
+		"vpternlogd {TMP2}, {C}, {B}, 0xd8\n",
+		"vpaddd {A}, {A}, {TMP2}\n",
+		"vprord {A}, {A}, 25\n",
+		"vmovdqa {TMP2}, {C}\n",
+		"vpaddd {A}, {A}, {B}\n",
+		"vpsrlq {TMP1}, {IN4}, 32\n",
+		"vpaddd {D}, {D}, {TMP1}\n",
+		"vpternlogd {TMP2}, {B}, {A}, 0xd8\n",
+		"vpaddd {D}, {D}, {TMP2}\n",
+		"vprord {D}, {D}, 20\n",
+		"vmovdqa {TMP2}, {B}\n",
+		"vpaddd {D}, {D}, {A}\n",
+		"vpunpckhqdq {TMP1}, {IN4}, {IN4}\n",
+		"vpaddd {C}, {C}, {TMP1}\n",
+		"vpternlogd {TMP2}, {A}, {D}, 0xd8\n",
+		"vpaddd {C}, {C}, {TMP2}\n",
+		"vprord {C}, {C}, 15\n",
+		"vmovdqa {TMP2}, {A}\n",
+		"vpaddd {C}, {C}, {D}\n",
+		"vpsrlq {TMP1}, {TMP1}, 32\n",
+		"vpaddd {B}, {B}, {TMP1}\n",
+		"vpternlogd {TMP2}, {D}, {C}, 0xd8\n",
+		"vpaddd {B}, {B}, {TMP2}\n",
+		"vprord {B}, {B}, 10\n",
+		"vmovdqa {TMP2}, {D}\n",
+		"vpaddd {B}, {B}, {C}\n",
+		"vmovdqu {IN8:x}, xmmword ptr [{s0} + 32]\n",
+		"vinserti128 {IN8}, {IN8}, xmmword ptr [{s1} + 32], 1\n",
+		"vpaddd {IN8}, {IN8}, ymmword ptr [{ky} + 64]\n",
+		"vpaddd {A}, {A}, {IN8}\n",
+		"vpternlogd {TMP2}, {C}, {B}, 0xd8\n",
+		"vpaddd {A}, {A}, {TMP2}\n",
+		"vprord {A}, {A}, 25\n",
+		"vmovdqa {TMP2}, {C}\n",
+		"vpaddd {A}, {A}, {B}\n",
+		"vpsrlq {TMP1}, {IN8}, 32\n",
+		"vpaddd {D}, {D}, {TMP1}\n",
+		"vpternlogd {TMP2}, {B}, {A}, 0xd8\n",
+		"vpaddd {D}, {D}, {TMP2}\n",
+		"vprord {D}, {D}, 20\n",
+		"vmovdqa {TMP2}, {B}\n",
+		"vpaddd {D}, {D}, {A}\n",
+		"vpunpckhqdq {TMP1}, {IN8}, {IN8}\n",
+		"vpaddd {C}, {C}, {TMP1}\n",
+		"vpternlogd {TMP2}, {A}, {D}, 0xd8\n",
+		"vpaddd {C}, {C}, {TMP2}\n",
+		"vprord {C}, {C}, 15\n",
+		"vmovdqa {TMP2}, {A}\n",
+		"vpaddd {C}, {C}, {D}\n",
+		"vpsrlq {TMP1}, {TMP1}, 32\n",
+		"vpaddd {B}, {B}, {TMP1}\n",
+		"vpternlogd {TMP2}, {D}, {C}, 0xd8\n",
+		"vpaddd {B}, {B}, {TMP2}\n",
+		"vprord {B}, {B}, 10\n",
+		"vmovdqa {TMP2}, {D}\n",
+		"vpaddd {B}, {B}, {C}\n",
+		"vmovdqu {IN12:x}, xmmword ptr [{s0} + 48]\n",
+		"vinserti128 {IN12}, {IN12}, xmmword ptr [{s1} + 48], 1\n",
+		"vpaddd {IN12}, {IN12}, ymmword ptr [{ky} + 96]\n",
+		"vpaddd {A}, {A}, {IN12}\n",
+		"vpternlogd {TMP2}, {C}, {B}, 0xd8\n",
+		"vpaddd {A}, {A}, {TMP2}\n",
+		"vprord {A}, {A}, 25\n",
+		"vmovdqa {TMP2}, {C}\n",
+		"vpaddd {A}, {A}, {B}\n",
+		"vpsrlq {TMP1}, {IN12}, 32\n",
+		"vpaddd {D}, {D}, {TMP1}\n",
+		"vpternlogd {TMP2}, {B}, {A}, 0xd8\n",
+		"vpaddd {D}, {D}, {TMP2}\n",
+		"vprord {D}, {D}, 20\n",
+		"vmovdqa {TMP2}, {B}\n",
+		"vpaddd {D}, {D}, {A}\n",
+		"vpunpckhqdq {TMP1}, {IN12}, {IN12}\n",
+		"vpaddd {C}, {C}, {TMP1}\n",
+		"vpternlogd {TMP2}, {A}, {D}, 0xd8\n",
+		"vpaddd {C}, {C}, {TMP2}\n",
+		"vprord {C}, {C}, 15\n",
+		"vmovdqa {TMP2}, {A}\n",
+		"vpaddd {C}, {C}, {D}\n",
+		"vpsrlq {TMP1}, {TMP1}, 32\n",
+		"vpaddd {B}, {B}, {TMP1}\n",
+		"vpternlogd {TMP2}, {D}, {C}, 0xd8\n",
+		"vpaddd {B}, {B}, {TMP2}\n",
+		"vprord {B}, {B}, 10\n",
+		"vmovdqa {TMP2}, {D}\n",
+		"vpaddd {B}, {B}, {C}\n",
+		"vpaddd {IN0}, {IN0}, ymmword ptr [{ky} + 128]\n",
+		"vpaddd {IN4}, {IN4}, ymmword ptr [{ky} + 160]\n",
+		"vpaddd {IN8}, {IN8}, ymmword ptr [{ky} + 192]\n",
+		"vpsrlq {TMP1}, {IN0}, 32\n",
+		"vpaddd {A}, {A}, {TMP1}\n",
+		"vpternlogd {TMP2}, {C}, {B}, 0xac\n",
+		"vpaddd {A}, {A}, {TMP2}\n",
+		"vprord {A}, {A}, 27\n",
+		"vmovdqa {TMP2}, {C}\n",
+		"vpaddd {A}, {A}, {B}\n",
+		"vpunpckhqdq {TMP1}, {IN4}, {IN4}\n",
+		"vpaddd {D}, {D}, {TMP1}\n",
+		"vpternlogd {TMP2}, {B}, {A}, 0xac\n",
+		"vpaddd {D}, {D}, {TMP2}\n",
+		"vprord {D}, {D}, 23\n",
+		"vmovdqa {TMP2}, {B}\n",
+		"vpaddd {D}, {D}, {A}\n",
+		"vpsrldq {TMP1}, {IN8}, 12\n",
+		"vpaddd {C}, {C}, {TMP1}\n",
+		"vpternlogd {TMP2}, {A}, {D}, 0xac\n",
+		"vpaddd {C}, {C}, {TMP2}\n",
+		"vprord {C}, {C}, 18\n",
+		"vmovdqa {TMP2}, {A}\n",
+		"vpaddd {C}, {C}, {D}\n",
+		"vpaddd {B}, {B}, {IN0}\n",
+		"vpternlogd {TMP2}, {D}, {C}, 0xac\n",
+		"vpaddd {B}, {B}, {TMP2}\n",
+		"vprord {B}, {B}, 12\n",
+		"vmovdqa {TMP2}, {D}\n",
+		"vpaddd {B}, {B}, {C}\n",
+		"vpaddd {IN12}, {IN12}, ymmword ptr [{ky} + 224]\n",
+		"vpsrlq {TMP1}, {IN4}, 32\n",
+		"vpaddd {A}, {A}, {TMP1}\n",
+		"vpternlogd {TMP2}, {C}, {B}, 0xac\n",
+		"vpaddd {A}, {A}, {TMP2}\n",
+		"vprord {A}, {A}, 27\n",
+		"vmovdqa {TMP2}, {C}\n",
+		"vpaddd {A}, {A}, {B}\n",
+		"vpunpckhqdq {TMP1}, {IN8}, {IN8}\n",
+		"vpaddd {D}, {D}, {TMP1}\n",
+		"vpternlogd {TMP2}, {B}, {A}, 0xac\n",
+		"vpaddd {D}, {D}, {TMP2}\n",
+		"vprord {D}, {D}, 23\n",
+		"vmovdqa {TMP2}, {B}\n",
+		"vpaddd {D}, {D}, {A}\n",
+		"vpsrldq {TMP1}, {IN12}, 12\n",
+		"vpaddd {C}, {C}, {TMP1}\n",
+		"vpternlogd {TMP2}, {A}, {D}, 0xac\n",
+		"vpaddd {C}, {C}, {TMP2}\n",
+		"vprord {C}, {C}, 18\n",
+		"vmovdqa {TMP2}, {A}\n",
+		"vpaddd {C}, {C}, {D}\n",
+		"vpaddd {B}, {B}, {IN4}\n",
+		"vpternlogd {TMP2}, {D}, {C}, 0xac\n",
+		"vpaddd {B}, {B}, {TMP2}\n",
+		"vprord {B}, {B}, 12\n",
+		"vmovdqa {TMP2}, {D}\n",
+		"vpaddd {B}, {B}, {C}\n",
+		"vpsrlq {TMP1}, {IN8}, 32\n",
+		"vpaddd {A}, {A}, {TMP1}\n",
+		"vpternlogd {TMP2}, {C}, {B}, 0xac\n",
+		"vpaddd {A}, {A}, {TMP2}\n",
+		"vprord {A}, {A}, 27\n",
+		"vmovdqa {TMP2}, {C}\n",
+		"vpaddd {A}, {A}, {B}\n",
+		"vpunpckhqdq {TMP1}, {IN12}, {IN12}\n",
+		"vpaddd {D}, {D}, {TMP1}\n",
+		"vpternlogd {TMP2}, {B}, {A}, 0xac\n",
+		"vpaddd {D}, {D}, {TMP2}\n",
+		"vprord {D}, {D}, 23\n",
+		"vmovdqa {TMP2}, {B}\n",
+		"vpaddd {D}, {D}, {A}\n",
+		"vpsrldq {TMP1}, {IN0}, 12\n",
+		"vpaddd {C}, {C}, {TMP1}\n",
+		"vpternlogd {TMP2}, {A}, {D}, 0xac\n",
+		"vpaddd {C}, {C}, {TMP2}\n",
+		"vprord {C}, {C}, 18\n",
+		"vmovdqa {TMP2}, {A}\n",
+		"vpaddd {C}, {C}, {D}\n",
+		"vpaddd {B}, {B}, {IN8}\n",
+		"vpternlogd {TMP2}, {D}, {C}, 0xac\n",
+		"vpaddd {B}, {B}, {TMP2}\n",
+		"vprord {B}, {B}, 12\n",
+		"vmovdqa {TMP2}, {D}\n",
+		"vpaddd {B}, {B}, {C}\n",
+		"vpsrlq {TMP1}, {IN12}, 32\n",
+		"vpaddd {A}, {A}, {TMP1}\n",
+		"vpternlogd {TMP2}, {C}, {B}, 0xac\n",
+		"vpaddd {A}, {A}, {TMP2}\n",
+		"vprord {A}, {A}, 27\n",
+		"vmovdqa {TMP2}, {C}\n",
+		"vpaddd {A}, {A}, {B}\n",
+		"vpunpckhqdq {TMP1}, {IN0}, {IN0}\n",
+		"vpaddd {D}, {D}, {TMP1}\n",
+		"vpternlogd {TMP2}, {B}, {A}, 0xac\n",
+		"vpaddd {D}, {D}, {TMP2}\n",
+		"vprord {D}, {D}, 23\n",
+		"vmovdqa {TMP2}, {B}\n",
+		"vpaddd {D}, {D}, {A}\n",
+		"vpsrldq {TMP1}, {IN4}, 12\n",
+		"vpaddd {C}, {C}, {TMP1}\n",
+		"vpternlogd {TMP2}, {A}, {D}, 0xac\n",
+		"vpaddd {C}, {C}, {TMP2}\n",
+		"vprord {C}, {C}, 18\n",
+		"vmovdqa {TMP2}, {A}\n",
+		"vpaddd {C}, {C}, {D}\n",
+		"vpaddd {B}, {B}, {IN12}\n",
+		"vpternlogd {TMP2}, {D}, {C}, 0xac\n",
+		"vpaddd {B}, {B}, {TMP2}\n",
+		"vprord {B}, {B}, 12\n",
+		"vmovdqa {TMP2}, {D}\n",
+		"vpaddd {B}, {B}, {C}\n",
+		"vpaddd {IN4}, {IN4}, ymmword ptr [{ky} + 288]\n",
+		"vpsrlq {TMP1}, {IN4}, 32\n",
+		"vpaddd {A}, {A}, {TMP1}\n",
+		"vpternlogd {TMP2}, {C}, {B}, 0x96\n",
+		"vpaddd {A}, {A}, {TMP2}\n",
+		"vprord {A}, {A}, 28\n",
+		"vpaddd {A}, {A}, {B}\n",
+		"vpaddd {IN8}, {IN8}, ymmword ptr [{ky} + 320]\n",
+		"vpaddd {TMP1}, {D}, {IN8}\n",
+		"vpternlogd {TMP2}, {D}, {A}, 0x96\n",
+		"vpaddd {D}, {TMP1}, {TMP2}\n",
+		"vprord {D}, {D}, 21\n",
+		"vpaddd {D}, {D}, {A}\n",
+		"vpsrldq {TMP1}, {IN8}, 12\n",
+		"vpaddd {IN12}, {IN12}, ymmword ptr [{ky} + 352]\n",
+		"vpaddd {TMP1}, {C}, {TMP1}\n",
+		"vpternlogd {TMP2}, {C}, {D}, 0x96\n",
+		"vpaddd {C}, {TMP1}, {TMP2}\n",
+		"vprord {C}, {C}, 16\n",
+		"vpaddd {C}, {C}, {D}\n",
+		"vpunpckhqdq {TMP1}, {IN12}, {IN12}\n",
+		"vpaddd {TMP1}, {B}, {TMP1}\n",
+		"vpternlogd {TMP2}, {B}, {C}, 0x96\n",
+		"vpaddd {B}, {TMP1}, {TMP2}\n",
+		"vprord {B}, {B}, 9\n",
+		"vpaddd {B}, {B}, {C}\n",
+		"vpaddd {IN0}, {IN0}, ymmword ptr [{ky} + 256]\n",
+		"vpsrlq {TMP1}, {IN0}, 32\n",
+		"vpaddd {TMP1}, {A}, {TMP1}\n",
+		"vpternlogd {TMP2}, {A}, {B}, 0x96\n",
+		"vpaddd {A}, {TMP1}, {TMP2}\n",
+		"vprord {A}, {A}, 28\n",
+		"vpaddd {A}, {A}, {B}\n",
+		"vpaddd {TMP1}, {D}, {IN4}\n",
+		"vpternlogd {TMP2}, {D}, {A}, 0x96\n",
+		"vpaddd {D}, {TMP1}, {TMP2}\n",
+		"vprord {D}, {D}, 21\n",
+		"vpaddd {D}, {D}, {A}\n",
+		"vpsrldq {TMP1}, {IN4}, 12\n",
+		"vpaddd {TMP1}, {C}, {TMP1}\n",
+		"vpternlogd {TMP2}, {C}, {D}, 0x96\n",
+		"vpaddd {C}, {TMP1}, {TMP2}\n",
+		"vprord {C}, {C}, 16\n",
+		"vpaddd {C}, {C}, {D}\n",
+		"vpunpckhqdq {TMP1}, {IN8}, {IN8}\n",
+		"vpaddd {TMP1}, {B}, {TMP1}\n",
+		"vpternlogd {TMP2}, {B}, {C}, 0x96\n",
+		"vpaddd {B}, {TMP1}, {TMP2}\n",
+		"vprord {B}, {B}, 9\n",
+		"vpaddd {B}, {B}, {C}\n",
+		"vpsrlq {TMP1}, {IN12}, 32\n",
+		"vpaddd {TMP1}, {A}, {TMP1}\n",
+		"vpternlogd {TMP2}, {A}, {B}, 0x96\n",
+		"vpaddd {A}, {TMP1}, {TMP2}\n",
+		"vprord {A}, {A}, 28\n",
+		"vpaddd {A}, {A}, {B}\n",
+		"vpaddd {TMP1}, {D}, {IN0}\n",
+		"vpternlogd {TMP2}, {D}, {A}, 0x96\n",
+		"vpaddd {D}, {TMP1}, {TMP2}\n",
+		"vprord {D}, {D}, 21\n",
+		"vpaddd {D}, {D}, {A}\n",
+		"vpsrldq {TMP1}, {IN0}, 12\n",
+		"vpaddd {TMP1}, {C}, {TMP1}\n",
+		"vpternlogd {TMP2}, {C}, {D}, 0x96\n",
+		"vpaddd {C}, {TMP1}, {TMP2}\n",
+		"vprord {C}, {C}, 16\n",
+		"vpaddd {C}, {C}, {D}\n",
+		"vpunpckhqdq {TMP1}, {IN4}, {IN4}\n",
+		"vpaddd {TMP1}, {B}, {TMP1}\n",
+		"vpternlogd {TMP2}, {B}, {C}, 0x96\n",
+		"vpaddd {B}, {TMP1}, {TMP2}\n",
+		"vprord {B}, {B}, 9\n",
+		"vpaddd {B}, {B}, {C}\n",
+		"vpsrlq {TMP1}, {IN8}, 32\n",
+		"vpaddd {TMP1}, {A}, {TMP1}\n",
+		"vpternlogd {TMP2}, {A}, {B}, 0x96\n",
+		"vpaddd {A}, {TMP1}, {TMP2}\n",
+		"vprord {A}, {A}, 28\n",
+		"vpaddd {A}, {A}, {B}\n",
+		"vpaddd {TMP1}, {D}, {IN12}\n",
+		"vpternlogd {TMP2}, {D}, {A}, 0x96\n",
+		"vpaddd {D}, {TMP1}, {TMP2}\n",
+		"vprord {D}, {D}, 21\n",
+		"vpaddd {D}, {D}, {A}\n",
+		"vpsrldq {TMP1}, {IN12}, 12\n",
+		"vpaddd {TMP1}, {C}, {TMP1}\n",
+		"vpternlogd {TMP2}, {C}, {D}, 0x96\n",
+		"vpaddd {C}, {TMP1}, {TMP2}\n",
+		"vprord {C}, {C}, 16\n",
+		"vpaddd {C}, {C}, {D}\n",
+		"vpunpckhqdq {TMP1}, {IN0}, {IN0}\n",
+		"vpaddd {TMP1}, {B}, {TMP1}\n",
+		"vpternlogd {TMP2}, {B}, {C}, 0x96\n",
+		"vpaddd {B}, {TMP1}, {TMP2}\n",
+		"vprord {B}, {B}, 9\n",
+		"vpaddd {B}, {B}, {C}\n",
+		"vmovdqa {TMP2}, {D}\n",
+		"vpaddd {IN0}, {IN0}, ymmword ptr [{ky} + 384]\n",
+		"vpaddd {IN4}, {IN4}, ymmword ptr [{ky} + 416]\n",
+		"vpaddd {IN12}, {IN12}, ymmword ptr [{ky} + 480]\n",
+		"vpaddd {A}, {A}, {IN0}\n",
+		"vpternlogd {TMP2}, {C}, {B}, 0x63\n",
+		"vpaddd {A}, {A}, {TMP2}\n",
+		"vprord {A}, {A}, 26\n",
+		"vmovdqa {TMP2}, {C}\n",
+		"vpaddd {A}, {A}, {B}\n",
+		"vpsrldq {TMP1}, {IN4}, 12\n",
+		"vpaddd {D}, {D}, {TMP1}\n",
+		"vpternlogd {TMP2}, {B}, {A}, 0x63\n",
+		"vpaddd {D}, {D}, {TMP2}\n",
+		"vprord {D}, {D}, 22\n",
+		"vmovdqa {TMP2}, {B}\n",
+		"vpaddd {D}, {D}, {A}\n",
+		"vpunpckhqdq {TMP1}, {IN12}, {IN12}\n",
+		"vpaddd {C}, {C}, {TMP1}\n",
+		"vpternlogd {TMP2}, {A}, {D}, 0x63\n",
+		"vpaddd {C}, {C}, {TMP2}\n",
+		"vprord {C}, {C}, 17\n",
+		"vmovdqa {TMP2}, {A}\n",
+		"vpaddd {C}, {C}, {D}\n",
+		"vpsrlq {TMP1}, {IN4}, 32\n",
+		"vpaddd {B}, {B}, {TMP1}\n",
+		"vpternlogd {TMP2}, {D}, {C}, 0x63\n",
+		"vpaddd {B}, {B}, {TMP2}\n",
+		"vprord {B}, {B}, 11\n",
+		"vmovdqa {TMP2}, {D}\n",
+		"vpaddd {B}, {B}, {C}\n",
+		"vpaddd {IN8}, {IN8}, ymmword ptr [{ky} + 448]\n",
+		"vpaddd {A}, {A}, {IN12}\n",
+		"vpternlogd {TMP2}, {C}, {B}, 0x63\n",
+		"vpaddd {A}, {A}, {TMP2}\n",
+		"vprord {A}, {A}, 26\n",
+		"vmovdqa {TMP2}, {C}\n",
+		"vpaddd {A}, {A}, {B}\n",
+		"vpsrldq {TMP1}, {IN0}, 12\n",
+		"vpaddd {D}, {D}, {TMP1}\n",
+		"vpternlogd {TMP2}, {B}, {A}, 0x63\n",
+		"vpaddd {D}, {D}, {TMP2}\n",
+		"vprord {D}, {D}, 22\n",
+		"vmovdqa {TMP2}, {B}\n",
+		"vpaddd {D}, {D}, {A}\n",
+		"vpunpckhqdq {TMP1}, {IN8}, {IN8}\n",
+		"vpaddd {C}, {C}, {TMP1}\n",
+		"vpternlogd {TMP2}, {A}, {D}, 0x63\n",
+		"vpaddd {C}, {C}, {TMP2}\n",
+		"vprord {C}, {C}, 17\n",
+		"vmovdqa {TMP2}, {A}\n",
+		"vpaddd {C}, {C}, {D}\n",
+		"vpsrlq {TMP1}, {IN0}, 32\n",
+		"vpaddd {B}, {B}, {TMP1}\n",
+		"vpternlogd {TMP2}, {D}, {C}, 0x63\n",
+		"vpaddd {B}, {B}, {TMP2}\n",
+		"vprord {B}, {B}, 11\n",
+		"vmovdqa {TMP2}, {D}\n",
+		"vpaddd {B}, {B}, {C}\n",
+		"vpaddd {A}, {A}, {IN8}\n",
+		"vpternlogd {TMP2}, {C}, {B}, 0x63\n",
+		"vpaddd {A}, {A}, {TMP2}\n",
+		"vprord {A}, {A}, 26\n",
+		"vmovdqa {TMP2}, {C}\n",
+		"vpaddd {A}, {A}, {B}\n",
+		"vpsrldq {TMP1}, {IN12}, 12\n",
+		"vpaddd {D}, {D}, {TMP1}\n",
+		"vpternlogd {TMP2}, {B}, {A}, 0x63\n",
+		"vpaddd {D}, {D}, {TMP2}\n",
+		"vprord {D}, {D}, 22\n",
+		"vmovdqa {TMP2}, {B}\n",
+		"vpaddd {D}, {D}, {A}\n",
+		"vpunpckhqdq {TMP1}, {IN4}, {IN4}\n",
+		"vpaddd {C}, {C}, {TMP1}\n",
+		"vpternlogd {TMP2}, {A}, {D}, 0x63\n",
+		"vpaddd {C}, {C}, {TMP2}\n",
+		"vprord {C}, {C}, 17\n",
+		"vmovdqa {TMP2}, {A}\n",
+		"vpaddd {C}, {C}, {D}\n",
+		"vpsrlq {TMP1}, {IN12}, 32\n",
+		"vpaddd {B}, {B}, {TMP1}\n",
+		"vpternlogd {TMP2}, {D}, {C}, 0x63\n",
+		"vpaddd {B}, {B}, {TMP2}\n",
+		"vprord {B}, {B}, 11\n",
+		"vmovdqa {TMP2}, {D}\n",
+		"vpaddd {B}, {B}, {C}\n",
+		"vpaddd {A}, {A}, {IN4}\n",
+		"vpternlogd {TMP2}, {C}, {B}, 0x63\n",
+		"vpaddd {A}, {A}, {TMP2}\n",
+		"vprord {A}, {A}, 26\n",
+		"vmovdqa {TMP2}, {C}\n",
+		"vpaddd {A}, {A}, {B}\n",
+		"vpsrldq {TMP1}, {IN8}, 12\n",
+		"vpaddd {D}, {D}, {TMP1}\n",
+		"vpternlogd {TMP2}, {B}, {A}, 0x63\n",
+		"vpaddd {D}, {D}, {TMP2}\n",
+		"vprord {D}, {D}, 22\n",
+		"vmovdqa {TMP2}, {B}\n",
+		"vpaddd {D}, {D}, {A}\n",
+		"vpunpckhqdq {TMP1}, {IN0}, {IN0}\n",
+		"vpaddd {C}, {C}, {TMP1}\n",
+		"vpternlogd {TMP2}, {A}, {D}, 0x63\n",
+		"vpaddd {C}, {C}, {TMP2}\n",
+		"vprord {C}, {C}, 17\n",
+		"vmovdqa {TMP2}, {A}\n",
+		"vpaddd {C}, {C}, {D}\n",
+		"vpsrlq {TMP1}, {IN8}, 32\n",
+		"vpaddd {B}, {B}, {TMP1}\n",
+		"vpternlogd {TMP2}, {D}, {C}, 0x63\n",
+		"vpaddd {B}, {B}, {TMP2}\n",
+		"vprord {B}, {B}, 11\n",
+		"vpaddd {B}, {B}, {C}\n",
+s0 = in(reg) src0,
+        s1 = in(reg) src1,
+        ky = in(reg) KYB.as_ptr(),
+        IA = in(ymm_reg) a0,
+        IB = in(ymm_reg) b0,
+        IC = in(ymm_reg) c0,
+        ID = in(ymm_reg) d0,
+        A = out(ymm_reg) a,
+        B = out(ymm_reg) b,
+        C = out(ymm_reg) c,
+        D = out(ymm_reg) d,
+        TMP1 = out(ymm_reg) _,
+        TMP2 = out(ymm_reg) _,
+        IN0 = out(ymm_reg) _,
+        IN4 = out(ymm_reg) _,
+        IN8 = out(ymm_reg) _,
+        IN12 = out(ymm_reg) _,
+        options(pure, readonly, nostack, preserves_flags)
+    );
 
-    // m+k per step folded ahead of the rounds (like the C++ asm's in+=K
-    // pre-add): table lookups can't be reassociated back into the add
-    // tree, so the serial chain stays add/add/rol/add = 4c per step
-    let mk: [__m256i; 64] = std::array::from_fn(|s| {
-        _mm256_add_epi32(m[crate::md5mb::MI[s]], _mm256_set1_epi32(crate::md5mb::K[s] as i32))
-    });
-
-    macro_rules! rx {
-        ($s:literal, $f:literal, $a:ident, $b:ident, $c:ident, $d:ident, $mi:literal, $k:literal, $r:literal) => {{
-            let t = _mm256_add_epi32(
-                _mm256_add_epi32($a, _mm256_ternarylogic_epi32::<$f>($d, $c, $b)),
-                mk[$s],
-            );
-            $a = _mm256_add_epi32(_mm256_rol_epi32::<$r>(t), $b);
-        }};
-    }
-    md5_avx512_schedule!(rx, m, a, b, c, d);
-
-    // fold back: state = init + result (a0..d0 hold the input state);
-    // elements 0/4 of each ymm hold the two lanes
+    // fold back: state = init + result; elements 0/4 of each ymm are the lanes
     let mut acc = [0i32; 32];
     _mm256_storeu_si256(acc.as_mut_ptr() as _, _mm256_add_epi32(a, a0));
     _mm256_storeu_si256(acc.as_mut_ptr().add(8) as _, _mm256_add_epi32(b, b0));
@@ -2706,48 +3156,14 @@ unsafe fn md5_block_x2_avx512(state: *mut u32, src0: *const u8, src1: *const u8)
     }
 }
 
-/// Single-lane MD5 block in xmm (the C++ md5-avx512 port): same
-/// vpternlogd/vprold round shape on one lane.
+/// Single-lane MD5 block: runs the dual-lane asm with src duplicated.
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx512f,avx512vl")]
 unsafe fn md5_block_x1_avx512(state: *mut u32, src: *const u8) {
-    use std::arch::x86_64::*;
-    let m: [__m128i; 16] = std::array::from_fn(|i| {
-        _mm_set1_epi32((src as *const i32).add(i).read_unaligned())
-    });
-    let mut a = _mm_set1_epi32(state.add(0).read() as i32);
-    let mut b = _mm_set1_epi32(state.add(1).read() as i32);
-    let mut c = _mm_set1_epi32(state.add(2).read() as i32);
-    let mut d = _mm_set1_epi32(state.add(3).read() as i32);
-    let (a0, b0, c0, d0) = (a, b, c, d);
-
-    let mk: [__m128i; 64] = std::array::from_fn(|s| {
-        _mm_add_epi32(m[crate::md5mb::MI[s]], _mm_set1_epi32(crate::md5mb::K[s] as i32))
-    });
-
-    macro_rules! rx {
-        ($s:literal, $f:literal, $a:ident, $b:ident, $c:ident, $d:ident, $mi:literal, $k:literal, $r:literal) => {{
-            let t = _mm_add_epi32(
-                _mm_add_epi32($a, _mm_ternarylogic_epi32::<$f>($d, $c, $b)),
-                mk[$s],
-            );
-            $a = _mm_add_epi32(_mm_rol_epi32::<$r>(t), $b);
-        }};
-    }
-    md5_avx512_schedule!(rx, m, a, b, c, d);
-
-    state
-        .add(0)
-        .write(_mm_cvtsi128_si32(_mm_add_epi32(a, a0)) as u32);
-    state
-        .add(1)
-        .write(_mm_cvtsi128_si32(_mm_add_epi32(b, b0)) as u32);
-    state
-        .add(2)
-        .write(_mm_cvtsi128_si32(_mm_add_epi32(c, c0)) as u32);
-    state
-        .add(3)
-        .write(_mm_cvtsi128_si32(_mm_add_epi32(d, d0)) as u32);
+    let mut st = [0u32; 8];
+    st[..4].copy_from_slice(std::slice::from_raw_parts(state, 4));
+    md5_block_x2_avx512(st.as_mut_ptr(), src, src);
+    std::ptr::copy_nonoverlapping(st.as_ptr(), state, 4);
 }
 
 #[cfg(test)]
