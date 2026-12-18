@@ -29,49 +29,8 @@ pub fn md5_block_asm_bench(state: &mut [u32; 4], block: &[u8]) {
     md5_aarch64::md5_block_asm(state, block);
 }
 
-/// Apple-silicon detection for MD5 dispatch: the scalar asm port beats
-/// LLVM's lockstep interleave on M3/M4 but loses on Neoverse-N1
-/// (web02: 0.27 vs 0.38 GB/s), so only Apple cores take the asm path.
-#[cfg(target_arch = "aarch64")]
-pub fn is_apple_core() -> bool {
-    if cfg!(target_os = "macos") || cfg!(target_os = "ios") {
-        return true;
-    }
-    #[cfg(target_os = "linux")]
-    {
-        if let Ok(cpuinfo) = std::fs::read_to_string("/proc/cpuinfo") {
-            for line in cpuinfo.lines() {
-                if let Some(v) = line.strip_prefix("CPU implementer") {
-                    if let Some(hex) = v.split(':').nth(1).map(|s| s.trim()) {
-                        if hex.eq_ignore_ascii_case("0x61") {
-                            return true;
-                        }
-                    }
-                }
-            }
-        }
-    }
-    false
-}
-
 #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
 pub use md5_neon::md5_block_x2_neon;
-
-/// Whether to dispatch MD5 block work to the scalar asm port. Cached;
-/// PARPAR_MD5ASM=0/1 forces, else Apple cores only.
-#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
-pub fn use_md5_asm() -> bool {
-    static USE: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    *USE.get_or_init(|| {
-        if let Some(v) = std::env::var("PARPAR_MD5ASM").ok() {
-            return v != "0";
-        }
-        if std::env::var_os("PARPAR_NO_MD5ASM").is_some() {
-            return false;
-        }
-        is_apple_core()
-    })
-}
 
 /// Producer-side lane-split hasher: runs BOTH MD5 lanes on the read
 /// thread through the x2 kernel (~same cost as one lane via ILP). Per
