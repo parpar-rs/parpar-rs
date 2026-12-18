@@ -223,9 +223,10 @@ fresh copies each run with pristine sources kept outside the scan tree
 ### Run the benchmark in Docker
 
 `ghcr.io/parpar-rs/bench` is the zero-setup variant: the image builds
-parpar-rs from this source tree and bundles node + upstream ParPar +
-par2cmdline-turbo, so a single command runs the **full** comparison
-matrix (all three implementations) with no toolchain on the host:
+parpar-rs from this source tree and bundles the upstream ParPar +
+par2cmdline-turbo release binaries, so a single command runs the
+**full** comparison matrix (all three implementations) with no
+toolchain on the host:
 
 ```sh
 # full run vs ParPar + turbo, 4 GiB dataset
