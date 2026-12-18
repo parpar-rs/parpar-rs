@@ -13,7 +13,7 @@ pub mod md5;
 mod md5_aarch64;
 #[cfg(target_arch = "aarch64")]
 mod md5_neon;
-mod md5mb;
+pub mod md5mb;
 
 use crc32::{crc_zero_pad, Crc32};
 use md5::{digest_bytes, md5_final_block, Md5Ctx, Md5X2, MD5_BLOCKSIZE};

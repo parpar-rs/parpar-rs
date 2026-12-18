@@ -90,6 +90,31 @@ fn x2_asm_pair_bench() {
 
 #[test]
 #[ignore]
+fn mb_bench() {
+    // multibuffer throughput: N independent 4MiB lanes per Md5Mb<N>
+    fn bench<const N: usize>(name: &str) {
+        let chunk = vec![0xabu8; 1 << 20];
+        let mut m = parpar_hasher::md5mb::Md5Mb::<N>::new();
+        let t = std::time::Instant::now();
+        let mut total = 0usize;
+        for _ in 0..64 {
+            m.update(std::array::from_fn(|_| &chunk[..]));
+            total += N * chunk.len();
+        }
+        let s = t.elapsed().as_secs_f64();
+        eprintln!(
+            "{name} {N}x4MiB: {s:.2}s -> {:.2} GB/s",
+            total as f64 / s / 1e9
+        );
+    }
+    bench::<4>("MD5mb4 ");
+    bench::<8>("MD5mb8 ");
+    bench::<16>("MD5mb16");
+    bench::<32>("MD5mb32");
+}
+
+#[test]
+#[ignore]
 fn lane_prod_bench() {
     let gib = 1usize << 31;
     let chunk = vec![0xabu8; 4 << 20];
