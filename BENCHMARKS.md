@@ -454,10 +454,14 @@ not re-investigated:
   file-MD5 thread fed via shared-buffer broadcast could in
   principle approach ~0.95s (~8% on create-single), at real
   plumbing cost - not implemented.
-- **AVX-512 MD5 multibuffer (the win that did land)**: unlike the
-  serial kernels, vector MD5 pays off where lanes are independent:
-  the 16-lane zmm multibuffer reaches ~6.0GB/s on Zen 4 and
-  ~6.3GB/s on Zen 5 vs ~4GB/s for the 8-lane (a dual-interleaved
-  32-lane variant adds nothing - already throughput-bound at 16).
-  Wired into `NativeHasherOutput` with greedy 32/16/8/4 group
-  packing for output-file and recovery hashing.
+- **AVX-512 MD5 multibuffer**: unlike the serial kernels, vector
+  MD5 pays off where lanes are independent: the 16-lane zmm
+  multibuffer reaches ~6.0GB/s on Zen 4 and ~6.3GB/s on Zen 5 vs
+  ~4GB/s for the 8-lane, and a dual-interleaved 32-lane variant
+  adds nothing. But `NativeHasherOutput` fans out one thread per
+  group on large updates, so packing widest-first *loses* (one
+  32-lane group ~6GB/s vs four 8-lane groups ~16GB/s on threads):
+  the packing stays at ceil(n/8) 8-lane groups (AVX512VL mb8,
+  ~4GB/s on Zen 5), with the tail dup-filled instead of scalar for
+  >=3 leftover regions. The zmm mb16 kernel stays in the tree for
+  strictly-serial multibuffer use.

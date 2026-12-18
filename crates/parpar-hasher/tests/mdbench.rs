@@ -110,7 +110,6 @@ fn mb_bench() {
     bench::<4>("MD5mb4 ");
     bench::<8>("MD5mb8 ");
     bench::<16>("MD5mb16");
-    bench::<32>("MD5mb32");
 }
 
 #[test]

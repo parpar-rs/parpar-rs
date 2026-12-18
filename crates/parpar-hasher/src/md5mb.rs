@@ -21,15 +21,14 @@ pub struct Md5Mb<const N: usize> {
 
 const IV: [u32; 4] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476];
 
-/// widest group size this build can run
+/// widest group size worth using for the output-hasher packing
 pub fn max_lanes() -> usize {
     #[cfg(target_arch = "x86_64")]
     {
-        if is_x86_feature_detected!("avx512f") {
-            // MD5Multi2_AVX512 equivalent: two interleaved 16-lane zmm chains
-            return 32;
-        }
-        if is_x86_feature_detected!("avx2") {
+        // a 16-lane zmm kernel exists (Md5Mb<16> dispatch below) but the
+        // output hasher fans out one thread per group, so the packing caps
+        // at 8 regardless - group count beats lane width under threads
+        if is_x86_feature_detected!("avx512vl") || is_x86_feature_detected!("avx2") {
             return 8;
         }
         return 4;
@@ -54,13 +53,6 @@ impl<const N: usize> Md5Mb<N> {
     fn block(st: &mut [[u32; 4]; N], ptrs: [&[u8]; N]) {
         #[cfg(target_arch = "x86_64")]
         unsafe {
-            if N == 32 && is_x86_feature_detected!("avx512f") {
-                md5_mb32_block_avx512(
-                    &mut *(st as *mut _ as *mut [[u32; 4]; 32]),
-                    &*(ptrs.as_ptr() as *const [&[u8]; 32]),
-                );
-                return;
-            }
             if N == 16 && is_x86_feature_detected!("avx512f") {
                 md5_mb16_block_avx512(
                     &mut *(st as *mut _ as *mut [[u32; 4]; 16]),
@@ -456,58 +448,6 @@ unsafe fn md5_mb16_block_avx512(st: *mut [[u32; 4]; 16], ptrs: &[&[u8]; 16]) {
     mb16_scatter(stm, 3, _mm512_add_epi32(d, d0));
 }
 
-/// Two independent 16-lane groups stepped in lockstep in one instruction
-/// stream (MD5Multi2_AVX512): each chain's ~4c/round serial latency is
-/// covered by the other's issue slots.
-#[cfg(target_arch = "x86_64")]
-#[target_feature(enable = "avx512f")]
-unsafe fn md5_mb32_block_avx512(st: *mut [[u32; 4]; 32], ptrs: &[&[u8]; 32]) {
-    use std::arch::x86_64::*;
-    let p0: &[&[u8]; 16] = &*(ptrs.as_ptr() as *const [&[u8]; 16]);
-    let p1: &[&[u8]; 16] = &*(ptrs.as_ptr().add(16) as *const [&[u8]; 16]);
-    let m0 = mb16_load(p0);
-    let m1 = mb16_load(p1);
-    let stp = st as *const u32;
-    let mut a = mb16_gather(stp, 0);
-    let mut b = mb16_gather(stp, 1);
-    let mut c = mb16_gather(stp, 2);
-    let mut d = mb16_gather(stp, 3);
-    let stp1 = stp.add(64);
-    let mut e = mb16_gather(stp1, 0);
-    let mut f = mb16_gather(stp1, 1);
-    let mut g = mb16_gather(stp1, 2);
-    let mut h = mb16_gather(stp1, 3);
-    let (a0, b0, c0, d0) = (a, b, c, d);
-    let (e0, f0, g0, h0) = (e, f, g, h);
-
-    let mk0: [__m512i; 64] = std::array::from_fn(|s| {
-        _mm512_add_epi32(m0[MI[s]], _mm512_set1_epi32(K[s] as i32))
-    });
-    let mk1: [__m512i; 64] = std::array::from_fn(|s| {
-        _mm512_add_epi32(m1[MI[s]], _mm512_set1_epi32(K[s] as i32))
-    });
-
-    macro_rules! rx {
-        ($s:literal, $imm:literal, $a:ident, $b:ident, $c:ident, $d:ident,
-         $e:ident, $f:ident, $g:ident, $h:ident,
-         $mi:literal, $k:literal, $r:literal) => {{
-            mb_rx_zmm!($imm, $a, $b, $c, $d, mk0[$s], $r);
-            mb_rx_zmm!($imm, $e, $f, $g, $h, mk1[$s], $r);
-        }};
-    }
-    crate::md5::md5_avx512_schedule2!(rx, m0, m1, a, b, c, d, e, f, g, h);
-
-    let stm = st as *mut u32;
-    mb16_scatter(stm, 0, _mm512_add_epi32(a, a0));
-    mb16_scatter(stm, 1, _mm512_add_epi32(b, b0));
-    mb16_scatter(stm, 2, _mm512_add_epi32(c, c0));
-    mb16_scatter(stm, 3, _mm512_add_epi32(d, d0));
-    let stm1 = stm.add(64);
-    mb16_scatter(stm1, 0, _mm512_add_epi32(e, e0));
-    mb16_scatter(stm1, 1, _mm512_add_epi32(f, f0));
-    mb16_scatter(stm1, 2, _mm512_add_epi32(g, g0));
-    mb16_scatter(stm1, 3, _mm512_add_epi32(h, h0));
-}
 
 /// 8-lane MD5 block on ymm (MD5Multi_AVX512_256) - ternlog+vprold
 /// round shape; dispatch target for AVX2-class group sizes on

@@ -507,13 +507,14 @@ impl HasherInput for NativeHasherInput {
 }
 
 /// MD5Multi equivalent: N independent MD5 streams over equal-length regions.
-/// Regions are hashed in lanes through Md5Mb groups (32 = 2x16-lane zmm,
-/// 16 = zmm, 8 = ymm, 4 = xmm); a partial tail group duplicates its lane-0
-/// buffer like the C++ ADD_LAST_CTX tail impl, and <=2 leftover regions go
-/// through scalar Md5Ctx.
+/// Regions are hashed in lanes of up to `unit` (8 = AVX2/AVX512VL, 4 = SSE2)
+/// through Md5Mb; a partial tail group duplicates its lane-0 buffer like the
+/// C++ ADD_LAST_CTX tail impl, and <=2 leftover regions go through scalar
+/// Md5Ctx. Groups stay at 8 lanes rather than the wider zmm variants: the
+/// thread-per-group fan-out in `update` rewards *more* groups (4x8-lane
+/// threads beat a single 16/32-lane group), so wider kernels only win in
+/// strictly serial contexts.
 enum MbGroup {
-    Mb32(md5mb::Md5Mb<32>),
-    Mb16(md5mb::Md5Mb<16>),
     Mb8(md5mb::Md5Mb<8>),
     Mb4(md5mb::Md5Mb<4>),
 }
@@ -521,8 +522,6 @@ enum MbGroup {
 impl MbGroup {
     fn size(&self) -> usize {
         match self {
-            MbGroup::Mb32(_) => 32,
-            MbGroup::Mb16(_) => 16,
             MbGroup::Mb8(_) => 8,
             MbGroup::Mb4(_) => 4,
         }
@@ -531,12 +530,6 @@ impl MbGroup {
         // spare lanes (partial tail) re-hash lane 0 - their digests are
         // discarded on get()
         match self {
-            MbGroup::Mb32(m) => m.update(std::array::from_fn(|i| {
-                bufs.get(i).copied().unwrap_or(bufs[0])
-            })),
-            MbGroup::Mb16(m) => m.update(std::array::from_fn(|i| {
-                bufs.get(i).copied().unwrap_or(bufs[0])
-            })),
             MbGroup::Mb8(m) => m.update(std::array::from_fn(|i| {
                 bufs.get(i).copied().unwrap_or(bufs[0])
             })),
@@ -547,20 +540,6 @@ impl MbGroup {
     }
     fn finish(&mut self, out: &mut [u8]) {
         match self {
-            MbGroup::Mb32(m) => {
-                let mut dg = [[0u8; 16]; 32];
-                m.finish(&mut dg);
-                for (i, d) in dg.iter().enumerate() {
-                    out[i * 16..i * 16 + 16].copy_from_slice(d);
-                }
-            }
-            MbGroup::Mb16(m) => {
-                let mut dg = [[0u8; 16]; 16];
-                m.finish(&mut dg);
-                for (i, d) in dg.iter().enumerate() {
-                    out[i * 16..i * 16 + 16].copy_from_slice(d);
-                }
-            }
             MbGroup::Mb8(m) => {
                 let mut dg = [[0u8; 16]; 8];
                 m.finish(&mut dg);
@@ -595,30 +574,19 @@ pub struct NativeHasherOutput {
 impl NativeHasherOutput {
     pub fn new(regions: u32) -> Self {
         let n = regions as usize;
-        let max = md5mb::max_lanes();
-        // greedy largest-first packing (C++ MD5Multi grouping); partial tail
-        // uses the smallest covering impl, <=2 regions stay scalar
+        let unit = md5mb::max_lanes().min(8);
+        let unit = if unit >= 4 { unit } else { 0 };
         let mut groups = Vec::new();
         let mut base = 0usize;
-        while n - base > 0 {
-            let rem = n - base;
-            let size = if rem >= 32 && max >= 32 {
-                32
-            } else if rem >= 16 && max >= 16 {
-                16
-            } else if rem >= 8 && max >= 8 {
-                8
-            } else if rem >= 3 && max >= 4 {
-                4
+        // one SIMD group per `unit` regions: group count is what feeds the
+        // per-group thread fan-out, so the tail gets a dup-filled SIMD group
+        // for >=3 leftovers and <=2 stay scalar
+        while unit > 0 && n - base > 2 {
+            let real = (n - base).min(unit);
+            let grp = if unit >= 8 {
+                MbGroup::Mb8(md5mb::Md5Mb::new())
             } else {
-                break;
-            };
-            let real = rem.min(size);
-            let grp = match size {
-                32 => MbGroup::Mb32(md5mb::Md5Mb::new()),
-                16 => MbGroup::Mb16(md5mb::Md5Mb::new()),
-                8 => MbGroup::Mb8(md5mb::Md5Mb::new()),
-                _ => MbGroup::Mb4(md5mb::Md5Mb::new()),
+                MbGroup::Mb4(md5mb::Md5Mb::new())
             };
             groups.push(GroupLane { grp, base, real });
             base += real;
@@ -684,7 +652,7 @@ impl HasherOutput for NativeHasherOutput {
             return Err(BackendError::new("Output buffer too small"));
         }
         let empty = Md5Ctx::new().finish();
-        let mut dg = [0u8; 16 * 32];
+        let mut dg = [0u8; 16 * 8];
         for g in self.groups.iter_mut() {
             g.grp.finish(&mut dg[..g.grp.size() * 16]);
             for l in 0..g.real {
