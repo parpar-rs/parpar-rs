@@ -10,7 +10,8 @@ lines plus a summary table.
 Usage:
     python3 scripts/bench.py                      # full run, ours only
     python3 scripts/bench.py --turbo /path/to/turbo-par2
-    python3 scripts/bench.py --ref /path/to/parpar.js   # needs node
+    python3 scripts/bench.py --ref /path/to/parpar      # binary, or
+    python3 scripts/bench.py --ref /path/to/parpar.js   # .js run via node
     python3 scripts/bench.py --tag myhost --workdir /fast/tmpfs/bench
     python3 scripts/bench.py --small              # 1 GiB set (laptops)
 
@@ -190,7 +191,7 @@ def main():
                     help="benchmark dir (should be tmpfs/RAM disk)")
     ap.add_argument("--turbo", default=None, help="par2cmdline-turbo binary")
     ap.add_argument("--ref", default=None,
-                    help="upstream ParPar parpar.js (run via node)")
+                    help="upstream ParPar binary or parpar.js (run via node)")
     ap.add_argument("--node", default="node", help="node binary for --ref")
     ap.add_argument("--small", action="store_true",
                     help="1 GiB dataset instead of 4 GiB")
