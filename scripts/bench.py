@@ -24,7 +24,8 @@ Methodology notes (same as BENCHMARKS.md):
     - repair damage is re-applied fresh per run; pristine copies live
       outside the scan tree so recovery must reconstruct, not copy
 
-Requirements: python3, cargo (to build), ~6 GiB free in the workdir.
+Requirements: python3, cargo (to build), ~6 GiB free in the workdir
+(~3 GiB with --small).
 Optional: par2cmdline-turbo binary, upstream ParPar checkout + node.
 Works on Linux, macOS, and Windows.
 """
@@ -193,7 +194,7 @@ def main():
     # ---- build ----
     if not args.no_build:
         print("building parpar-rs (cargo build --release)...", file=sys.stderr)
-        subprocess.run(["cargo", "build", "--release"],
+        subprocess.run(["cargo", "build", "--release", "-p", "parpar"],
                        cwd=REPO, check=True)
     def find_bin(name):
         for cand in (name, name + ".exe"):
@@ -208,7 +209,7 @@ def main():
     ramdev = None
     workdir = args.workdir
     if not workdir:
-        rd = make_ramdisk(6)
+        rd = make_ramdisk(4 if args.small else 6)
         if rd:
             workdir, ramdev = rd
             print(f"using macOS RAM disk at {workdir}", file=sys.stderr)

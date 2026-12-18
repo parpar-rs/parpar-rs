@@ -1,6 +1,7 @@
 name: Test Rust macOS arm64
 on:
   workflow_dispatch:
+  push:
 
 permissions:
   contents: read

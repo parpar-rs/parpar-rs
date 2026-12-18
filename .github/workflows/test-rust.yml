@@ -239,6 +239,49 @@ jobs:
             /tmp/sde/sde64 -spr -- "$t" || exit 1
           done
 
+  # End-to-end benchmark smoke on real runners: runs the
+  # create/verify/repair/scan suite (--small, ~3 GiB peak) and prints
+  # RESULT|tag|label|wall|cpu lines plus a summary into the log for
+  # trending. Numbers are informational only - hosted runners are too
+  # noisy for meaningful floors; perf_gate does the asserting.
+  bench:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, windows-latest, macos-15]
+    name: bench.py (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # tmpfs workdir so linux numbers are pipeline-bound like the
+      # documented methodology. Windows has no tmpfs (dataset lands on
+      # the runner disk); macOS gets its RAM disk from bench.py itself.
+      - name: mount tmpfs workdir (linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo mkdir -p /tmp/bench-tmpfs
+          sudo mount -t tmpfs -o size=5G tmpfs /tmp/bench-tmpfs
+      - name: run scripts/bench.py --small
+        shell: bash
+        run: |
+          set -o pipefail
+          PY=$(command -v python3 || command -v python)
+          WD=""
+          if [ "${{ runner.os }}" = "Linux" ]; then
+            WD="--workdir /tmp/bench-tmpfs"
+          fi
+          "$PY" scripts/bench.py --small \
+            --tag "ci-${{ runner.os }}-${{ runner.arch }}" $WD \
+            | tee bench-results.txt
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bench-results-${{ matrix.os }}
+          path: bench-results.txt
+
   # Release binaries for every supported architecture. Pure-Rust builds
   # (--no-default-features): no C++ runtime dependency; musl targets are
   # fully static via rust-lld (see .cargo/config.toml).
