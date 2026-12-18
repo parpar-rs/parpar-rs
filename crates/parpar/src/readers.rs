@@ -587,15 +587,22 @@ pub enum LaneMode {
     Off,
     /// producer computes only the whole-file MD5
     FileOnly,
-    /// producer runs both MD5 lanes (x2) and ships per-slice lane0
+    /// lane worker runs both MD5 lanes (x2) and ships per-slice lane0
     /// chain states + the file digest; needs slice_size % 64 == 0
     States(u64),
+    /// like States, but the serial lanes are split across threads for
+    /// single-file inputs: the producer computes the file MD5 while the
+    /// lane worker computes only the per-slice lane0 chain states.
+    /// One 1GiB serial MD5 is the feed-path floor, so this halves the
+    /// ~2-lane lane-worker time that otherwise gates single-file create.
+    StatesSplit(u64),
 }
 
 /// Per-open-file producer hashing state (keyed by reader_slot).
 enum LaneProd {
     File(parpar_hasher::FileMd5Ctx),
     States(parpar_hasher::LaneProducer),
+    SliceStates(parpar_hasher::SliceStatesProducer),
 }
 
 /// `lib/fileseqreader.js` - sequential reader preferring in-order file
@@ -820,6 +827,12 @@ impl FileSeqReader {
                 &no_throttle
             }
         };
+        // StatesSplit: the producer (mostly idle on buffer backpressure)
+        // runs the file-MD5 lane so the lane worker only has the per-slice
+        // lane0 states - one serial MD5 per thread instead of two.
+        let split_file = matches!(self.lane_mode, LaneMode::StatesSplit(_));
+        let mut file_md5s: std::collections::HashMap<u64, parpar_hasher::FileMd5Ctx> =
+            std::collections::HashMap::new();
         loop {
             let mut st = self.inner.state.lock().unwrap();
             let buffer = match self.get_buf(&mut st) {
@@ -1012,6 +1025,16 @@ impl FileSeqReader {
             // backing full-sized here as well; `len` is the view length.
             ret.buffer = buffer;
             drop(st);
+            if split_file {
+                let ctx = file_md5s
+                    .entry(ret.reader_slot)
+                    .or_insert_with(parpar_hasher::FileMd5Ctx::new);
+                ctx.update(&ret.buffer[..ret.len]);
+                if eof {
+                    ret.file_md5 = Some(ctx.finish());
+                    file_md5s.remove(&ret.reader_slot);
+                }
+            }
             let ps_t = std::time::Instant::now();
             if tx.send(Ok(ret)).is_err() {
                 return;
@@ -1128,6 +1151,9 @@ impl FileSeqReader {
                             LaneMode::States(ss) => {
                                 LaneProd::States(parpar_hasher::LaneProducer::new(ss))
                             }
+                            LaneMode::StatesSplit(ss) => {
+                                LaneProd::SliceStates(parpar_hasher::SliceStatesProducer::new(ss))
+                            }
                             LaneMode::Off => unreachable!(),
                         });
                         let _t = std::time::Instant::now();
@@ -1136,14 +1162,26 @@ impl FileSeqReader {
                             LaneProd::States(p) => {
                                 p.update(&data.buffer[..data.len], &mut data.block_states)
                             }
+                            LaneProd::SliceStates(p) => {
+                                p.update(&data.buffer[..data.len], &mut data.block_states)
+                            }
                         }
                         _upd += _t.elapsed();
                         if data.eof {
                             if let Some(lp) = lanes.remove(&data.reader_slot) {
-                                data.file_md5 = Some(match lp {
-                                    LaneProd::File(mut c) => c.finish(),
-                                    LaneProd::States(mut p) => p.finish(&mut data.block_states),
-                                });
+                                match lp {
+                                    LaneProd::File(mut c) => {
+                                        data.file_md5 = Some(c.finish())
+                                    }
+                                    LaneProd::States(mut p) => {
+                                        data.file_md5 =
+                                            Some(p.finish(&mut data.block_states))
+                                    }
+                                    // file MD5 already set by the producer
+                                    LaneProd::SliceStates(mut p) => {
+                                        p.finish(&mut data.block_states)
+                                    }
+                                }
                             }
                         }
                     }
@@ -1184,6 +1222,9 @@ impl FileSeqReader {
                             LaneMode::States(ss) => {
                                 LaneProd::States(parpar_hasher::LaneProducer::new(ss))
                             }
+                            LaneMode::StatesSplit(ss) => {
+                                LaneProd::SliceStates(parpar_hasher::SliceStatesProducer::new(ss))
+                            }
                             LaneMode::Off => unreachable!(),
                         });
                         let _t = std::time::Instant::now();
@@ -1192,14 +1233,26 @@ impl FileSeqReader {
                             LaneProd::States(p) => {
                                 p.update(&data.buffer[..data.len], &mut data.block_states)
                             }
+                            LaneProd::SliceStates(p) => {
+                                p.update(&data.buffer[..data.len], &mut data.block_states)
+                            }
                         }
                         _upd += _t.elapsed();
                         if data.eof {
                             if let Some(lp) = lanes.remove(&data.reader_slot) {
-                                data.file_md5 = Some(match lp {
-                                    LaneProd::File(mut c) => c.finish(),
-                                    LaneProd::States(mut p) => p.finish(&mut data.block_states),
-                                });
+                                match lp {
+                                    LaneProd::File(mut c) => {
+                                        data.file_md5 = Some(c.finish())
+                                    }
+                                    LaneProd::States(mut p) => {
+                                        data.file_md5 =
+                                            Some(p.finish(&mut data.block_states))
+                                    }
+                                    // file MD5 already set by the producer
+                                    LaneProd::SliceStates(mut p) => {
+                                        p.finish(&mut data.block_states)
+                                    }
+                                }
                             }
                         }
                     }
