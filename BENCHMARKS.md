@@ -41,16 +41,21 @@ verify/repair implementation; built from source on each machine).
 | Zen 3 | x86-64 | Ryzen 7 5800X | 8C/16T | AVX2, VAES, VPCLMULQDQ | Shuffle (AVX2) | 0.6.0 |
 | Zen 4 | x86-64 | EPYC Genoa | 8 vCPU | GFNI, AVX-512, VBMI | Affine (GFNI+AVX512) | 0.6.0 |
 | Zen 5 | x86-64 | Ryzen 9 9950X | 4 vCPU | GFNI, AVX-512, VBMI | Affine (GFNI+AVX512) | 0.6.0 |
+| Apple M4 | aarch64 | Apple M4 (Docker Desktop VM) | 8 vCPU | NEON, PMULL, SHA3 | CLMul (SHA3) | 0.6.0 |
+| Apple M3 | aarch64 | Apple M3 (Docker Desktop VM) | 11 vCPU | NEON, PMULL, SHA3 | CLMul (SHA3) | 0.6.0 |
 
 Comparability notes:
 
 - All x86-64 rows were re-measured with the v0.8.2 binary against
   ParPar 0.6.0. The aarch64 row predates v0.8.2 (ParPar 0.4.6) but is
   unaffected - the ARM code path was not touched in this release.
-- The Zen 5 row used a reduced dataset (1 GiB single + 20x50 MiB
-  multi) because the machine's tmpfs was 7.9 GiB - that row is
-  internally consistent but its absolute numbers are not comparable
-  to the other rows.
+- The Zen 5 and both Apple rows used the reduced `--small` dataset
+  (1 GiB single + 10x50 MiB multi); internally consistent per row but
+  not comparable to the full-dataset rows.
+- The Apple rows run inside a linuxkit VM on the host's macOS Docker
+  Desktop (the benchbox setup below): cpu-side kernel work is native
+  aarch64, but the memory hierarchy is virtualized - absolute numbers
+  are lower than bare-metal M-series would produce.
 - The Broadwell host runs co-resident VMs; cpu-s figures there are
   inflated by spin-wait contention for both implementations equally.
   Same-hour relative comparisons stand; absolute numbers run ~30-40%
@@ -77,6 +82,12 @@ Wall clock (cpu time in parentheses). Lower is better.
 | **Zen 5 (reduced dataset)** | | | |
 | multi | 1.61 s (4 cpu-s) | **0.81 s** (3 cpu-s) | 1.41 s (3 cpu-s) |
 | single | 1.40 s (4 cpu-s) | **1.11 s** (3 cpu-s) | 1.41 s (3 cpu-s) |
+| **Apple M4 (reduced dataset)** | | | |
+| multi | **0.41 s** (2.5 cpu-s) | 0.40 s (2.2 cpu-s) | 0.72 s (2.0 cpu-s) |
+| single | 1.60 s (8.5 cpu-s) | **1.45 s** (7.2 cpu-s) | 1.72 s (7.2 cpu-s) |
+| **Apple M3 (reduced dataset)** | | | |
+| multi | **0.39 s** (2.9 cpu-s) | 0.40 s (2.6 cpu-s) | 0.78 s (2.2 cpu-s) |
+| single | 1.59 s (9.2 cpu-s) | **1.47 s** (7.8 cpu-s) | 1.71 s (7.6 cpu-s) |
 
 - **AVX2-only x86 (Broadwell, Zen 3): parpar-rs keeps the multi-file
   edge** - ~20% better wall clock on Broadwell with ~14% less cpu,
@@ -91,10 +102,17 @@ Wall clock (cpu time in parentheses). Lower is better.
   pipeline-side (feed and recovery-hash lanes), not the multiply: in
   isolation both kernels reach ~55 GB/s/core on Genoa.
 - **ParPar also wins the single-file shape on all three newer x86
-  machines** - within one file the input checksum is a serial
-  dependency, and the reference's fused read/hash/prepare pass hides
-  it better. parpar-rs still wins single-file on Broadwell and
-  Neoverse-N1.
+  machines and both Apple boxes** - within one file the input checksum
+  is a serial dependency, and the reference's fused read/hash/prepare
+  pass hides it better. On M4 the remaining gap is ~10% (1.60 vs
+  1.45 s): the serial MD5 lane runs ~0.79 GB/s for both projects
+  (measured on ParPar's `-r0` hash-only path: 1.23 s vs our 1.31 s),
+  so the residual is feed-stretch - the hash thread losing cycles to
+  the recovery crew's memory traffic - not hashing strategy.
+  parpar-rs still wins single-file on Broadwell and Neoverse-N1.
+- **Apple Silicon multi-file is at parity** (0.39 vs 0.40 s) while
+  turbo trails ~1.8x behind - the virtualized memory hierarchy costs
+  everyone equally.
 - **Neoverse-N1 creation is ~15% ahead of ParPar** in wall clock and
   burns ~27% less cpu for identical mathematical work. The win comes
   from the ARM-specific data path: expanded low/high/low^high input
@@ -129,6 +147,12 @@ baseline is turbo.
 | **Zen 5 (reduced dataset)** | | | |
 | single | **0.33 s** | 1.25 s | **3.7x** |
 | multi | **0.38 s** | 0.67 s | **1.8x** |
+| **Apple M4 (reduced dataset)** | | | |
+| single | **0.31 s** (2.1 cpu-s) | 1.45 s (1.5 cpu-s) | **4.7x** |
+| multi | **0.17 s** (1.1 cpu-s) | 0.41 s (0.7 cpu-s) | **2.4x** |
+| **Apple M3 (reduced dataset)** | | | |
+| single | **0.21 s** (2.2 cpu-s) | 1.46 s (1.5 cpu-s) | **7.0x** |
+| multi | **0.11 s** (1.1 cpu-s) | 0.41 s (0.8 cpu-s) | **3.7x** |
 
 Where cpu times are recorded they are nearly identical - both
 implementations perform the same hashing work - but turbo's
@@ -161,6 +185,8 @@ byte-identically.
 | Zen 3 | **1.62 s** (11 cpu-s) | 2.36 s (6 cpu-s) | **1.45x** |
 | Zen 4 (Genoa) | **1.97 s** | 2.92 s | **1.5x** |
 | Zen 5 (reduced dataset) | **0.90 s** | 0.99 s | **1.1x** |
+| Apple M4 (reduced dataset) | **0.47 s** (2.0 cpu-s) | 0.74 s (1.4 cpu-s) | **1.6x** |
+| Apple M3 (reduced dataset) | **0.41 s** (2.2 cpu-s) | 0.71 s (1.4 cpu-s) | **1.7x** |
 
 Structure of the win: verification contributes only ~0.6 s of the
 aarch64 wall clock. Reconstruction feeds all 2000 input slices (2 GiB)
@@ -187,6 +213,8 @@ the missing slices. Same measurement protocol as repair.
 | Zen 3 | **1.68 s** | 2.13 s | **1.26x** |
 | Zen 4 (Genoa) | **2.07 s** | 2.78 s | **1.35x** |
 | Zen 5 (reduced dataset) | **0.87 s** | 0.94 s | **1.1x** |
+| Apple M4 (reduced dataset) | **0.43 s** (1.8 cpu-s) | 0.60 s (1.2 cpu-s) | **1.4x** |
+| Apple M3 (reduced dataset) | **0.40 s** (2.1 cpu-s) | 0.57 s (1.2 cpu-s) | **1.4x** |
 
 An earlier measurement of this shape had turbo *ahead* on x86-64 -
 that result measured a degenerate dataset whose test files were
@@ -320,6 +348,17 @@ controller prefetch by default. All outputs verified byte-identical;
 isolated kernel throughput now matches the C++ oracle at
 ~55 GB/s/core.
 
+### Progress-ticker shutdown latency (fixed, all platforms)
+
+Every create call paid up to ~400 ms of fixed overhead: the scan-phase
+and processing-phase progress threads each `sleep(200 ms)` per tick,
+and `join()` on shutdown blocked until the in-flight sleep finished -
+~410 ms on an 8 MiB create where ParPar spends ~50 ms. JS's
+`setInterval` has no such teardown cost. Both tickers now sleep on a
+`Condvar` and are woken on stop; tiny creates dropped to ~14 ms and
+every create/verify/repair row improved ~0.3-0.4 s (e.g. M4
+create-multi 0.81 → 0.39 s, Zen 3 create-multi 1.0 → 0.56 s).
+
 ### Corrections to earlier versions of this page
 
 An earlier version of this page measured creation with `-r10`, which
@@ -339,6 +378,30 @@ not re-investigated:
   lanes with NEON instructions does not beat scalar on Neoverse-N1.
   Lane-parallelism across independent files/blocks is the only MD5
   win on this core.
+- **NEON x2 MD5 (Apple M3/M4)**: the intrinsic u32x2 two-lane kernel
+  (`md5_block_x2_neon`, ported but undispatched) measures 0.27 GB/s -
+  ~3x *slower* than the scalar lockstep at 0.79. Serial chains lose to
+  vector-op latency even on the widest consumer OoO core.
+- **Paired arm64 asm MD5 calls (Apple M3/M4)**: calling the scalar
+  `md5-arm64-asm` port twice per block (one per lane) looked +18%
+  faster in a flat microbench (0.94 vs 0.79 GB/s) but measured ~40%
+  *slower* in the real pipeline (2.25 s vs 1.59 s create-single) -
+  the bench's identical-lane data let OoO overlap chains that cannot
+  overlap with real distinct inputs. Dispatch was reverted; the
+  lockstep stays.
+- **Expanded-input staging on Apple cores**: the N1-tuned expanded
+  plane path (1.5x scratch stream, hoisted LD2 deinterleave) costs
+  ~7% on M4 and is neutral on M3 - it is now disabled by default on
+  CPU implementer 0x61 / macOS / iOS (`PARPAR_EXPANDED_INPUT`
+  overrides). Neoverse-N1 keeps it.
+- **Streaming recovery writes**: profiling showed the output write
+  tail is only ~21 ms of a 1.6 s create - recovery slices finalize
+  only after the last input contribution lands, and `write_files`
+  already pipelines through the queue. No win available.
+- **Serial MD5 floor (Apple M3/M4)**: scalar x1 0.75 GB/s, fused
+  lockstep x2 0.79, arm64 asm x1 0.80 - all within noise of each
+  other; the ~1.33 s/1 GiB chain is the create-single floor for both
+  parpar-rs and the reference.
 - **CRC32 folding via PMULL (aarch64)**: serial `crc32d` already runs
   at 12.5 GB/s per core on N1; folding does not pay off. CRC32 is not
   the pipeline bottleneck on ARM regardless: MD5 is 15-30x slower.
