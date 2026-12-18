@@ -1,5 +1,5 @@
 Package: parpar-rs
-Version: 0.8.2
+Version: 0.8.3
 Architecture: amd64
 Maintainer: Stefan Meinecke <meinecke@greensec.de>
 Provides: par2, par2cmdline-turbo
@@ -7,11 +7,11 @@ Conflicts: par2, par2cmdline-turbo
 Replaces: par2, par2cmdline-turbo
 Priority: optional
 Section: utils
-Filename: pool/main/p/parpar-rs/parpar-rs_0.8.2_amd64.deb
-Size: 1249482
-SHA256: 8423f2fc161bb201d83f5a8087bb97ee4903dc8cc7e5bf0353b888ec54341a2e
-SHA1: b552bc300812d5dff46c13330506d5bc2cb73c9a
-MD5sum: 5243410fd6bf127d5a5680173caed754
+Filename: pool/main/p/parpar-rs/parpar-rs_0.8.3_amd64.deb
+Size: 1261388
+SHA256: 2d47d9d43e5cfb6f973c68a3251940df3382b4a92589445a6b129f79aa6ca0e3
+SHA1: 24ba1a07c0dd95d9fc51c2ddc178ec438a9d9aea
+MD5sum: ba6dfb949641879a04a9da67742b4eae
 Description: high performance PAR2 creation, verification and repair
  parpar-rs is a Rust implementation of ParPar (multi-threaded PAR2
  recovery volume creation) shipping two binaries: parpar, a drop-in
