@@ -69,6 +69,27 @@ fn x2_neon_bench() {
 
 #[test]
 #[ignore]
+fn x2_asm_pair_bench() {
+    // two independent asm-x1 calls per block: measures whether OoO overlap
+    // of two asm chains can match the scalar lockstep x2
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    {
+        let d0 = vec![0xabu8; 1 << 30];
+        let d1 = vec![0xabu8; 1 << 30];
+        let mut s0 = [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476];
+        let mut s1 = s0;
+        let t = std::time::Instant::now();
+        for (b0, b1) in d0.chunks(64).zip(d1.chunks(64)) {
+            parpar_hasher::md5_block_asm_bench(&mut s0, b0);
+            parpar_hasher::md5_block_asm_bench(&mut s1, b1);
+        }
+        let s = t.elapsed().as_secs_f64();
+        eprintln!("MD5x2asm 2x1GiB: {s:.2}s -> {:.2} GB/s st={:08x?}", 2.0 / s, s0);
+    }
+}
+
+#[test]
+#[ignore]
 fn lane_prod_bench() {
     let gib = 1usize << 31;
     let chunk = vec![0xabu8; 4 << 20];
