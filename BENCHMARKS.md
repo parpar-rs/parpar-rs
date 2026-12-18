@@ -39,10 +39,10 @@ verify/repair implementation; built from source on each machine).
 | Broadwell | x86-64 | 2x Intel Xeon E5-2680 v4, 2.40GHz | 28C/56T | AVX2 | Shuffle (AVX2) | 0.6.0 |
 | Neoverse-N1 | aarch64 | Ampere Neoverse-N1 | 12 | NEON, PMULL | CLMul (NEON) | 0.4.6 |
 | Zen 3 | x86-64 | Ryzen 7 5800X | 8C/16T | AVX2, VAES, VPCLMULQDQ | Shuffle (AVX2) | 0.6.0 |
-| Zen 4 | x86-64 | EPYC Genoa | 8 vCPU | GFNI, AVX-512, VBMI | Affine (GFNI+AVX512) | 0.6.0 |
-| Zen 5 | x86-64 | Ryzen 9 9950X | 4 vCPU | GFNI, AVX-512, VBMI | Affine (GFNI+AVX512) | 0.6.0 |
-| Apple M4 | aarch64 | Apple M4 (Docker Desktop VM) | 8 vCPU | NEON, PMULL, SHA3 | CLMul (SHA3) | 0.6.0 |
-| Apple M3 | aarch64 | Apple M3 (Docker Desktop VM) | 11 vCPU | NEON, PMULL, SHA3 | CLMul (SHA3) | 0.6.0 |
+| Zen 4 | x86-64 | EPYC Genoa | 8 CPU | GFNI, AVX-512, VBMI | Affine (GFNI+AVX512) | 0.6.0 |
+| Zen 5 | x86-64 | Ryzen 9 9950X | 4 CPU | GFNI, AVX-512, VBMI | Affine (GFNI+AVX512) | 0.6.0 |
+| Apple M4 | aarch64 | Apple M4 (Docker Desktop VM) | 8 CPU | NEON, PMULL, SHA3 | CLMul (SHA3) | 0.6.0 |
+| Apple M3 | aarch64 | Apple M3 (Docker Desktop VM) | 11 CPU | NEON, PMULL, SHA3 | CLMul (SHA3) | 0.6.0 |
 
 Comparability notes:
 
