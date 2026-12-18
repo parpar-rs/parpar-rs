@@ -2526,8 +2526,8 @@ macro_rules! md5_avx512_schedule {
         $rx!(0x96, $c, $d, $a, $b, 3, 0xd4ef3085u32, 16);
         $rx!(0x96, $b, $c, $d, $a, 6, 0x04881d05u32, 23);
         $rx!(0x96, $a, $b, $c, $d, 9, 0xd9d4d039u32, 4);
-        $rx!(0x96, $d, $a, $b, $c, 12, 0x1fa27cf8u32, 11);
-        $rx!(0x96, $c, $d, $a, $b, 15, 0xe6db99e5u32, 16);
+        $rx!(0x96, $d, $a, $b, $c, 12, 0xe6db99e5u32, 11);
+        $rx!(0x96, $c, $d, $a, $b, 15, 0x1fa27cf8u32, 16);
         $rx!(0x96, $b, $c, $d, $a, 2, 0xc4ac5665u32, 23);
         // round 3 (I), s = 6,10,15,21
         $rx!(0x63, $a, $b, $c, $d, 0, 0xf4292244u32, 6);
@@ -2602,8 +2602,8 @@ macro_rules! md5_avx512_schedule2 {
         $rx!(0x96, $c, $d, $a, $b, $y, $z, $w, $x, 3, 0xd4ef3085u32, 16);
         $rx!(0x96, $b, $c, $d, $a, $x, $y, $z, $w, 6, 0x04881d05u32, 23);
         $rx!(0x96, $a, $b, $c, $d, $w, $x, $y, $z, 9, 0xd9d4d039u32, 4);
-        $rx!(0x96, $d, $a, $b, $c, $z, $w, $x, $y, 12, 0x1fa27cf8u32, 11);
-        $rx!(0x96, $c, $d, $a, $b, $y, $z, $w, $x, 15, 0xe6db99e5u32, 16);
+        $rx!(0x96, $d, $a, $b, $c, $z, $w, $x, $y, 12, 0xe6db99e5u32, 11);
+        $rx!(0x96, $c, $d, $a, $b, $y, $z, $w, $x, 15, 0x1fa27cf8u32, 16);
         $rx!(0x96, $b, $c, $d, $a, $x, $y, $z, $w, 2, 0xc4ac5665u32, 23);
         $rx!(0x63, $a, $b, $c, $d, $w, $x, $y, $z, 0, 0xf4292244u32, 6);
         $rx!(0x63, $d, $a, $b, $c, $z, $w, $x, $y, 7, 0x432aff97u32, 10);
