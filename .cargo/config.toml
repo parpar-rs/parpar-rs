@@ -19,6 +19,12 @@ runner = ["/tmp/qemu-user/root/usr/bin/qemu-riscv64", "-cpu", "rv64,v=true", "-L
 [target.x86_64-unknown-linux-musl]
 linker = "rust-lld"
 
+# Static CRT on windows so the shipped binaries run on a clean Windows
+# install without the VC++ redistributable (fixes 0xC0000135
+# STATUS_DLL_NOT_FOUND on machines without vcruntime140.dll).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
+
 # qemu-x86_64 can emulate ISA extensions the host lacks; AVX512/GFNI are NOT
 # supported by QEMU TCG (even v11), so no runner is set here - native tests
 # dispatch on hardware features only.
