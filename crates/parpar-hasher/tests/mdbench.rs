@@ -13,6 +13,37 @@ fn mdbench() {
 
 #[test]
 #[ignore]
+fn x1_serial_bench() {
+    // pure single-chain serial MD5 (file lane alone) - the floor for
+    // single-file input hashing
+    let data = vec![0xabu8; 1 << 30];
+    let t = std::time::Instant::now();
+    let mut ctx = parpar_hasher::FileMd5Ctx::new();
+    ctx.update(&data);
+    let d = ctx.finish();
+    let s = t.elapsed().as_secs_f64();
+    eprintln!("MD5x1 1GiB: {s:.2}s -> {:.2} GB/s (digest {:02x?})", 1.0 / s, &d[..4]);
+}
+
+#[test]
+#[ignore]
+fn asm_block_bench() {
+    // dead-code asm port: worth re-measuring on wide OoO cores (M4)
+    #[cfg(target_arch = "aarch64")]
+    {
+        let data = vec![0xabu8; 1 << 30];
+        let mut st = [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476];
+        let t = std::time::Instant::now();
+        for blk in data.chunks(64) {
+            parpar_hasher::md5_block_asm_bench(&mut st, blk);
+        }
+        let s = t.elapsed().as_secs_f64();
+        eprintln!("MD5asm 1GiB: {s:.2}s -> {:.2} GB/s", 1.0 / s);
+    }
+}
+
+#[test]
+#[ignore]
 fn lane_prod_bench() {
     let gib = 1usize << 31;
     let chunk = vec![0xabu8; 4 << 20];
