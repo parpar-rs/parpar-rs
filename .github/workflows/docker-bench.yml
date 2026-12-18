@@ -7,6 +7,9 @@ on:
   push:
     branches: [master, exp/bench-matrix]
     tags: ['v*']
+    # the image contents only change when these do
+    paths: [Dockerfile.bench, scripts/bench.py, crates/**, .cargo/**,
+            Cargo.toml, Cargo.lock, .github/workflows/docker-bench.yml]
   workflow_dispatch:
 
 permissions:
