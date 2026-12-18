@@ -1449,7 +1449,10 @@ impl Md5X2 {
     pub fn update_block(&mut self, block_data: &[u8], file_data: &[u8]) {
         #[cfg(target_arch = "x86_64")]
         unsafe {
-            // same kernel the C++ build uses: two-lane scalar in inline asm
+            // same kernel the C++ build uses: two-lane scalar in inline asm.
+            // AVX-512VL kernels were measured SLOWER here (Zen4: 77ns vs
+            // 57ns/block): the vector round chain is 4c/step while the
+            // GPR side interleaves two independent ~3.5c chains.
             if x86_use_bmi1() {
                 return md5_block_x2_asm_bmi1(
                     self.state.as_mut_ptr(),
@@ -2440,6 +2443,159 @@ md5_block_x1_impl!(
     md5_ri4_bmi1_x1,
     md5_ri4_last_bmi1_x1
 );
+
+/// The 64-step schedule: (ternlog imm, accumulator rotation a,b,c,d,
+/// message index, K constant, rotate count).
+/// f: F=0xD8 G=0xAC H=0x96 I=0x63 for operands (d,c,b).
+#[cfg(target_arch = "x86_64")]
+macro_rules! md5_avx512_schedule {
+    ($rx:ident, $m:ident, $a:ident, $b:ident, $c:ident, $d:ident) => {
+        $rx!(0, 0xD8, $a, $b, $c, $d, 0, 0xd76aa478u32, 7);
+        $rx!(1, 0xD8, $d, $a, $b, $c, 1, 0xe8c7b756u32, 12);
+        $rx!(2, 0xD8, $c, $d, $a, $b, 2, 0x242070dbu32, 17);
+        $rx!(3, 0xD8, $b, $c, $d, $a, 3, 0xc1bdceeeu32, 22);
+        $rx!(4, 0xD8, $a, $b, $c, $d, 4, 0xf57c0fafu32, 7);
+        $rx!(5, 0xD8, $d, $a, $b, $c, 5, 0x4787c62au32, 12);
+        $rx!(6, 0xD8, $c, $d, $a, $b, 6, 0xa8304613u32, 17);
+        $rx!(7, 0xD8, $b, $c, $d, $a, 7, 0xfd469501u32, 22);
+        $rx!(8, 0xD8, $a, $b, $c, $d, 8, 0x698098d8u32, 7);
+        $rx!(9, 0xD8, $d, $a, $b, $c, 9, 0x8b44f7afu32, 12);
+        $rx!(10, 0xD8, $c, $d, $a, $b, 10, 0xffff5bb1u32, 17);
+        $rx!(11, 0xD8, $b, $c, $d, $a, 11, 0x895cd7beu32, 22);
+        $rx!(12, 0xD8, $a, $b, $c, $d, 12, 0x6b901122u32, 7);
+        $rx!(13, 0xD8, $d, $a, $b, $c, 13, 0xfd987193u32, 12);
+        $rx!(14, 0xD8, $c, $d, $a, $b, 14, 0xa679438eu32, 17);
+        $rx!(15, 0xD8, $b, $c, $d, $a, 15, 0x49b40821u32, 22);
+        $rx!(16, 0xAC, $a, $b, $c, $d, 1, 0xf61e2562u32, 5);
+        $rx!(17, 0xAC, $d, $a, $b, $c, 6, 0xc040b340u32, 9);
+        $rx!(18, 0xAC, $c, $d, $a, $b, 11, 0x265e5a51u32, 14);
+        $rx!(19, 0xAC, $b, $c, $d, $a, 0, 0xe9b6c7aau32, 20);
+        $rx!(20, 0xAC, $a, $b, $c, $d, 5, 0xd62f105du32, 5);
+        $rx!(21, 0xAC, $d, $a, $b, $c, 10, 0x02441453u32, 9);
+        $rx!(22, 0xAC, $c, $d, $a, $b, 15, 0xd8a1e681u32, 14);
+        $rx!(23, 0xAC, $b, $c, $d, $a, 4, 0xe7d3fbc8u32, 20);
+        $rx!(24, 0xAC, $a, $b, $c, $d, 9, 0x21e1cde6u32, 5);
+        $rx!(25, 0xAC, $d, $a, $b, $c, 14, 0xc33707d6u32, 9);
+        $rx!(26, 0xAC, $c, $d, $a, $b, 3, 0xf4d50d87u32, 14);
+        $rx!(27, 0xAC, $b, $c, $d, $a, 8, 0x455a14edu32, 20);
+        $rx!(28, 0xAC, $a, $b, $c, $d, 13, 0xa9e3e905u32, 5);
+        $rx!(29, 0xAC, $d, $a, $b, $c, 2, 0xfcefa3f8u32, 9);
+        $rx!(30, 0xAC, $c, $d, $a, $b, 7, 0x676f02d9u32, 14);
+        $rx!(31, 0xAC, $b, $c, $d, $a, 12, 0x8d2a4c8au32, 20);
+        $rx!(32, 0x96, $a, $b, $c, $d, 5, 0xfffa3942u32, 4);
+        $rx!(33, 0x96, $d, $a, $b, $c, 8, 0x8771f681u32, 11);
+        $rx!(34, 0x96, $c, $d, $a, $b, 11, 0x6d9d6122u32, 16);
+        $rx!(35, 0x96, $b, $c, $d, $a, 14, 0xfde5380cu32, 23);
+        $rx!(36, 0x96, $a, $b, $c, $d, 1, 0xa4beea44u32, 4);
+        $rx!(37, 0x96, $d, $a, $b, $c, 4, 0x4bdecfa9u32, 11);
+        $rx!(38, 0x96, $c, $d, $a, $b, 7, 0xf6bb4b60u32, 16);
+        $rx!(39, 0x96, $b, $c, $d, $a, 10, 0xbebfbc70u32, 23);
+        $rx!(40, 0x96, $a, $b, $c, $d, 13, 0x289b7ec6u32, 4);
+        $rx!(41, 0x96, $d, $a, $b, $c, 0, 0xeaa127fau32, 11);
+        $rx!(42, 0x96, $c, $d, $a, $b, 3, 0xd4ef3085u32, 16);
+        $rx!(43, 0x96, $b, $c, $d, $a, 6, 0x04881d05u32, 23);
+        $rx!(44, 0x96, $a, $b, $c, $d, 9, 0xd9d4d039u32, 4);
+        $rx!(45, 0x96, $d, $a, $b, $c, 12, 0xe6db99e5u32, 11);
+        $rx!(46, 0x96, $c, $d, $a, $b, 15, 0x1fa27cf8u32, 16);
+        $rx!(47, 0x96, $b, $c, $d, $a, 2, 0xc4ac5665u32, 23);
+        $rx!(48, 0x63, $a, $b, $c, $d, 0, 0xf4292244u32, 6);
+        $rx!(49, 0x63, $d, $a, $b, $c, 7, 0x432aff97u32, 10);
+        $rx!(50, 0x63, $c, $d, $a, $b, 14, 0xab9423a7u32, 15);
+        $rx!(51, 0x63, $b, $c, $d, $a, 5, 0xfc93a039u32, 21);
+        $rx!(52, 0x63, $a, $b, $c, $d, 12, 0x655b59c3u32, 6);
+        $rx!(53, 0x63, $d, $a, $b, $c, 3, 0x8f0ccc92u32, 10);
+        $rx!(54, 0x63, $c, $d, $a, $b, 10, 0xffeff47du32, 15);
+        $rx!(55, 0x63, $b, $c, $d, $a, 1, 0x85845dd1u32, 21);
+        $rx!(56, 0x63, $a, $b, $c, $d, 8, 0x6fa87e4fu32, 6);
+        $rx!(57, 0x63, $d, $a, $b, $c, 15, 0xfe2ce6e0u32, 10);
+        $rx!(58, 0x63, $c, $d, $a, $b, 6, 0xa3014314u32, 15);
+        $rx!(59, 0x63, $b, $c, $d, $a, 13, 0x4e0811a1u32, 21);
+        $rx!(60, 0x63, $a, $b, $c, $d, 4, 0xf7537e82u32, 6);
+        $rx!(61, 0x63, $d, $a, $b, $c, 11, 0xbd3af235u32, 10);
+        $rx!(62, 0x63, $c, $d, $a, $b, 2, 0x2ad7d2bbu32, 15);
+        $rx!(63, 0x63, $b, $c, $d, $a, 9, 0xeb86d391u32, 21);
+    };
+}
+/// Dual-chain variant of md5_avx512_schedule: invokes $rx with both
+/// chains' vars ($a..$d for chain A, $w..$z for chain B) so the callee
+/// interleaves two independent MD5 states in one instruction stream
+/// (MD5Multi2-style ILP).
+#[cfg(target_arch = "x86_64")]
+macro_rules! md5_avx512_schedule2 {
+    ($rx:ident, $m:ident, $n:ident,
+     $a:ident, $b:ident, $c:ident, $d:ident,
+     $w:ident, $x:ident, $y:ident, $z:ident) => {
+        $rx!(0, 0xD8, $a, $b, $c, $d, $w, $x, $y, $z, 0, 0xd76aa478u32, 7);
+        $rx!(1, 0xD8, $d, $a, $b, $c, $z, $w, $x, $y, 1, 0xe8c7b756u32, 12);
+        $rx!(2, 0xD8, $c, $d, $a, $b, $y, $z, $w, $x, 2, 0x242070dbu32, 17);
+        $rx!(3, 0xD8, $b, $c, $d, $a, $x, $y, $z, $w, 3, 0xc1bdceeeu32, 22);
+        $rx!(4, 0xD8, $a, $b, $c, $d, $w, $x, $y, $z, 4, 0xf57c0fafu32, 7);
+        $rx!(5, 0xD8, $d, $a, $b, $c, $z, $w, $x, $y, 5, 0x4787c62au32, 12);
+        $rx!(6, 0xD8, $c, $d, $a, $b, $y, $z, $w, $x, 6, 0xa8304613u32, 17);
+        $rx!(7, 0xD8, $b, $c, $d, $a, $x, $y, $z, $w, 7, 0xfd469501u32, 22);
+        $rx!(8, 0xD8, $a, $b, $c, $d, $w, $x, $y, $z, 8, 0x698098d8u32, 7);
+        $rx!(9, 0xD8, $d, $a, $b, $c, $z, $w, $x, $y, 9, 0x8b44f7afu32, 12);
+        $rx!(10, 0xD8, $c, $d, $a, $b, $y, $z, $w, $x, 10, 0xffff5bb1u32, 17);
+        $rx!(11, 0xD8, $b, $c, $d, $a, $x, $y, $z, $w, 11, 0x895cd7beu32, 22);
+        $rx!(12, 0xD8, $a, $b, $c, $d, $w, $x, $y, $z, 12, 0x6b901122u32, 7);
+        $rx!(13, 0xD8, $d, $a, $b, $c, $z, $w, $x, $y, 13, 0xfd987193u32, 12);
+        $rx!(14, 0xD8, $c, $d, $a, $b, $y, $z, $w, $x, 14, 0xa679438eu32, 17);
+        $rx!(15, 0xD8, $b, $c, $d, $a, $x, $y, $z, $w, 15, 0x49b40821u32, 22);
+        $rx!(16, 0xAC, $a, $b, $c, $d, $w, $x, $y, $z, 1, 0xf61e2562u32, 5);
+        $rx!(17, 0xAC, $d, $a, $b, $c, $z, $w, $x, $y, 6, 0xc040b340u32, 9);
+        $rx!(18, 0xAC, $c, $d, $a, $b, $y, $z, $w, $x, 11, 0x265e5a51u32, 14);
+        $rx!(19, 0xAC, $b, $c, $d, $a, $x, $y, $z, $w, 0, 0xe9b6c7aau32, 20);
+        $rx!(20, 0xAC, $a, $b, $c, $d, $w, $x, $y, $z, 5, 0xd62f105du32, 5);
+        $rx!(21, 0xAC, $d, $a, $b, $c, $z, $w, $x, $y, 10, 0x02441453u32, 9);
+        $rx!(22, 0xAC, $c, $d, $a, $b, $y, $z, $w, $x, 15, 0xd8a1e681u32, 14);
+        $rx!(23, 0xAC, $b, $c, $d, $a, $x, $y, $z, $w, 4, 0xe7d3fbc8u32, 20);
+        $rx!(24, 0xAC, $a, $b, $c, $d, $w, $x, $y, $z, 9, 0x21e1cde6u32, 5);
+        $rx!(25, 0xAC, $d, $a, $b, $c, $z, $w, $x, $y, 14, 0xc33707d6u32, 9);
+        $rx!(26, 0xAC, $c, $d, $a, $b, $y, $z, $w, $x, 3, 0xf4d50d87u32, 14);
+        $rx!(27, 0xAC, $b, $c, $d, $a, $x, $y, $z, $w, 8, 0x455a14edu32, 20);
+        $rx!(28, 0xAC, $a, $b, $c, $d, $w, $x, $y, $z, 13, 0xa9e3e905u32, 5);
+        $rx!(29, 0xAC, $d, $a, $b, $c, $z, $w, $x, $y, 2, 0xfcefa3f8u32, 9);
+        $rx!(30, 0xAC, $c, $d, $a, $b, $y, $z, $w, $x, 7, 0x676f02d9u32, 14);
+        $rx!(31, 0xAC, $b, $c, $d, $a, $x, $y, $z, $w, 12, 0x8d2a4c8au32, 20);
+        $rx!(32, 0x96, $a, $b, $c, $d, $w, $x, $y, $z, 5, 0xfffa3942u32, 4);
+        $rx!(33, 0x96, $d, $a, $b, $c, $z, $w, $x, $y, 8, 0x8771f681u32, 11);
+        $rx!(34, 0x96, $c, $d, $a, $b, $y, $z, $w, $x, 11, 0x6d9d6122u32, 16);
+        $rx!(35, 0x96, $b, $c, $d, $a, $x, $y, $z, $w, 14, 0xfde5380cu32, 23);
+        $rx!(36, 0x96, $a, $b, $c, $d, $w, $x, $y, $z, 1, 0xa4beea44u32, 4);
+        $rx!(37, 0x96, $d, $a, $b, $c, $z, $w, $x, $y, 4, 0x4bdecfa9u32, 11);
+        $rx!(38, 0x96, $c, $d, $a, $b, $y, $z, $w, $x, 7, 0xf6bb4b60u32, 16);
+        $rx!(39, 0x96, $b, $c, $d, $a, $x, $y, $z, $w, 10, 0xbebfbc70u32, 23);
+        $rx!(40, 0x96, $a, $b, $c, $d, $w, $x, $y, $z, 13, 0x289b7ec6u32, 4);
+        $rx!(41, 0x96, $d, $a, $b, $c, $z, $w, $x, $y, 0, 0xeaa127fau32, 11);
+        $rx!(42, 0x96, $c, $d, $a, $b, $y, $z, $w, $x, 3, 0xd4ef3085u32, 16);
+        $rx!(43, 0x96, $b, $c, $d, $a, $x, $y, $z, $w, 6, 0x04881d05u32, 23);
+        $rx!(44, 0x96, $a, $b, $c, $d, $w, $x, $y, $z, 9, 0xd9d4d039u32, 4);
+        $rx!(45, 0x96, $d, $a, $b, $c, $z, $w, $x, $y, 12, 0xe6db99e5u32, 11);
+        $rx!(46, 0x96, $c, $d, $a, $b, $y, $z, $w, $x, 15, 0x1fa27cf8u32, 16);
+        $rx!(47, 0x96, $b, $c, $d, $a, $x, $y, $z, $w, 2, 0xc4ac5665u32, 23);
+        $rx!(48, 0x63, $a, $b, $c, $d, $w, $x, $y, $z, 0, 0xf4292244u32, 6);
+        $rx!(49, 0x63, $d, $a, $b, $c, $z, $w, $x, $y, 7, 0x432aff97u32, 10);
+        $rx!(50, 0x63, $c, $d, $a, $b, $y, $z, $w, $x, 14, 0xab9423a7u32, 15);
+        $rx!(51, 0x63, $b, $c, $d, $a, $x, $y, $z, $w, 5, 0xfc93a039u32, 21);
+        $rx!(52, 0x63, $a, $b, $c, $d, $w, $x, $y, $z, 12, 0x655b59c3u32, 6);
+        $rx!(53, 0x63, $d, $a, $b, $c, $z, $w, $x, $y, 3, 0x8f0ccc92u32, 10);
+        $rx!(54, 0x63, $c, $d, $a, $b, $y, $z, $w, $x, 10, 0xffeff47du32, 15);
+        $rx!(55, 0x63, $b, $c, $d, $a, $x, $y, $z, $w, 1, 0x85845dd1u32, 21);
+        $rx!(56, 0x63, $a, $b, $c, $d, $w, $x, $y, $z, 8, 0x6fa87e4fu32, 6);
+        $rx!(57, 0x63, $d, $a, $b, $c, $z, $w, $x, $y, 15, 0xfe2ce6e0u32, 10);
+        $rx!(58, 0x63, $c, $d, $a, $b, $y, $z, $w, $x, 6, 0xa3014314u32, 15);
+        $rx!(59, 0x63, $b, $c, $d, $a, $x, $y, $z, $w, 13, 0x4e0811a1u32, 21);
+        $rx!(60, 0x63, $a, $b, $c, $d, $w, $x, $y, $z, 4, 0xf7537e82u32, 6);
+        $rx!(61, 0x63, $d, $a, $b, $c, $z, $w, $x, $y, 11, 0xbd3af235u32, 10);
+        $rx!(62, 0x63, $c, $d, $a, $b, $y, $z, $w, $x, 2, 0x2ad7d2bbu32, 15);
+        $rx!(63, 0x63, $b, $c, $d, $a, $x, $y, $z, $w, 9, 0xeb86d391u32, 21);
+    };
+}
+
+#[cfg(target_arch = "x86_64")]
+pub(crate) use md5_avx512_schedule;
+#[cfg(target_arch = "x86_64")]
+pub(crate) use md5_avx512_schedule2;
 
 #[cfg(test)]
 mod x2_tests {

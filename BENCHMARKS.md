@@ -55,8 +55,10 @@ Comparability notes:
 - The Apple rows run inside a linuxkit VM on the host's macOS Docker
   Desktop (the benchbox setup below): cpu-side kernel work is native
   aarch64, but the memory hierarchy is virtualized - absolute numbers
-  are lower than bare-metal M-series would produce. The M3 and M4 bench
-  boxes were contributed by
+  are lower than bare-metal M-series would produce. The M3 and M4
+  bench boxes, and the Zen 4 (Ryzen 9 7950X3D) box used for the
+  AVX-512 MD5 measurements in the negative results below, were
+  contributed by
   [@nolombic](https://github.com/nolombic) - thanks!
 - The Broadwell host runs co-resident VMs; cpu-s figures there are
   inflated by spin-wait contention for both implementations equally.
@@ -427,3 +429,35 @@ not re-investigated:
   thread costs ~20% crew cpu on Zen 4 - the hardware prefetcher does
   better on its own. Disabled by default (`PARPAR_CTRL_PREFETCH=1`
   re-enables).
+- **AVX-512 x2/x1 serial MD5 (Zen 4, Zen 5)**: porting the
+  reference's `md5-avx512-asm.h` (vpternlogd + vprold rounds, K
+  folded via in-register delta constants over 4 message registers)
+  reached the intended 4-op/step dependency chain but measured
+  77ns/block vs the GPR two-lane asm's 57ns on a 7950X3D; the x1
+  variant was 75 vs 55ns. The vector chain is 4c/step while the GPR
+  side interleaves two independent ~3.5c/step chains, and the feed
+  path only ever has two streams - not enough lanes for the vector
+  unit. Re-measured end-to-end on a 9950X: lane-worker 1.35s vs
+  1.00s for the GPR x2 on the same 1GiB input - the vector loss
+  *grows* on Zen 5, so the GPR dispatch is confirmed on both cores.
+  An intrinsic variant with a precomputed per-step `m+k` table got
+  the same 4-op chain but paid ~160 uops/block rebuilding the
+  table. Serial dispatch stays on the GPR kernel.
+- **Splitting the two serial MD5 lanes across threads (single-file
+  create)**: putting the file MD5 on the producer thread and the
+  per-slice lane0 states on the lane worker measured feed=1.15s vs
+  1.03s for one worker running the fused x2. The x2 already
+  interleaves both lanes into one instruction stream (~2.2GB/s
+  aggregate - the second lane costs only ~2ns/block over a lone
+  x1); two x1 threads reach only ~2.3GB/s, which cannot cover the
+  producer serialising pread+MD5 (~1.04s floor). A dedicated
+  file-MD5 thread fed via shared-buffer broadcast could in
+  principle approach ~0.95s (~8% on create-single), at real
+  plumbing cost - not implemented.
+- **AVX-512 MD5 multibuffer (the win that did land)**: unlike the
+  serial kernels, vector MD5 pays off where lanes are independent:
+  the 16-lane zmm multibuffer reaches ~6.0GB/s on Zen 4 and
+  ~6.3GB/s on Zen 5 vs ~4GB/s for the 8-lane (a dual-interleaved
+  32-lane variant adds nothing - already throughput-bound at 16).
+  Wired into `NativeHasherOutput` with greedy 32/16/8/4 group
+  packing for output-file and recovery hashing.

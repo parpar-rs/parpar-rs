@@ -587,7 +587,7 @@ pub enum LaneMode {
     Off,
     /// producer computes only the whole-file MD5
     FileOnly,
-    /// producer runs both MD5 lanes (x2) and ships per-slice lane0
+    /// lane worker runs both MD5 lanes (x2) and ships per-slice lane0
     /// chain states + the file digest; needs slice_size % 64 == 0
     States(u64),
 }
