@@ -1,0 +1,27 @@
+name: Security audit
+# cargo-audit against the checked-in Cargo.lock. The daily cron matters
+# as much as the push trigger: new advisories are published against
+# dependency versions that were clean when the lockfile was committed.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '27 4 * * *'
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      # install-action pulls a prebuilt cargo-audit binary (~seconds)
+      # instead of compiling it from source (~5 min)
+      - uses: taiki-e/install-action@cargo-audit
+      - run: cargo audit

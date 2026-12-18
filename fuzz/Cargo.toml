@@ -1,0 +1,40 @@
+[package]
+name = "parpar-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2021"
+
+[package.metadata]
+cargo-fuzz = true
+
+# own workspace root: cargo fuzz does not accept --manifest-path, so this
+# directory must build standalone from the enclosing workspace
+[workspace]
+
+[dependencies]
+libfuzzer-sys = "0.4"
+parpar = { path = "../crates/parpar" }
+
+[[bin]]
+name = "packet_scan"
+path = "fuzz_targets/packet_scan.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "load_set"
+path = "fuzz_targets/load_set.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "filename"
+path = "fuzz_targets/filename.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "numparse"
+path = "fuzz_targets/numparse.rs"
+test = false
+doc = false
