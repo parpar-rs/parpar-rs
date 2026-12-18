@@ -23,6 +23,12 @@ use md5::{digest_bytes, md5_final_block, Md5Ctx, Md5X2, MD5_BLOCKSIZE};
 /// finished digest on the HasherInput.
 pub use md5::Md5Ctx as FileMd5Ctx;
 
+/// Bench shim: process one 64B block through the asm MD5 port (aarch64 only).
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+pub fn md5_block_asm_bench(state: &mut [u32; 4], block: &[u8]) {
+    md5_aarch64::md5_block_asm(state, block);
+}
+
 /// Producer-side lane-split hasher: runs BOTH MD5 lanes on the read
 /// thread through the x2 kernel (~same cost as one lane via ILP). Per
 /// slice it emits the lane0 chain state at the boundary (before the
