@@ -675,8 +675,6 @@ impl<'a, C: GfCtx + Clone> GenDriver<'a, C> {
         }
 
         // sequential read path
-        let single_input =
-            self.gen.par2.files.iter().filter(|f| f.size > 0).count() == 1;
         let files: Vec<FileInfo> = self.gen.par2.files.iter().map(|f| reader_file(f)).collect();
         let mut reader = FileSeqReader::new(
             files,
@@ -688,18 +686,10 @@ impl<'a, C: GfCtx + Clone> GenDriver<'a, C> {
         // lane-split hashing: when the native input hasher is active the
         // reader computes the external lane(s) on the producer thread.
         // States mode (x2 on producer, per-slice lane0 states shipped)
-        // needs slice boundaries on 64B block edges. For a single input
-        // file the two serial lanes are split across the producer and
-        // lane-worker threads (StatesSplit) - one serial MD5 stream is
-        // the feed-path floor, and a lone x2 worker leaves half the
-        // achievable feed rate on the table.
+        // needs slice boundaries on 64B block edges.
         let lane_mode = if self.gen.par2.gen.ctx.lane_split_inhash() && first {
             if slice_size % 64 == 0 {
-                if single_input {
-                    LaneMode::StatesSplit(slice_size)
-                } else {
-                    LaneMode::States(slice_size)
-                }
+                LaneMode::States(slice_size)
             } else {
                 LaneMode::FileOnly
             }

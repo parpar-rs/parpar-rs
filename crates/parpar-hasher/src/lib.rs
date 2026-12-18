@@ -117,52 +117,6 @@ impl LaneProducer {
     }
 }
 
-/// Lane0-only variant of `LaneProducer` for the split-lane pipeline: the
-/// file MD5 runs on a different thread (the producer), so this only emits
-/// per-slice chain states. Same constraint: slice_size % 64 == 0.
-pub struct SliceStatesProducer {
-    ctx: FileMd5Ctx,
-    slice_size: u64,
-    slice_off: u64,
-    file_len: u64,
-}
-
-impl SliceStatesProducer {
-    pub fn new(slice_size: u64) -> Self {
-        debug_assert!(slice_size % MD5_BLOCKSIZE as u64 == 0);
-        SliceStatesProducer {
-            ctx: FileMd5Ctx::new(),
-            slice_size,
-            slice_off: 0,
-            file_len: 0,
-        }
-    }
-
-    pub fn update(&mut self, mut data: &[u8], states: &mut Vec<[u32; 4]>) {
-        self.file_len = self.file_len.wrapping_add(data.len() as u64);
-        while !data.is_empty() {
-            let take = ((self.slice_size - self.slice_off) as usize).min(data.len());
-            self.ctx.update(&data[..take]);
-            self.slice_off += take as u64;
-            data = &data[take..];
-            if self.slice_off == self.slice_size {
-                // slice boundary lands on a block edge: tmp_len == 0, so
-                // ctx.state is exactly the shipped chain state
-                states.push(self.ctx.state);
-                self.ctx = FileMd5Ctx::new();
-                self.slice_off = 0;
-            }
-        }
-    }
-
-    /// Emit the trailing partial slice's state; the file MD5 belongs to a
-    /// different thread, so there is nothing else to finalise here.
-    pub fn finish(&mut self, states: &mut Vec<[u32; 4]>) {
-        if self.file_len % self.slice_size != 0 {
-            states.push(self.ctx.state);
-        }
-    }
-}
 use parpar_backend::{BackendError, HasherInput, HasherOutput, Result};
 
 const HASH2X_BLOCK: usize = 0;
@@ -824,39 +778,6 @@ mod tests {
                 rec_ext.as_ref(),
                 "slice_size={slice}"
             );
-        }
-    }
-
-    /// StatesSplit mode: the lane0-only producer must emit the same chain
-    /// states LaneProducer would, while the file MD5 is supplied by the
-    /// producer thread's FileMd5Ctx
-    #[test]
-    fn split_producer_states_match_laneproducer() {
-        for &(slice, len) in &[(128u64, 10000usize), (64, 4096), (256, 7777)] {
-            let data: Vec<u8> = (0..len).map(|i| (i * 37 + 11) as u8).collect();
-            let mut lp = LaneProducer::new(slice);
-            let mut sp = SliceStatesProducer::new(slice);
-            let mut fc = FileMd5Ctx::new();
-            let (mut s_lp, mut s_sp) = (Vec::new(), Vec::new());
-            let mut off = 0usize;
-            for feed in [777usize, 64, 1, 4096, 19, 128] {
-                let end = (off + feed).min(len);
-                if end > off {
-                    lp.update(&data[off..end], &mut s_lp);
-                    sp.update(&data[off..end], &mut s_sp);
-                    fc.update(&data[off..end]);
-                    off = end;
-                }
-            }
-            if off < len {
-                lp.update(&data[off..], &mut s_lp);
-                sp.update(&data[off..], &mut s_sp);
-                fc.update(&data[off..]);
-            }
-            let want_md5 = lp.finish(&mut s_lp);
-            sp.finish(&mut s_sp);
-            assert_eq!(s_lp, s_sp, "slice_size={slice} len={len}");
-            assert_eq!(fc.finish(), want_md5);
         }
     }
 
