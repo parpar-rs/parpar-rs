@@ -16,7 +16,7 @@ jobs:
       matrix:
         include:
           - { os: macos-14,         label: apple-silicon }
-          - { os: macos-13,         label: intel-mac }
+          - { os: macos-15-intel,   label: intel-mac }
           - { os: ubuntu-24.04-arm, label: azure-arm }
           - { os: ubuntu-latest,    label: azure-x64 }
           - { os: windows-latest,   label: windows-x64 }
