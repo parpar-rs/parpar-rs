@@ -2,7 +2,7 @@
 Hash: SHA512
 
 Codename: trixie
-Date: Fri, 18 Dec 2026 23:00:53 UTC
+Date: Fri, 18 Dec 2026 23:00:55 UTC
 Architectures: amd64 arm64
 Components: main
 Description: smeinecke/parpar-rs
@@ -29,17 +29,17 @@ SHA256:
  48bdb7e7b637f1744a9fe2e640f4bbe65dd432091afa954a4f9db52e00dc0337 69 main/binary-arm64/Release
 -----BEGIN PGP SIGNATURE-----
 
-iQIzBAEBCgAdFiEEDFFbHJcTQ/ucxRxAp/sad7OSwO8FAmsluyUACgkQp/sad7OS
-wO+MsA/+KNwH5VycdrTTjpiCCOIM7m2SQbMbD1pr/KjQEekOzqUaOS3wNTtcQdQF
-bqIb1vJq8rkkgPs/eraS9cNCuTgbMOC9FCusZtlQpPkqJLXO7HX328r0p8lR/anj
-pymkrfHrtb40mK3iTecg4KU5uUoabPJg24KisrhPRCHV1zodfIgpDpCCwiAwLIGr
-+nIt68rSKXsqqFbpPkfXjmRV84Oq0/CRMcPb1c1pE0/qG1n3CZ+OlPVtAd+I+Ojf
-LjnQgzxNg4qZzoPBxU7Usslwd7tgi5Eb5tq6e6iMCO+TxYQEyFxfJ9e+GnjyTzzi
-PG1wuJ1GU+uLJhGyEXIuKh7Wa4Ci5+cgJtK28wE7cbFBSDnvDb0wgtq6T5wYDzm5
-sILLgZWUrHTYcaUx+KSVTlkVRaqPMjMzz9oPafyyy5GsjRozDzoky2zXPRtMX1CU
-I1Fcc5Im6Spjj3qrfLlUy5KmrOD+oR8zUAhcEGNZ1OFl91XOVxSCsw8dKZz621tN
-WelKw1xt6/QyVl7c2jClFhSguz7CDDxuV9RXN+GV5VjYpq9D3vxILa7ml8QWHzkY
-Y3F1BGJA6MMQB6aB8CY1ArT259LDlnvcS/eXcawtPm6V6bwxVPI+7M0K0se1y9dY
-RKqCtuN0yu95hg0y1RWvs1e2PlOHKw1YlsgDcpBt7RecgZFZjZ0=
-=brzy
+iQIzBAEBCgAdFiEEDFFbHJcTQ/ucxRxAp/sad7OSwO8FAmsluycACgkQp/sad7OS
+wO9jPw/+L39diMKR7kXtV/VUwQd6HgbbS8sEwiNHniAsJ5nslK5thcSIPrT5iAAs
+b9clbJRodHDNy45amOgoOG2E1efBuEHdWv/xPHXgTiosSNjo4R188AygBmircGgk
+qNnPjzMAZ08LH5gdkzW4/hlGC6vtpCOduAxkCnmpydpMxMIAP/vEsppvAjAAyriJ
+X9v+R+aZ+2Saeus2qaQj7R6uQgyafyfhaLb5dDNoup+LPMt/OfJoHaGeOLpF37SR
+nKfb8U9q8agTkY4rvJSFsMvl0pC+VeRBk5CzqyxzGsLZjqcwnG6sZF905tvn7pgf
+kFJNQop1pck5UVv9rZp03BXOUZxG1XypCh+jIbZiSxs06UmpeaSGJ6rbegzBRPNt
+E/re0vMoMiBaVk0oLo2vzq786rSPwoxxaLQS1FX3fsVlVVeD7uYHOn8lcAFVabRu
+DpoWt6kfzAOFxAIFcEYa5fWeXhcqW2S6Fu5x0Cee9gbVoNyzGDD3YdrFK5TvbHMw
+RDgtfKzriueFAvvmQqQXieQxXBduhQUkaSaDbmPXE5aoteyH42CAeY1nvap47zBj
+6Y4pKzwTTMIg8CKsNuP8vw7sFpKCdfN2bx/qEDblS9caebYVnpJuyOX8z8MLCuYQ
+rMxqu+6YZyaa84LHPrn7BAJixj12y9MeWlSQ3PV/6DimwIFHI4k=
+=2Xc9
 -----END PGP SIGNATURE-----
