@@ -1,6 +1,6 @@
 [package]
 name = "parpar"
-version = "0.8.2"
+version = "0.8.3"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -14,10 +14,10 @@ default-run = "parpar"
 [dependencies]
 libc = "0.2.191"
 md-5 = "0.11.0"
-parpar-backend = { version = "0.8.2", path = "../parpar-backend" }
-parpar-gf16 = { version = "0.8.2", path = "../parpar-gf16" }
-parpar-ocl = { version = "0.8.2", path = "../parpar-ocl" }
-parpar-hasher = { version = "0.8.2", path = "../parpar-hasher" }
+parpar-backend = { version = "0.8.3", path = "../parpar-backend" }
+parpar-gf16 = { version = "0.8.3", path = "../parpar-gf16" }
+parpar-ocl = { version = "0.8.3", path = "../parpar-ocl" }
+parpar-hasher = { version = "0.8.3", path = "../parpar-hasher" }
 serde_json = { version = "1.0.154", features = ["preserve_order", "float_roundtrip"] }
 memchr = "=2.8.4"
 mimalloc = "=0.1.52"
