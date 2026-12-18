@@ -55,8 +55,10 @@ Comparability notes:
 - The Apple rows run inside a linuxkit VM on the host's macOS Docker
   Desktop (the benchbox setup below): cpu-side kernel work is native
   aarch64, but the memory hierarchy is virtualized - absolute numbers
-  are lower than bare-metal M-series would produce. The M3 and M4 bench
-  boxes were contributed by
+  are lower than bare-metal M-series would produce. The M3 and M4
+  bench boxes, and the Zen 4 (Ryzen 9 7950X3D) box used for the
+  AVX-512 MD5 measurements in the negative results below, were
+  contributed by
   [@nolombic](https://github.com/nolombic) - thanks!
 - The Broadwell host runs co-resident VMs; cpu-s figures there are
   inflated by spin-wait contention for both implementations equally.
