@@ -1312,7 +1312,7 @@ impl Worker {
         let expanded_input = *EXPANDED_INPUT.get_or_init(|| {
             std::env::var("PARPAR_EXPANDED_INPUT")
                 .map(|v| v != "0")
-                .unwrap_or_else(crate::default_expanded_input)
+                .unwrap_or_else(|_| crate::default_expanded_input())
         });
         // packed path (C++ INTERLEAVE_INPUTS): for kernels that can read
         // block-interleaved staging, input k of each pack_width-input group
