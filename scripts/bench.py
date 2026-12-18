@@ -258,9 +258,11 @@ def main():
           [pp, "-s" + SLICE, "-r" + REDUNDANCY, "-o", "set"] + mflag +
           ["--"] + files, cmulti)
         if args.ref:
+            ref = [args.node, args.ref] if args.ref.endswith(".js") \
+                else [args.ref]
             t("create-multi-ref", rm_par2(cmulti),
-              [args.node, args.ref, "-s" + SLICE, "-r" + REDUNDANCY,
-               "-o", "ref", "--"] + files, cmulti)
+              ref + ["-s" + SLICE, "-r" + REDUNDANCY,
+                     "-o", "ref", "--"] + files, cmulti)
         if args.turbo:
             t("create-multi-turbo", rm_par2(cmulti),
               [args.turbo, "c", "-s1048576", "-r10", "-q", "-q", "--",
@@ -276,9 +278,11 @@ def main():
           [pp, "-s" + SLICE, "-r" + REDUNDANCY, "-o", "set"] + mflag +
           ["--", "single.bin"], csingle)
         if args.ref:
+            ref = [args.node, args.ref] if args.ref.endswith(".js") \
+                else [args.ref]
             t("create-single-ref", rm_par2(csingle),
-              [args.node, args.ref, "-s" + SLICE, "-r" + REDUNDANCY,
-               "-o", "ref", "--", "single.bin"], csingle)
+              ref + ["-s" + SLICE, "-r" + REDUNDANCY,
+                     "-o", "ref", "--", "single.bin"], csingle)
         if args.turbo:
             t("create-single-turbo", rm_par2(csingle),
               [args.turbo, "c", "-s1048576", "-r10", "-q", "-q", "--",
