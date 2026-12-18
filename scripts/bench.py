@@ -84,11 +84,17 @@ def sh(args, cwd=None, quiet=False):
 
 
 def timed(label, setup, cmd, cwd, tag, results, runs=3):
-    """Median-of-N (wall, cpu); setup() runs before each run."""
+    """Median-of-N (wall, cpu); setup() runs before each run.
+    A non-zero exit marks the run FAIL (unsupported --method, missing
+    binary) instead of recording a bogus near-zero time."""
     walls, cpus = [], []
     for _ in range(runs):
         setup()
-        _, w, c = sh(cmd, cwd=cwd, quiet=True)
+        rc, w, c = sh(cmd, cwd=cwd, quiet=True)
+        if rc != 0:
+            print(f"FAIL|{tag}|{label}|{rc}")
+            setup()
+            return
         walls.append(w)
         cpus.append(c)
     setup()
@@ -189,6 +195,11 @@ def main():
                     help="1 GiB dataset instead of 4 GiB")
     ap.add_argument("--no-build", action="store_true",
                     help="skip cargo build; use existing target/release bins")
+    ap.add_argument("--method", default=None,
+                    help="force a GF16 method name for the create runs "
+                         "(kernel sweeps; unsupported methods FAIL cleanly)")
+    ap.add_argument("--create-only", action="store_true",
+                    help="run only the create rows; skip verify/repair/scan")
     args = ap.parse_args()
 
     # ---- build ----
@@ -234,6 +245,7 @@ def main():
         tag = args.tag
         t = lambda label, setup, cmd, cwd: timed(label, setup, cmd, cwd,
                                                  tag, results)
+        mflag = ["--method", args.method] if args.method else []
 
         # ---------- create: multi ----------
         print("--- create", file=sys.stderr)
@@ -242,8 +254,8 @@ def main():
         os.makedirs(cmulti)
         copytree_files(os.path.join(data, "multi"), files, cmulti)
         t("create-multi-parpar", rm_par2(cmulti),
-          [pp, "-s" + SLICE, "-r" + REDUNDANCY, "-o", "set", "--"] + files,
-          cmulti)
+          [pp, "-s" + SLICE, "-r" + REDUNDANCY, "-o", "set"] + mflag +
+          ["--"] + files, cmulti)
         if args.ref:
             t("create-multi-ref", rm_par2(cmulti),
               [args.node, args.ref, "-s" + SLICE, "-r" + REDUNDANCY,
@@ -260,8 +272,8 @@ def main():
         os.makedirs(csingle)
         shutil.copy2(os.path.join(data, "single.bin"), csingle)
         t("create-single-parpar", rm_par2(csingle),
-          [pp, "-s" + SLICE, "-r" + REDUNDANCY, "-o", "set", "--",
-           "single.bin"], csingle)
+          [pp, "-s" + SLICE, "-r" + REDUNDANCY, "-o", "set"] + mflag +
+          ["--", "single.bin"], csingle)
         if args.ref:
             t("create-single-ref", rm_par2(csingle),
               [args.node, args.ref, "-s" + SLICE, "-r" + REDUNDANCY,
@@ -270,98 +282,101 @@ def main():
             t("create-single-turbo", rm_par2(csingle),
               [args.turbo, "c", "-s1048576", "-r10", "-q", "-q", "--",
                "turbo.par2", "single.bin"], csingle)
-        # leave a par2 set behind for verify
-        rm_par2(csingle)()
-        sh([pp, "-s" + SLICE, "-r" + REDUNDANCY, "-o", "single", "--",
-            "single.bin"], cwd=csingle, quiet=True)
+        if not args.create_only:
+            # leave a par2 set behind for verify
+            rm_par2(csingle)()
+            sh([pp, "-s" + SLICE, "-r" + REDUNDANCY, "-o", "single", "--",
+                "single.bin"], cwd=csingle, quiet=True)
 
-        # ---------- verify ----------
-        print("--- verify", file=sys.stderr)
-        t("verify-single-parpar", lambda: None,
-          [pp2, "v", "-q", "-q", "--", "single.par2"], csingle)
-        if args.turbo:
-            t("verify-single-turbo", lambda: None,
-              [args.turbo, "v", "-q", "-q", "--", "single.par2"], csingle)
-        shutil.rmtree(csingle)
+            # ---------- verify ----------
+            print("--- verify", file=sys.stderr)
+            t("verify-single-parpar", lambda: None,
+              [pp2, "v", "-q", "-q", "--", "single.par2"], csingle)
+            if args.turbo:
+                t("verify-single-turbo", lambda: None,
+                  [args.turbo, "v", "-q", "-q", "--", "single.par2"], csingle)
 
-        vmulti = os.path.join(workdir, "vmulti")
-        shutil.rmtree(vmulti, ignore_errors=True)
-        os.makedirs(vmulti)
-        copytree_files(os.path.join(data, "multi"), files, vmulti)
-        sh([pp, "-s" + SLICE, "-r" + REDUNDANCY, "-o", "set", "--"] + files,
-           cwd=vmulti, quiet=True)
-        t("verify-multi-parpar", lambda: None,
-          [pp2, "v", "-q", "-q", "--", "set.par2"], vmulti)
-        if args.turbo:
-            t("verify-multi-turbo", lambda: None,
-              [args.turbo, "v", "-q", "-q", "--", "set.par2"], vmulti)
+            vmulti = os.path.join(workdir, "vmulti")
+            shutil.rmtree(vmulti, ignore_errors=True)
+            os.makedirs(vmulti)
+            copytree_files(os.path.join(data, "multi"), files, vmulti)
+            sh([pp, "-s" + SLICE, "-r" + REDUNDANCY, "-o", "set", "--"] +
+               files, cwd=vmulti, quiet=True)
+            t("verify-multi-parpar", lambda: None,
+              [pp2, "v", "-q", "-q", "--", "set.par2"], vmulti)
+            if args.turbo:
+                t("verify-multi-turbo", lambda: None,
+                  [args.turbo, "v", "-q", "-q", "--", "set.par2"], vmulti)
 
-        # ---------- repair: 15 MiB overwritten mid-file ----------
-        print("--- repair", file=sys.stderr)
-        rtest = os.path.join(workdir, "rtest")
-        shutil.rmtree(rtest, ignore_errors=True)
-        os.makedirs(rtest)
-        copytree_files(os.path.join(data, "multi"), files, rtest)
-        copytree_files(vmulti,
-                       [f for f in os.listdir(vmulti) if f.endswith(".par2")],
-                       rtest)
-        shutil.rmtree(vmulti)
+            # ---------- repair: 15 MiB overwritten mid-file ----------
+            print("--- repair", file=sys.stderr)
+            rtest = os.path.join(workdir, "rtest")
+            shutil.rmtree(rtest, ignore_errors=True)
+            os.makedirs(rtest)
+            copytree_files(os.path.join(data, "multi"), files, rtest)
+            copytree_files(vmulti,
+                           [f for f in os.listdir(vmulti)
+                            if f.endswith(".par2")], rtest)
+            shutil.rmtree(vmulti)
 
-        def damage(d):
-            def _f():
-                victim = os.path.join(d, "file5.bin")
-                shutil.copy2(os.path.join(data, "multi", "file5.bin"), victim)
-                with open(victim, "r+b") as f:
-                    f.seek(40 * 1024 * 1024)
-                    f.write(os.urandom(15 * 1024 * 1024))
-            return _f
+            def damage(d):
+                def _f():
+                    victim = os.path.join(d, "file5.bin")
+                    shutil.copy2(os.path.join(data, "multi", "file5.bin"),
+                                 victim)
+                    with open(victim, "r+b") as f:
+                        f.seek(40 * 1024 * 1024)
+                        f.write(os.urandom(15 * 1024 * 1024))
+                return _f
 
-        t("repair-corrupt-parpar", damage(rtest),
-          [pp2, "r", "-q", "-q", "--", "set.par2"], rtest)
-        if args.turbo:
-            t("repair-corrupt-turbo", damage(rtest),
-              [args.turbo, "r", "-q", "-q", "--", "set.par2"], rtest)
+            t("repair-corrupt-parpar", damage(rtest),
+              [pp2, "r", "-q", "-q", "--", "set.par2"], rtest)
+            if args.turbo:
+                t("repair-corrupt-turbo", damage(rtest),
+                  [args.turbo, "r", "-q", "-q", "--", "set.par2"], rtest)
 
-        # ---------- scan: 7.5 MiB cut out mid-file (misaligns rest) ----------
-        print("--- scan", file=sys.stderr)
-        scan = os.path.join(workdir, "scan")
-        shutil.rmtree(scan, ignore_errors=True)
-        os.makedirs(scan)
-        copytree_files(os.path.join(data, "multi"), files, scan)
-        sh([pp, "-s" + SLICE, "-r" + REDUNDANCY, "-o", "set", "--"] + files,
-           cwd=scan, quiet=True)
+            # ------ scan: 7.5 MiB cut out mid-file (misaligns rest) ------
+            print("--- scan", file=sys.stderr)
+            scan = os.path.join(workdir, "scan")
+            shutil.rmtree(scan, ignore_errors=True)
+            os.makedirs(scan)
+            copytree_files(os.path.join(data, "multi"), files, scan)
+            sh([pp, "-s" + SLICE, "-r" + REDUNDANCY, "-o", "set", "--"] +
+               files, cwd=scan, quiet=True)
 
-        def misalign(d):
-            def _f():
-                victim = os.path.join(d, "file5.bin")
-                src = os.path.join(data, "multi", "file5.bin")
-                with open(src, "rb") as f:
-                    buf = f.read()
-                cut0 = 40 * 1024 * 1024
-                cut1 = 47 * 1024 * 1024 + 512 * 1024
-                with open(victim, "wb") as f:
-                    f.write(buf[:cut0] + buf[cut1:])
-            return _f
+            def misalign(d):
+                def _f():
+                    victim = os.path.join(d, "file5.bin")
+                    src = os.path.join(data, "multi", "file5.bin")
+                    with open(src, "rb") as f:
+                        buf = f.read()
+                    cut0 = 40 * 1024 * 1024
+                    cut1 = 47 * 1024 * 1024 + 512 * 1024
+                    with open(victim, "wb") as f:
+                        f.write(buf[:cut0] + buf[cut1:])
+                return _f
 
-        t("scan-misalign-parpar", misalign(scan),
-          [pp2, "r", "-q", "-q", "--", "set.par2"], scan)
-        if args.turbo:
-            t("scan-misalign-turbo", misalign(scan),
-              [args.turbo, "r", "-q", "-q", "--", "set.par2"], scan)
+            t("scan-misalign-parpar", misalign(scan),
+              [pp2, "r", "-q", "-q", "--", "set.par2"], scan)
+            if args.turbo:
+                t("scan-misalign-turbo", misalign(scan),
+                  [args.turbo, "r", "-q", "-q", "--", "set.par2"], scan)
 
-        # correctness spot-check: repair must restore file5 byte-identically
-        misalign(scan)()
-        sh([pp2, "r", "-q", "set.par2"], cwd=scan, quiet=True)
-        for n in files:
-            a = os.path.join(scan, n)
-            b = os.path.join(data, "multi", n)
-            same = os.path.isfile(a) and open(a, "rb").read() == \
-                open(b, "rb").read()
-            if not same:
-                print(f"WARNING: scan-repair output {n} not byte-identical",
-                      file=sys.stderr)
-        shutil.rmtree(rtest)
-        shutil.rmtree(scan)
+            # correctness: repair must restore file5 byte-identically
+            misalign(scan)()
+            sh([pp2, "r", "-q", "set.par2"], cwd=scan, quiet=True)
+            for n in files:
+                a = os.path.join(scan, n)
+                b = os.path.join(data, "multi", n)
+                same = os.path.isfile(a) and open(a, "rb").read() == \
+                    open(b, "rb").read()
+                if not same:
+                    print(f"WARNING: scan-repair output {n} not "
+                          f"byte-identical", file=sys.stderr)
+            shutil.rmtree(rtest)
+            shutil.rmtree(scan)
+
+        shutil.rmtree(csingle, ignore_errors=True)
 
         # ---------- summary ----------
         print("\n=== summary ===")
