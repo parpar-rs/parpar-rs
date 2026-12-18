@@ -441,8 +441,12 @@ fn cli_filesize_limit_does_not_kill_process() {
     std::fs::create_dir_all(dir.join("in")).unwrap();
     std::fs::write(dir.join("in/a.bin"), vec![0x61u8; 8000]).unwrap();
 
+    // ulimit -f units differ between shells: dash counts 512-byte
+    // blocks, bash (macOS /bin/sh) counts 1024-byte blocks. -Sf 2 caps
+    // at 1K/2K respectively - below a vol file's size in both worlds,
+    // so the EFBIG path triggers on either shell.
     let script = format!(
-        "ulimit -Sf 4; exec '{}' -q -O -o out -s 1K -r 3 in/",
+        "ulimit -Sf 2; exec '{}' -q -O -o out -s 1K -r 3 in/",
         rust_bin.to_string_lossy().replace('\'', "'\\''")
     );
     let out = std::process::Command::new("/bin/sh")
