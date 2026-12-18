@@ -1,0 +1,95 @@
+name: Bench matrix (experimental)
+
+# Experiments on hosted-runner CPUs we can't reach otherwise:
+# Apple Silicon (macos-14), Azure ARM (ubuntu-24.04-arm), Azure x64
+# (ubuntu/windows-latest), Intel Mac (macos-13). Lives on this branch only -
+# every push re-runs the matrix; merge to master when it earns its keep.
+on:
+  push:
+    branches: [exp/bench-matrix]
+  workflow_dispatch:
+
+jobs:
+  bench:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: macos-15,         label: apple-silicon }
+          - { os: macos-15-intel,   label: intel-mac }
+          - { os: ubuntu-24.04-arm, label: azure-arm }
+          - { os: ubuntu-latest,    label: azure-x64 }
+          - { os: windows-latest,   label: windows-x64 }
+    name: bench (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: identify CPU
+        shell: bash
+        run: |
+          set -x
+          uname -a
+          case "$RUNNER_OS" in
+            Linux)
+              lscpu | grep -i 'model name' || true
+              lscpu | grep -i flags | tr ' ' '\n' | \
+                grep -xE 'avx2|avx512f|avx512bw|avx512vl|avx512vbmi|gfni|sse4_2|pmull|sha3' | sort -u || true ;;
+            macOS)
+              sysctl -n machdep.cpu.brand_string || true
+              sysctl hw 2>/dev/null | grep -i 'optional' | head -20 || true ;;
+            Windows)
+              powershell -NoProfile -Command "(Get-CimInstance Win32_Processor).Name" || true ;;
+          esac
+
+      - name: mount tmpfs workdir (linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo mkdir -p /tmp/bench-tmpfs
+          sudo mount -t tmpfs -o size=5G tmpfs /tmp/bench-tmpfs
+
+      - name: baseline full run (auto kernel)
+        shell: bash
+        run: |
+          PY=$(command -v python3 || command -v python)
+          WD=""; [ "$RUNNER_OS" = Linux ] && WD="--workdir /tmp/bench-tmpfs"
+          "$PY" scripts/bench.py --small \
+            --tag "ci-$RUNNER_OS-$RUNNER_ARCH" $WD | tee bench-results.txt
+
+      # Forced-method create sweep: every implemented kernel name from
+      # GF_METHODS. Unsupported methods FAIL fast (clean exit), supported
+      # ones get real median-of-3 numbers under identical conditions.
+      - name: kernel sweep (create-only)
+        shell: bash
+        run: |
+          PY=$(command -v python3 || command -v python)
+          WD=""; [ "$RUNNER_OS" = Linux ] && WD="--workdir /tmp/bench-tmpfs"
+          METHODS="lookup lookup-sse 3p_lookup \
+            shuffle-neon clmul-neon clmul-sha3 \
+            shuffle128-sve shuffle128-sve2 shuffle512-sve2 clmul-sve2 \
+            shuffle-sse shuffle-avx shuffle-avx2 shuffle-avx512 shuffle-vbmi \
+            shuffle2x-avx2 shuffle2x-avx512 \
+            xor-sse xorjit-sse xorjit-avx2 xorjit-avx512 \
+            affine-sse affine-avx2 affine-avx512 \
+            affine2x-sse affine2x-avx2 affine2x-avx512"
+          for m in $METHODS; do
+            "$PY" scripts/bench.py --small --no-build --create-only \
+              --method "$m" --tag "ci-$RUNNER_OS-$RUNNER_ARCH-m=$m" $WD \
+              | tee -a bench-results.txt || true
+          done
+          # env-toggle A/B on the auto-picked kernel
+          PARPAR_NO_PACKED=1 "$PY" scripts/bench.py --small --no-build \
+            --create-only --tag "ci-$RUNNER_OS-$RUNNER_ARCH-nopacked" $WD \
+            | tee -a bench-results.txt || true
+          PARPAR_CTRL_PREFETCH=1 "$PY" scripts/bench.py --small --no-build \
+            --create-only --tag "ci-$RUNNER_OS-$RUNNER_ARCH-ctrlpf" $WD \
+            | tee -a bench-results.txt || true
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bench-matrix-${{ matrix.label }}
+          path: bench-results.txt

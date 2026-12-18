@@ -1,0 +1,48 @@
+# syntax=docker/dockerfile:1
+# Self-contained parpar-rs benchmark image: builds parpar-rs from this
+# source tree AND bundles the two comparison implementations, so a single
+# `docker run` executes the full create/verify/repair/scan matrix with
+# upstream ParPar and par2cmdline-turbo baselines - no toolchain needed.
+#
+#   docker run --rm --tmpfs /tmp:size=6g ghcr.io/parpar-rs/bench
+#   docker run --rm --tmpfs /tmp:size=4g ghcr.io/parpar-rs/bench --small
+#
+# The --tmpfs mount makes the default workdir RAM-backed so numbers are
+# cpu/pipeline-bound like the documented methodology. Without it results
+# include container-disk io (bench.py prints a note).
+
+FROM rust:bookworm AS build
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+RUN cargo build --release -p parpar
+
+# ---- comparison implementations ----
+# Upstream ParPar (node) and par2cmdline-turbo, pinned to the versions
+# BENCHMARKS.md measures against.
+FROM node:bookworm AS refs
+ARG PARPAR_VER=v0.6.0
+ARG TURBO_VER=v1.5.0
+RUN set -eux; \
+    curl -fsSL "https://github.com/animetosho/par2cmdline-turbo/archive/refs/tags/${TURBO_VER}.tar.gz" | tar xz; \
+    cd "par2cmdline-turbo-${TURBO_VER#v}"; \
+    ./configure; make -j"$(nproc)"; \
+    cp par2 /opt/turbo-par2 2>/dev/null || cp turbo-par2 /opt/turbo-par2
+RUN set -eux; \
+    mkdir -p /opt/parpar; cd /opt/parpar; \
+    curl -fsSL "https://github.com/smeinecke/ParPar/archive/refs/tags/${PARPAR_VER}.tar.gz" | tar xz --strip-components=1; \
+    npm install --omit=dev --no-audit --no-fund
+
+# ---- runtime ----
+FROM node:bookworm-slim
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends python3 \
+ && rm -rf /var/lib/apt/lists/*
+COPY --from=refs /opt/turbo-par2 /opt/turbo-par2
+COPY --from=refs /opt/parpar /opt/parpar
+COPY --from=build /src/target/release/parpar /app/target/release/parpar
+COPY --from=build /src/target/release/par2 /app/target/release/par2
+COPY scripts/bench.py /app/scripts/bench.py
+ENTRYPOINT ["python3", "/app/scripts/bench.py", "--no-build", \
+            "--turbo", "/opt/turbo-par2", \
+            "--ref", "/opt/parpar/bin/parpar.js"]

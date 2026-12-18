@@ -4,6 +4,7 @@ name: Security audit
 # dependency versions that were clean when the lockfile was committed.
 on:
   push:
+    branches-ignore: [exp/**]
   pull_request:
   workflow_dispatch:
   schedule:
