@@ -29,6 +29,9 @@ pub fn md5_block_asm_bench(state: &mut [u32; 4], block: &[u8]) {
     md5_aarch64::md5_block_asm(state, block);
 }
 
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+pub use md5_neon::md5_block_x2_neon;
+
 /// Producer-side lane-split hasher: runs BOTH MD5 lanes on the read
 /// thread through the x2 kernel (~same cost as one lane via ILP). Per
 /// slice it emits the lane0 chain state at the boundary (before the

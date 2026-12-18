@@ -44,6 +44,31 @@ fn asm_block_bench() {
 
 #[test]
 #[ignore]
+fn x2_neon_bench() {
+    // the intrinsic x2 NEON port (currently undispatched on aarch64)
+    #[cfg(target_arch = "aarch64")]
+    {
+        let d0 = vec![0xabu8; 1 << 30];
+        let d1 = vec![0xabu8; 1 << 30];
+        let mut st = [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476,
+                      0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476];
+        let t = std::time::Instant::now();
+        unsafe {
+            for (b0, b1) in d0.chunks(64).zip(d1.chunks(64)) {
+                parpar_hasher::md5_block_x2_neon(
+                    st.as_mut_ptr(),
+                    b0.as_ptr(),
+                    b1.as_ptr(),
+                );
+            }
+        }
+        let s = t.elapsed().as_secs_f64();
+        eprintln!("MD5x2neon 2x1GiB: {s:.2}s -> {:.2} GB/s", 2.0 / s);
+    }
+}
+
+#[test]
+#[ignore]
 fn lane_prod_bench() {
     let gib = 1usize << 31;
     let chunk = vec![0xabu8; 4 << 20];
