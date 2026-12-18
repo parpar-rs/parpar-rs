@@ -63,7 +63,7 @@ fn x2_neon_bench() {
             }
         }
         let s = t.elapsed().as_secs_f64();
-        eprintln!("MD5x2neon 2x1GiB: {s:.2}s -> {:.2} GB/s", 2.0 / s);
+        eprintln!("MD5x2neon 2x1GiB: {s:.2}s -> {:.2} GB/s state={:08x?}", 2.0 / s, &st[..4]);
     }
 }
 
