@@ -51,6 +51,10 @@ Comparability notes:
   multi) because the machine's tmpfs was 7.9 GiB - that row is
   internally consistent but its absolute numbers are not comparable
   to the other rows.
+- The Broadwell host runs co-resident VMs; cpu-s figures there are
+  inflated by spin-wait contention for both implementations equally.
+  Same-hour relative comparisons stand; absolute numbers run ~30-40%
+  slower than a quiet machine would show.
 
 ## Results: creation
 
@@ -214,6 +218,12 @@ For comparable results: close other load, put the workdir on a RAM
 disk/tmpfs, and treat <5% diffs as noise. The repair scenario damages
 fresh copies each run with pristine sources kept outside the scan tree
 - the measured work is GF(2^16) reconstruction, not copying.
+
+Windows note: the v0.8.2 windows binary crashes with
+`0xC000001D` (illegal `popcnt` in bundled mimalloc, upstream
+microsoft/mimalloc#1291) on CPUs without POPCNT - anything pre-2008
+Intel / pre-Bulldozer AMD. bench.py itself runs fine on Windows; the
+crash is in the measured binary, not the harness.
 
 ### Notes for spinning disks
 
