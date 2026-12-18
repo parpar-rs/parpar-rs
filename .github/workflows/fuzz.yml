@@ -5,6 +5,7 @@ name: Fuzz
 # parpar itself; libFuzzer mutates from there.
 on:
   push:
+    branches-ignore: [exp/**]
   workflow_dispatch:
   schedule:
     # weekly deep run; per-push runs are short smoke passes
