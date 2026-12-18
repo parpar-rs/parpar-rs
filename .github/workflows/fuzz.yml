@@ -25,7 +25,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@nightly
-      - uses: taiki-e/install-action@cargo-fuzz
+      # cargo-fuzz ships no prebuilt binaries (not an install-action tool
+      # alias), so it is compiled - a small crate, ~1 min on the runner
+      - run: cargo install cargo-fuzz --locked
       - name: fuzz ${{ matrix.target }}
         # cargo fuzz has no --manifest-path; it must run inside fuzz/.
         # corpus dir order matters: libFuzzer merges all listed dirs but
