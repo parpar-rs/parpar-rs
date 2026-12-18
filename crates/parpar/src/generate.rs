@@ -1119,7 +1119,7 @@ impl<C: GfCtx> Par2Gen<C> {
             let mut pbs = compat::js_math_round(12.0 / multiple) * multiple;
             let expanded_input = std::env::var("PARPAR_EXPANDED_INPUT")
                 .map(|v| v != "0")
-                .unwrap_or(true);
+                .unwrap_or_else(parpar_gf16::default_expanded_input);
             if cfg!(target_arch = "aarch64")
                 && expanded_input
                 && (gf_info.id == 28 || gf_info.id == 29)
