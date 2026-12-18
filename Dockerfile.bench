@@ -1,0 +1,20 @@
+# syntax=docker/dockerfile:1
+# Self-contained parpar-rs benchmark image. Runs scripts/bench.py against
+# binaries built from this source tree - no cargo/python needed on the host.
+#
+#   docker run --rm --tmpfs /tmp:size=4g ghcr.io/parpar-rs/bench --small
+#
+# The --tmpfs mount makes the default workdir RAM-backed so numbers are
+# cpu/pipeline-bound like the documented methodology. Without it results
+# include container-disk io (bench.py prints a note).
+FROM rust:bookworm AS build
+WORKDIR /src
+COPY Cargo.toml Cargo.lock ./
+COPY crates crates
+RUN cargo build --release -p parpar
+
+FROM python:3-slim
+COPY --from=build /src/target/release/parpar /app/target/release/parpar
+COPY --from=build /src/target/release/par2 /app/target/release/par2
+COPY scripts/bench.py /app/scripts/bench.py
+ENTRYPOINT ["python3", "/app/scripts/bench.py", "--no-build"]
