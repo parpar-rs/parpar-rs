@@ -247,6 +247,41 @@ docker run --rm --tmpfs /tmp:size=4g ghcr.io/parpar-rs/bench --small
 - Output: `RESULT|tag|label|wall|cpu` lines plus the summary table -
   `docker run ... --tag myhost | tee results.txt`.
 
+### A bench box on someone else's hardware
+
+`ghcr.io/parpar-rs/benchbox` is the persistent variant for benchmarking
+machines you don't own (e.g. a friend's Apple Silicon Mac mini): the
+volunteer starts one container once, and afterwards you reach it over
+Tailscale, pull any branch, rebuild inside, and re-run the suite - no
+per-iteration uploads.
+
+1. On your tailnet create a **reusable, ephemeral, tagged** auth key
+   (admin console → settings → keys).
+2. Give the volunteer `docker-compose.benchbox.yml` (that one file is all
+   they need) and have them run:
+
+   ```sh
+   TS_AUTHKEY=tskey-auth-XXXX \
+     docker compose -f docker-compose.benchbox.yml up -d
+   ```
+
+   Docker Desktop or OrbStack on macOS; the compose file grants
+   NET_ADMIN + /dev/net/tun for kernel-mode tailnet, mounts a RAM tmpfs
+   for the dataset, and persists the checkout, cargo cache, and node key
+   in named volumes.
+3. Connect: `tailscale ssh root@parpar-benchbox`. If the tailnet has no
+   ssh ACL, pass `AUTHORIZED_KEYS="ssh-ed25519 ..."` instead and use
+   `ssh -p 2222 root@parpar-benchbox`.
+4. Inside:
+
+   ```sh
+   bench-sync exp/my-branch   # git fetch + checkout + cargo build --release
+   bench --small              # full comparison run vs ParPar + turbo
+   ```
+
+Iterate freely: push a branch, `bench-sync <branch> && bench`, repeat. The
+volunteer never has to touch the machine again.
+
 CI runs `bench.py --small` on every push (ubuntu x64/arm64, windows,
 macOS) as an end-to-end smoke: RESULT lines and per-run artifacts are
 in the `bench.py` job of the Test Rust workflow. Hosted runners are

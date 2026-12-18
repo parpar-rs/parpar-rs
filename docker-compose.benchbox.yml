@@ -1,0 +1,61 @@
+# parpar-rs bench box - hand this file (plus a Tailscale auth key) to a
+# volunteer with spare hardware, e.g. an Apple Silicon Mac mini. One command
+# gives you a machine reachable over Tailscale where you fetch/build/bench
+# any branch yourself:
+#
+#   curl -fsSLO https://raw.githubusercontent.com/parpar-rs/parpar-rs/master/docker-compose.benchbox.yml
+#   TS_AUTHKEY=tskey-auth-XXXX docker compose -f docker-compose.benchbox.yml up -d
+#
+# needs: Docker Desktop or OrbStack on macOS (linux/arm64 image is pulled
+# automatically). To refresh the image later:
+#   docker compose -f docker-compose.benchbox.yml pull && docker compose -f docker-compose.benchbox.yml up -d
+#
+# env knobs (inline or via a .env file next to this file):
+#   TS_AUTHKEY       required - reusable, ephemeral, TAGGED auth key from
+#                    https://login.tailscale.com/admin/settings/keys
+#   TS_HOSTNAME      tailnet node name      (default: parpar-benchbox)
+#   GIT_REF          ref checked out at boot (default: master)
+#   AUTHORIZED_KEYS  ssh public key(s) for `ssh -p 2222 root@<node>` -
+#                    needed only if your tailnet has no ssh ACL and
+#                    `tailscale ssh` is denied
+#   TMPFS_SIZE       RAM dataset size       (default: 6g; use 3g + `bench --small`
+#                    if Docker's VM memory is tight)
+#   AUTO_BUILD       0 to skip the initial cargo build
+
+name: parpar-benchbox
+
+services:
+  benchbox:
+    image: ghcr.io/parpar-rs/benchbox:latest
+    pull_policy: always
+    restart: unless-stopped
+    environment:
+      TS_AUTHKEY: ${TS_AUTHKEY:?set TS_AUTHKEY - see file header}
+      TS_HOSTNAME: ${TS_HOSTNAME:-parpar-benchbox}
+      GIT_REF: ${GIT_REF:-master}
+      AUTHORIZED_KEYS: ${AUTHORIZED_KEYS:-}
+      AUTO_BUILD: ${AUTO_BUILD:-1}
+    # kernel-mode tailnet device. If Docker Desktop refuses /dev/net/tun,
+    # delete cap_add+devices: the entrypoint falls back to userspace
+    # networking where only `tailscale ssh` works.
+    cap_add:
+      - NET_ADMIN
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    tmpfs:
+      - /tmp:size=${TMPFS_SIZE:-6g}
+    volumes:
+      - src:/src                    # repo checkout + cargo cache
+      - tsstate:/var/lib/tailscale  # node key survives restarts
+      # alternative to AUTHORIZED_KEYS env:
+      # - ./authorized_keys:/benchbox-secrets/authorized_keys:ro
+    healthcheck:
+      test: ["CMD", "tailscale", "status"]
+      interval: 30s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+
+volumes:
+  src:
+  tsstate:
