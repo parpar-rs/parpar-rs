@@ -7,7 +7,7 @@ Working document for continuing or reviewing the ARM performance work. The
 ## Result
 
 The stated performance goal is now met on the real target host
-`web02.greensec.de` (12-core Ampere Neoverse-N1):
+(12-core Ampere Neoverse-N1):
 
 ### ARM creation, 20 x 100MiB files, `-t12 -s1M -r10%`
 
@@ -218,7 +218,7 @@ Use `~/parpar-arm-artifacts-v16/`:
   latest master)
 - `par2-turbo-aarch64`
   sha256 `16fdbb82ed20c5b9fc81f1fc72bacee7bc6c9f929c0d6dc931d5715f34eeb2f1`
-  (local web02 build of par2cmdline-turbo `3e60f6f`, version 1.5.0)
+  (local build of par2cmdline-turbo `3e60f6f`, version 1.5.0)
 - `run-arm-v16-multi.sh`
 - `run-arm-v16-single.sh`
 - `run-arm-v16-verify.sh`
@@ -234,8 +234,9 @@ built before the output-path commits and before the measured default flip.
 
 ## Remaining work
 
-- The remote benchmark directories on web02 remain under `/tmp/bench` and
-  `/tmp/turbo-src`; they can be cleaned when no longer needed.
+- The remote benchmark directories on the ARM host remain under
+  `/tmp/bench` and `/tmp/turbo-src`; they can be cleaned when no longer
+  needed.
 - If further optimization is desired, the next plausible target is reducing
   preparation overhead: `PARPAR_PERF` shows about 1.6-1.9s prepare versus
   about 5.5-5.9s flush in the winning default. The expanded scratch transform
