@@ -168,6 +168,10 @@ the shipped binaries.
 | --- | --- |
 | `PARPAR_OCL_LIBRARY=/path/libOpenCL.so` | Override the OpenCL runtime soname (custom ICD; a bogus path simulates an absent runtime) |
 | `PARPAR_DUMP_ARGS=1` | Dump parsed CLI arguments as JSON (debug) |
+| `PARPAR_NO_PACKED=1` | Disable interleaved packed staging; forces the legacy per-input path (benchmarking/debug) |
+| `PARPAR_DIRECT_STAGE=0` | Disable direct interleaved staging for non-identity kernels (benchmarking/debug) |
+| `PARPAR_CTRL_PREFETCH=1` | Re-enable controller-driven prefetch hints (off by default; costs ~20% crew cpu on Zen 4) |
+| `PARPAR_EXPANDED_INPUT=0` | Disable the expanded-plane input layout (on by default on aarch64) |
 
 ## OpenCL
 
@@ -247,6 +251,8 @@ fallbacks are used.
 - `crates/parpar-ocl` - runtime OpenCL loader + host backend
 - `crates/parpar-ffi`, `crates/parpar-sys` - reference oracle bindings
   (test-only dev-dependency of the differential suite)
+- `crates/parpar-e2e-native` - cross-platform e2e tests against the
+  native pipeline only (no FFI, no C++ toolchain)
 - `oracle/` - vendored reference C++ compute engine (gf16/hasher),
   built only for the differential test oracle; nothing shipped links
   or includes it
