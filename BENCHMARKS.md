@@ -39,7 +39,7 @@ verify/repair implementation; built from source on each machine).
 | Broadwell | x86-64 | 2x Intel Xeon E5-2680 v4, 2.40GHz | 28C/56T | AVX2 | Shuffle (AVX2) | 0.6.0 |
 | Neoverse-N1 | aarch64 | Ampere Neoverse-N1 | 12 | NEON, PMULL | CLMul (NEON) | 0.4.6 |
 | Zen 3 | x86-64 | Ryzen 7 5800X | 8C/16T | AVX2, VAES, VPCLMULQDQ | Shuffle (AVX2) | 0.6.0 |
-| Zen 4 | x86-64 | EPYC Genoa | 8 CPU | GFNI, AVX-512, VBMI | Affine (GFNI+AVX512) | 0.6.0 |
+| Zen 4 | x86-64 | Ryzen 9 7950X3D | 8 CPU | GFNI, AVX-512, VBMI | Affine (GFNI+AVX512) | 0.6.0 |
 | Zen 5 | x86-64 | Ryzen 9 9950X | 4 CPU | GFNI, AVX-512, VBMI | Affine (GFNI+AVX512) | 0.6.0 |
 | Apple M4 | aarch64 | Apple M4 (Docker Desktop VM) | 8 CPU | NEON, PMULL, SHA3 | CLMul (SHA3) | 0.6.0 |
 | Apple M3 | aarch64 | Apple M3 (Docker Desktop VM) | 11 CPU | NEON, PMULL, SHA3 | CLMul (SHA3) | 0.6.0 |
@@ -80,7 +80,7 @@ Wall clock (cpu time in parentheses). Lower is better.
 | **Zen 3** | | | |
 | multi | **3.42 s** (31 cpu-s) | 3.6 s (31 cpu-s) | 4.75 s (38 cpu-s) |
 | single | 4.22 s (31 cpu-s) | **3.9 s** (32 cpu-s) | 4.89 s (35 cpu-s) |
-| **Zen 4 (Genoa)** | | | |
+| **Zen 4 (7950X3D)** | | | |
 | multi | 2.62 s (14 cpu-s) | **2.0 s** (13 cpu-s) | 4.26 s (13 cpu-s) |
 | single | 4.61 s (18 cpu-s) | **4.15 s** (15 cpu-s) | 4.43 s (12 cpu-s) |
 | **Zen 5 (reduced dataset)** | | | |
@@ -100,11 +100,11 @@ Wall clock (cpu time in parentheses). Lower is better.
   passes that cost especially much on a dual-socket NUMA box.
 - **GFNI hardware (Zen 4, Zen 5): ParPar stays ahead.** The fused
   packed-multiply work (see the historical notes) brought parpar-rs
-  from 3.26 s / 20 cpu-s to 2.2-2.9 s / ~14 cpu-s on Genoa - near cpu
+  from 3.26 s / 20 cpu-s to 2.2-2.9 s / ~14 cpu-s on the 7950X3D - near cpu
   parity - but the reference still wins the wall clock, and wins
   decisively on the small Zen 5 VM. The residual delta is
   pipeline-side (feed and recovery-hash lanes), not the multiply: in
-  isolation both kernels reach ~55 GB/s/core on Genoa.
+  isolation both kernels reach ~55 GB/s/core on the 7950X3D.
 - **ParPar also wins the single-file shape on all three newer x86
   machines and both Apple boxes** - within one file the input checksum
   is a serial dependency, and the reference's fused read/hash/prepare
@@ -145,7 +145,7 @@ baseline is turbo.
 | **Zen 3** | | | |
 | single | **0.53 s** | 3.13 s | **5.8x** |
 | multi | **0.55 s** | 1.48 s | **2.7x** |
-| **Zen 4 (Genoa)** | | | |
+| **Zen 4 (7950X3D)** | | | |
 | single | **0.51 s** | 3.89 s | **7.6x** |
 | multi | **0.50 s** | 2.09 s | **4.2x** |
 | **Zen 5 (reduced dataset)** | | | |
@@ -187,7 +187,7 @@ byte-identically.
 | Broadwell | **3.08 s** | 5.23 s | **1.7x** |
 | Neoverse-N1 | **3.87 s** (20 cpu-s) | 5.34 s (15 cpu-s) | **1.4x** |
 | Zen 3 | **1.62 s** (11 cpu-s) | 2.36 s (6 cpu-s) | **1.45x** |
-| Zen 4 (Genoa) | **1.97 s** | 2.92 s | **1.5x** |
+| Zen 4 (7950X3D) | **1.97 s** | 2.92 s | **1.5x** |
 | Zen 5 (reduced dataset) | **0.90 s** | 0.99 s | **1.1x** |
 | Apple M4 (reduced dataset) | **0.47 s** (2.0 cpu-s) | 0.74 s (1.4 cpu-s) | **1.6x** |
 | Apple M3 (reduced dataset) | **0.41 s** (2.2 cpu-s) | 0.71 s (1.4 cpu-s) | **1.7x** |
@@ -215,7 +215,7 @@ the missing slices. Same measurement protocol as repair.
 | Broadwell | **3.07 s** | 5.13 s | **1.7x** |
 | Neoverse-N1 | **2.91 s** (16 cpu-s) | 4.84 s (11 cpu-s) | **1.7x** |
 | Zen 3 | **1.68 s** | 2.13 s | **1.26x** |
-| Zen 4 (Genoa) | **2.07 s** | 2.78 s | **1.35x** |
+| Zen 4 (7950X3D) | **2.07 s** | 2.78 s | **1.35x** |
 | Zen 5 (reduced dataset) | **0.87 s** | 0.94 s | **1.1x** |
 | Apple M4 (reduced dataset) | **0.43 s** (1.8 cpu-s) | 0.60 s (1.2 cpu-s) | **1.4x** |
 | Apple M3 (reduced dataset) | **0.40 s** (2.1 cpu-s) | 0.57 s (1.2 cpu-s) | **1.4x** |
@@ -339,7 +339,7 @@ to force sequential io patterns.
 ### The GFNI creation gap (fixed in v0.8.2)
 
 Earlier measurements showed parpar-rs 50-60% behind the reference on
-GFNI+AVX-512 machines (3.26 s vs 2.17 s on Genoa). The root cause was
+GFNI+AVX-512 machines (3.26 s vs 2.17 s on the 7950X3D). The root cause was
 twofold: every x86 kernel lacked a fused multi-input packed multiply
 (each output tile was read-modify-written once per input instead of
 once per multi-input group), and the controller-driven input/output
