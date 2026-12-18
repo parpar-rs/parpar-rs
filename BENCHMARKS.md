@@ -208,7 +208,8 @@ platforms point `--workdir` at a tmpfs for disk-free numbers.
 
 ```sh
 python3 scripts/bench.py                          # ours only, 4 GiB set
-python3 scripts/bench.py --small                  # 1 GiB set for laptops
+python3 scripts/bench.py --small                  # 10x50 MiB + 1 GiB set
+python3 scripts/bench.py --no-build               # test an existing build
 python3 scripts/bench.py --turbo /path/to/turbo-par2
 python3 scripts/bench.py --ref /path/to/parpar.js # upstream ParPar + node
 python3 scripts/bench.py --tag myhost | tee results.txt
