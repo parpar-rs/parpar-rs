@@ -97,19 +97,13 @@ Documented deliberate deviations:
 
 ### Performance
 
-Measured against par2cmdline-turbo 1.5.0 (v0.8.1, 2 GiB sets on tmpfs,
-x86-64 Broadwell / aarch64 Neoverse-N1; full methodology, reproduction
-harness, and data in [BENCHMARKS.md](BENCHMARKS.md)):
-
-| operation | x86-64 | aarch64 |
-| --- | --- | --- |
-| verify, single 2 GiB file | **10.4x faster** | **9.5x faster** |
-| verify, multi-file 2 GiB | **5.7x faster** | **4.5x faster** |
-| repair, random corruption | **2.4x faster** | **1.4x faster** |
-| repair, misaligned data | **2.1x faster** | **1.7x faster** |
-
-Against upstream ParPar 0.4.6, creation is at parity on x86-64 and
-about **15% faster** on Neoverse-N1.
+Verify and repair run several times faster than par2cmdline-turbo in
+wall clock at equal cpu cost on every machine tested - the margin
+widens with core count because turbo's paths are largely serial while
+parpar-rs spreads work across the whole crew. Numbers change with
+every release - current measurements, methodology and the
+self-contained reproduction harness (`scripts/bench.py`) live in
+[BENCHMARKS.md](BENCHMARKS.md).
 
 turbo verifies single files strictly single-threaded - cpu time equals
 wall time - so its single-file verify time cannot improve on any
@@ -225,13 +219,16 @@ the AVX512/VBMI/GFNI kernels, and a no-C++-linkage check.
 
 ## Performance
 
-End-to-end generation beats par2cmdline-turbo across the benchmarked
-workloads: 1.5-2.3x faster wall clock at 10% redundancy while burning
-**5-8x less total cpu** (v0.8.1, measured on x86-64 Broadwell and
-aarch64 Neoverse-N1; methodology and data in
-[BENCHMARKS.md](BENCHMARKS.md)). Because recovery computation overlaps
-the input pipeline, wall clock barely moves between 0% and 50%
-redundancy - redundancy is effectively free at typical levels. The pipeline uses parallel per-file MD5 lane
+Creation is competitive with upstream ParPar - ahead on AVX2-only x86
+and aarch64 hardware, behind on GFNI machines and single-file inputs
+where the reference's fused read/hash/prepare pass still wins - and
+well ahead of par2cmdline-turbo in both wall clock and cpu cost.
+Because recovery computation overlaps the input pipeline, wall clock
+barely moves between 0% and 50% redundancy - redundancy is effectively
+free at typical levels. Numbers move with every release; current
+measurements, methodology and the reproduction harness
+(`scripts/bench.py`) live in [BENCHMARKS.md](BENCHMARKS.md). The
+pipeline uses parallel per-file MD5 lane
 workers, zero-copy slice handoff to the compute backend, a persistent
 worker crew with atomic work-stealing tile distribution, and
 tile-major scheduling so input tiles stay cache-hot across recovery
