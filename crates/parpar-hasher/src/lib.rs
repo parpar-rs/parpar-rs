@@ -506,16 +506,86 @@ impl HasherInput for NativeHasherInput {
 }
 
 /// MD5Multi equivalent: N independent MD5 streams over equal-length regions.
-/// Regions are hashed in lanes of up to `unit` (8 = AVX2, 4 = SSE2) through
-/// Md5Mb; leftover regions through scalar Md5Ctx.
+/// Regions are hashed in lanes through Md5Mb groups (32 = 2x16-lane zmm,
+/// 16 = zmm, 8 = ymm, 4 = xmm); a partial tail group duplicates its lane-0
+/// buffer like the C++ ADD_LAST_CTX tail impl, and <=2 leftover regions go
+/// through scalar Md5Ctx.
 enum MbGroup {
+    Mb32(md5mb::Md5Mb<32>),
+    Mb16(md5mb::Md5Mb<16>),
     Mb8(md5mb::Md5Mb<8>),
     Mb4(md5mb::Md5Mb<4>),
 }
 
+impl MbGroup {
+    fn size(&self) -> usize {
+        match self {
+            MbGroup::Mb32(_) => 32,
+            MbGroup::Mb16(_) => 16,
+            MbGroup::Mb8(_) => 8,
+            MbGroup::Mb4(_) => 4,
+        }
+    }
+    fn update(&mut self, bufs: &[&[u8]]) {
+        // spare lanes (partial tail) re-hash lane 0 - their digests are
+        // discarded on get()
+        match self {
+            MbGroup::Mb32(m) => m.update(std::array::from_fn(|i| {
+                bufs.get(i).copied().unwrap_or(bufs[0])
+            })),
+            MbGroup::Mb16(m) => m.update(std::array::from_fn(|i| {
+                bufs.get(i).copied().unwrap_or(bufs[0])
+            })),
+            MbGroup::Mb8(m) => m.update(std::array::from_fn(|i| {
+                bufs.get(i).copied().unwrap_or(bufs[0])
+            })),
+            MbGroup::Mb4(m) => m.update(std::array::from_fn(|i| {
+                bufs.get(i).copied().unwrap_or(bufs[0])
+            })),
+        }
+    }
+    fn finish(&mut self, out: &mut [u8]) {
+        match self {
+            MbGroup::Mb32(m) => {
+                let mut dg = [[0u8; 16]; 32];
+                m.finish(&mut dg);
+                for (i, d) in dg.iter().enumerate() {
+                    out[i * 16..i * 16 + 16].copy_from_slice(d);
+                }
+            }
+            MbGroup::Mb16(m) => {
+                let mut dg = [[0u8; 16]; 16];
+                m.finish(&mut dg);
+                for (i, d) in dg.iter().enumerate() {
+                    out[i * 16..i * 16 + 16].copy_from_slice(d);
+                }
+            }
+            MbGroup::Mb8(m) => {
+                let mut dg = [[0u8; 16]; 8];
+                m.finish(&mut dg);
+                for (i, d) in dg.iter().enumerate() {
+                    out[i * 16..i * 16 + 16].copy_from_slice(d);
+                }
+            }
+            MbGroup::Mb4(m) => {
+                let mut dg = [[0u8; 16]; 4];
+                m.finish(&mut dg);
+                for (i, d) in dg.iter().enumerate() {
+                    out[i * 16..i * 16 + 16].copy_from_slice(d);
+                }
+            }
+        }
+    }
+}
+
+struct GroupLane {
+    grp: MbGroup,
+    base: usize,
+    real: usize,
+}
+
 pub struct NativeHasherOutput {
-    unit: usize,
-    groups: Vec<MbGroup>,
+    groups: Vec<GroupLane>,
     rest: Vec<Md5Ctx>,
     started: Vec<bool>,
     regions: usize,
@@ -524,26 +594,39 @@ pub struct NativeHasherOutput {
 impl NativeHasherOutput {
     pub fn new(regions: u32) -> Self {
         let n = regions as usize;
-        // unit is the multi-buffer lane count when an SIMD hasher exists
-        // (4 or 8); on other arches everything hashes through scalar `rest`
-        let unit = md5mb::max_lanes().min(8);
-        let unit = if unit >= 4 { unit } else { 0 };
-        let (unit, ngroups) = if unit == 0 { (1, 0) } else { (unit, n / unit) };
-        let groups = (0..ngroups)
-            .map(|_| {
-                if unit >= 8 {
-                    MbGroup::Mb8(md5mb::Md5Mb::new())
-                } else {
-                    MbGroup::Mb4(md5mb::Md5Mb::new())
-                }
-            })
-            .collect();
+        let max = md5mb::max_lanes();
+        // greedy largest-first packing (C++ MD5Multi grouping); partial tail
+        // uses the smallest covering impl, <=2 regions stay scalar
+        let mut groups = Vec::new();
+        let mut base = 0usize;
+        while n - base > 0 {
+            let rem = n - base;
+            let size = if rem >= 32 && max >= 32 {
+                32
+            } else if rem >= 16 && max >= 16 {
+                16
+            } else if rem >= 8 && max >= 8 {
+                8
+            } else if rem >= 3 && max >= 4 {
+                4
+            } else {
+                break;
+            };
+            let real = rem.min(size);
+            let grp = match size {
+                32 => MbGroup::Mb32(md5mb::Md5Mb::new()),
+                16 => MbGroup::Mb16(md5mb::Md5Mb::new()),
+                8 => MbGroup::Mb8(md5mb::Md5Mb::new()),
+                _ => MbGroup::Mb4(md5mb::Md5Mb::new()),
+            };
+            groups.push(GroupLane { grp, base, real });
+            base += real;
+        }
         NativeHasherOutput {
-            unit,
-            groups,
-            rest: (0..n - ngroups * unit).map(|_| Md5Ctx::new()).collect(),
+            rest: (0..n - base).map(|_| Md5Ctx::new()).collect(),
             started: vec![false; n],
             regions: n,
+            groups,
         }
     }
 }
@@ -563,46 +646,34 @@ impl HasherOutput for NativeHasherOutput {
         for s in self.started.iter_mut() {
             *s = true;
         }
-        let unit = self.unit;
         // parallelize independent lane groups across scoped threads: output
         // hashing lands in an end-clustered burst where the compute crew is
         // idle, and the groups share no state. below a size threshold the
         // spawn cost outweighs the gain.
-        let ngroups = self.groups.len();
-        if ngroups > 1 && len >= 256 * 1024 && std::env::var_os("PARPAR_NO_PARHASH").is_none() {
+        if self.groups.len() > 1
+            && len >= 256 * 1024
+            && std::env::var_os("PARPAR_NO_PARHASH").is_none()
+        {
             let groups = &mut self.groups;
             std::thread::scope(|sc| {
                 let mut handles = Vec::new();
-                for (g, grp) in groups.iter_mut().enumerate() {
-                    let base = g * unit;
-                    handles.push(sc.spawn(move || match grp {
-                        MbGroup::Mb8(m) => {
-                            m.update(std::array::from_fn(|i| bufs[base + i]))
-                        }
-                        MbGroup::Mb4(m) => {
-                            m.update(std::array::from_fn(|i| bufs[base + i]))
-                        }
-                    }));
+                for g in groups.iter_mut() {
+                    let base = g.base;
+                    let real = g.real;
+                    handles.push(sc.spawn(move || g.grp.update(&bufs[base..base + real])));
                 }
                 for h in handles {
                     h.join().unwrap();
                 }
             });
         } else {
-            for (g, grp) in self.groups.iter_mut().enumerate() {
-                let base = g * unit;
-                match grp {
-                    MbGroup::Mb8(m) => {
-                        m.update(std::array::from_fn(|i| bufs[base + i]))
-                    }
-                    MbGroup::Mb4(m) => {
-                        m.update(std::array::from_fn(|i| bufs[base + i]))
-                    }
-                }
+            for g in self.groups.iter_mut() {
+                g.grp.update(&bufs[g.base..g.base + g.real]);
             }
         }
+        let rest_base = self.regions - self.rest.len();
         for (i, r) in self.rest.iter_mut().enumerate() {
-            r.update(bufs[self.groups.len() * unit + i]);
+            r.update(bufs[rest_base + i]);
         }
         Ok(())
     }
@@ -611,33 +682,20 @@ impl HasherOutput for NativeHasherOutput {
         if out.len() < self.regions * 16 {
             return Err(BackendError::new("Output buffer too small"));
         }
-        let unit = self.unit;
         let empty = Md5Ctx::new().finish();
-        for (g, grp) in self.groups.iter_mut().enumerate() {
-            let base = g * unit;
-            match grp {
-                MbGroup::Mb8(m) => {
-                    let mut dg = [[0u8; 16]; 8];
-                    m.finish(&mut dg);
-                    for (l, d) in dg.iter().enumerate() {
-                        let i = base + l;
-                        let d = if self.started[i] { *d } else { empty };
-                        out[i * 16..i * 16 + 16].copy_from_slice(&d);
-                    }
-                }
-                MbGroup::Mb4(m) => {
-                    let mut dg = [[0u8; 16]; 4];
-                    m.finish(&mut dg);
-                    for (l, d) in dg.iter().enumerate() {
-                        let i = base + l;
-                        let d = if self.started[i] { *d } else { empty };
-                        out[i * 16..i * 16 + 16].copy_from_slice(&d);
-                    }
-                }
+        let mut dg = [0u8; 16 * 32];
+        for g in self.groups.iter_mut() {
+            g.grp.finish(&mut dg[..g.grp.size() * 16]);
+            for l in 0..g.real {
+                let i = g.base + l;
+                let d: [u8; 16] = dg[l * 16..l * 16 + 16].try_into().unwrap();
+                let d = if self.started[i] { d } else { empty };
+                out[i * 16..i * 16 + 16].copy_from_slice(&d);
             }
         }
+        let rest_base = self.regions - self.rest.len();
         for (i, r) in self.rest.iter_mut().enumerate() {
-            let idx = self.groups.len() * unit + i;
+            let idx = rest_base + i;
             let d = if self.started[idx] { r.finish() } else { empty };
             out[idx * 16..idx * 16 + 16].copy_from_slice(&d);
         }

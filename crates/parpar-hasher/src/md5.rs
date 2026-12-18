@@ -1449,6 +1449,15 @@ impl Md5X2 {
     pub fn update_block(&mut self, block_data: &[u8], file_data: &[u8]) {
         #[cfg(target_arch = "x86_64")]
         unsafe {
+            // AVX-512VL: both lanes fused in ymm halves (vpternlogd+vprold,
+            // ~4c/round serial chain) beats the GPR asm (~6c/round)
+            if x86_use_avx512vl() {
+                return md5_block_x2_avx512(
+                    self.state.as_mut_ptr(),
+                    block_data.as_ptr(),
+                    file_data.as_ptr(),
+                );
+            }
             // same kernel the C++ build uses: two-lane scalar in inline asm
             if x86_use_bmi1() {
                 return md5_block_x2_asm_bmi1(
@@ -1494,6 +1503,9 @@ impl Md5X2 {
     pub fn update_lane0(&mut self, data: &[u8]) {
         #[cfg(target_arch = "x86_64")]
         unsafe {
+            if x86_use_avx512vl() {
+                return md5_block_x1_avx512(self.state.as_mut_ptr(), data.as_ptr());
+            }
             if x86_use_bmi1() {
                 return md5_block_x1_asm_bmi1(self.state.as_mut_ptr(), data.as_ptr());
             }
@@ -1513,6 +1525,9 @@ impl Md5X2 {
 fn md5_block_x1(state: &mut [u32; 4], data: &[u8]) {
     #[cfg(target_arch = "x86_64")]
     unsafe {
+        if x86_use_avx512vl() {
+            return md5_block_x1_avx512(state.as_mut_ptr(), data.as_ptr());
+        }
         if x86_use_bmi1() {
             return md5_block_x1_asm_bmi1(state.as_mut_ptr(), data.as_ptr());
         }
@@ -2441,6 +2456,308 @@ md5_block_x1_impl!(
     md5_ri4_last_bmi1_x1
 );
 
+// ---------- AVX-512VL kernels: vpternlogd + vprold ----------
+//
+// md5-avx512.h equivalent: vpternlogd collapses each round's boolean
+// function to one op and vprold does the rotate in one, shortening the
+// serial chain to add/add/rol/add (~4 cycles/round) vs ~6 for the GPR
+// asm. The x2 variant packs both MD5 lanes into the two 128-bit halves
+// of ymm registers (low = block lane, high = file lane); the x1 variant
+// is the single-lane version (HasherInput_AVX512's MD5Single).
+
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn x86_use_avx512vl() -> bool {
+    std::arch::is_x86_feature_detected!("avx512f")
+        && std::arch::is_x86_feature_detected!("avx512vl")
+}
+
+/// The 64-step schedule: (ternlog imm, accumulator rotation a,b,c,d,
+/// message index, K constant, rotate count).
+/// f: F=0xD8 G=0xAC H=0x96 I=0x63 for operands (d,c,b).
+#[cfg(target_arch = "x86_64")]
+macro_rules! md5_avx512_schedule {
+    ($rx:ident, $m:ident, $a:ident, $b:ident, $c:ident, $d:ident) => {
+        // round 0 (F), s = 7,12,17,22
+        $rx!(0xD8, $a, $b, $c, $d, 0, 0xd76aa478u32, 7);
+        $rx!(0xD8, $d, $a, $b, $c, 1, 0xe8c7b756u32, 12);
+        $rx!(0xD8, $c, $d, $a, $b, 2, 0x242070dbu32, 17);
+        $rx!(0xD8, $b, $c, $d, $a, 3, 0xc1bdceeeu32, 22);
+        $rx!(0xD8, $a, $b, $c, $d, 4, 0xf57c0fafu32, 7);
+        $rx!(0xD8, $d, $a, $b, $c, 5, 0x4787c62au32, 12);
+        $rx!(0xD8, $c, $d, $a, $b, 6, 0xa8304613u32, 17);
+        $rx!(0xD8, $b, $c, $d, $a, 7, 0xfd469501u32, 22);
+        $rx!(0xD8, $a, $b, $c, $d, 8, 0x698098d8u32, 7);
+        $rx!(0xD8, $d, $a, $b, $c, 9, 0x8b44f7afu32, 12);
+        $rx!(0xD8, $c, $d, $a, $b, 10, 0xffff5bb1u32, 17);
+        $rx!(0xD8, $b, $c, $d, $a, 11, 0x895cd7beu32, 22);
+        $rx!(0xD8, $a, $b, $c, $d, 12, 0x6b901122u32, 7);
+        $rx!(0xD8, $d, $a, $b, $c, 13, 0xfd987193u32, 12);
+        $rx!(0xD8, $c, $d, $a, $b, 14, 0xa679438eu32, 17);
+        $rx!(0xD8, $b, $c, $d, $a, 15, 0x49b40821u32, 22);
+        // round 1 (G), s = 5,9,14,20
+        $rx!(0xAC, $a, $b, $c, $d, 1, 0xf61e2562u32, 5);
+        $rx!(0xAC, $d, $a, $b, $c, 6, 0xc040b340u32, 9);
+        $rx!(0xAC, $c, $d, $a, $b, 11, 0x265e5a51u32, 14);
+        $rx!(0xAC, $b, $c, $d, $a, 0, 0xe9b6c7aau32, 20);
+        $rx!(0xAC, $a, $b, $c, $d, 5, 0xd62f105du32, 5);
+        $rx!(0xAC, $d, $a, $b, $c, 10, 0x02441453u32, 9);
+        $rx!(0xAC, $c, $d, $a, $b, 15, 0xd8a1e681u32, 14);
+        $rx!(0xAC, $b, $c, $d, $a, 4, 0xe7d3fbc8u32, 20);
+        $rx!(0xAC, $a, $b, $c, $d, 9, 0x21e1cde6u32, 5);
+        $rx!(0xAC, $d, $a, $b, $c, 14, 0xc33707d6u32, 9);
+        $rx!(0xAC, $c, $d, $a, $b, 3, 0xf4d50d87u32, 14);
+        $rx!(0xAC, $b, $c, $d, $a, 8, 0x455a14edu32, 20);
+        $rx!(0xAC, $a, $b, $c, $d, 13, 0xa9e3e905u32, 5);
+        $rx!(0xAC, $d, $a, $b, $c, 2, 0xfcefa3f8u32, 9);
+        $rx!(0xAC, $c, $d, $a, $b, 7, 0x676f02d9u32, 14);
+        $rx!(0xAC, $b, $c, $d, $a, 12, 0x8d2a4c8au32, 20);
+        // round 2 (H), s = 4,11,16,23
+        $rx!(0x96, $a, $b, $c, $d, 5, 0xfffa3942u32, 4);
+        $rx!(0x96, $d, $a, $b, $c, 8, 0x8771f681u32, 11);
+        $rx!(0x96, $c, $d, $a, $b, 11, 0x6d9d6122u32, 16);
+        $rx!(0x96, $b, $c, $d, $a, 14, 0xfde5380cu32, 23);
+        $rx!(0x96, $a, $b, $c, $d, 1, 0xa4beea44u32, 4);
+        $rx!(0x96, $d, $a, $b, $c, 4, 0x4bdecfa9u32, 11);
+        $rx!(0x96, $c, $d, $a, $b, 7, 0xf6bb4b60u32, 16);
+        $rx!(0x96, $b, $c, $d, $a, 10, 0xbebfbc70u32, 23);
+        $rx!(0x96, $a, $b, $c, $d, 13, 0x289b7ec6u32, 4);
+        $rx!(0x96, $d, $a, $b, $c, 0, 0xeaa127fau32, 11);
+        $rx!(0x96, $c, $d, $a, $b, 3, 0xd4ef3085u32, 16);
+        $rx!(0x96, $b, $c, $d, $a, 6, 0x04881d05u32, 23);
+        $rx!(0x96, $a, $b, $c, $d, 9, 0xd9d4d039u32, 4);
+        $rx!(0x96, $d, $a, $b, $c, 12, 0x1fa27cf8u32, 11);
+        $rx!(0x96, $c, $d, $a, $b, 15, 0xe6db99e5u32, 16);
+        $rx!(0x96, $b, $c, $d, $a, 2, 0xc4ac5665u32, 23);
+        // round 3 (I), s = 6,10,15,21
+        $rx!(0x63, $a, $b, $c, $d, 0, 0xf4292244u32, 6);
+        $rx!(0x63, $d, $a, $b, $c, 7, 0x432aff97u32, 10);
+        $rx!(0x63, $c, $d, $a, $b, 14, 0xab9423a7u32, 15);
+        $rx!(0x63, $b, $c, $d, $a, 5, 0xfc93a039u32, 21);
+        $rx!(0x63, $a, $b, $c, $d, 12, 0x655b59c3u32, 6);
+        $rx!(0x63, $d, $a, $b, $c, 3, 0x8f0ccc92u32, 10);
+        $rx!(0x63, $c, $d, $a, $b, 10, 0xffeff47du32, 15);
+        $rx!(0x63, $b, $c, $d, $a, 1, 0x85845dd1u32, 21);
+        $rx!(0x63, $a, $b, $c, $d, 8, 0x6fa87e4fu32, 6);
+        $rx!(0x63, $d, $a, $b, $c, 15, 0xfe2ce6e0u32, 10);
+        $rx!(0x63, $c, $d, $a, $b, 6, 0xa3014314u32, 15);
+        $rx!(0x63, $b, $c, $d, $a, 13, 0x4e0811a1u32, 21);
+        $rx!(0x63, $a, $b, $c, $d, 4, 0xf7537e82u32, 6);
+        $rx!(0x63, $d, $a, $b, $c, 11, 0xbd3af235u32, 10);
+        $rx!(0x63, $c, $d, $a, $b, 2, 0x2ad7d2bbu32, 15);
+        $rx!(0x63, $b, $c, $d, $a, 9, 0xeb86d391u32, 21);
+    };
+}
+/// Dual-chain variant of md5_avx512_schedule: invokes $rx with both
+/// chains' vars ($a..$d for chain A, $w..$z for chain B) so the callee
+/// interleaves two independent MD5 states in one instruction stream
+/// (MD5Multi2-style ILP).
+#[cfg(target_arch = "x86_64")]
+macro_rules! md5_avx512_schedule2 {
+    ($rx:ident, $m:ident, $n:ident,
+     $a:ident, $b:ident, $c:ident, $d:ident,
+     $w:ident, $x:ident, $y:ident, $z:ident) => {
+        $rx!(0xD8, $a, $b, $c, $d, $w, $x, $y, $z, 0, 0xd76aa478u32, 7);
+        $rx!(0xD8, $d, $a, $b, $c, $z, $w, $x, $y, 1, 0xe8c7b756u32, 12);
+        $rx!(0xD8, $c, $d, $a, $b, $y, $z, $w, $x, 2, 0x242070dbu32, 17);
+        $rx!(0xD8, $b, $c, $d, $a, $x, $y, $z, $w, 3, 0xc1bdceeeu32, 22);
+        $rx!(0xD8, $a, $b, $c, $d, $w, $x, $y, $z, 4, 0xf57c0fafu32, 7);
+        $rx!(0xD8, $d, $a, $b, $c, $z, $w, $x, $y, 5, 0x4787c62au32, 12);
+        $rx!(0xD8, $c, $d, $a, $b, $y, $z, $w, $x, 6, 0xa8304613u32, 17);
+        $rx!(0xD8, $b, $c, $d, $a, $x, $y, $z, $w, 7, 0xfd469501u32, 22);
+        $rx!(0xD8, $a, $b, $c, $d, $w, $x, $y, $z, 8, 0x698098d8u32, 7);
+        $rx!(0xD8, $d, $a, $b, $c, $z, $w, $x, $y, 9, 0x8b44f7afu32, 12);
+        $rx!(0xD8, $c, $d, $a, $b, $y, $z, $w, $x, 10, 0xffff5bb1u32, 17);
+        $rx!(0xD8, $b, $c, $d, $a, $x, $y, $z, $w, 11, 0x895cd7beu32, 22);
+        $rx!(0xD8, $a, $b, $c, $d, $w, $x, $y, $z, 12, 0x6b901122u32, 7);
+        $rx!(0xD8, $d, $a, $b, $c, $z, $w, $x, $y, 13, 0xfd987193u32, 12);
+        $rx!(0xD8, $c, $d, $a, $b, $y, $z, $w, $x, 14, 0xa679438eu32, 17);
+        $rx!(0xD8, $b, $c, $d, $a, $x, $y, $z, $w, 15, 0x49b40821u32, 22);
+        $rx!(0xAC, $a, $b, $c, $d, $w, $x, $y, $z, 1, 0xf61e2562u32, 5);
+        $rx!(0xAC, $d, $a, $b, $c, $z, $w, $x, $y, 6, 0xc040b340u32, 9);
+        $rx!(0xAC, $c, $d, $a, $b, $y, $z, $w, $x, 11, 0x265e5a51u32, 14);
+        $rx!(0xAC, $b, $c, $d, $a, $x, $y, $z, $w, 0, 0xe9b6c7aau32, 20);
+        $rx!(0xAC, $a, $b, $c, $d, $w, $x, $y, $z, 5, 0xd62f105du32, 5);
+        $rx!(0xAC, $d, $a, $b, $c, $z, $w, $x, $y, 10, 0x02441453u32, 9);
+        $rx!(0xAC, $c, $d, $a, $b, $y, $z, $w, $x, 15, 0xd8a1e681u32, 14);
+        $rx!(0xAC, $b, $c, $d, $a, $x, $y, $z, $w, 4, 0xe7d3fbc8u32, 20);
+        $rx!(0xAC, $a, $b, $c, $d, $w, $x, $y, $z, 9, 0x21e1cde6u32, 5);
+        $rx!(0xAC, $d, $a, $b, $c, $z, $w, $x, $y, 14, 0xc33707d6u32, 9);
+        $rx!(0xAC, $c, $d, $a, $b, $y, $z, $w, $x, 3, 0xf4d50d87u32, 14);
+        $rx!(0xAC, $b, $c, $d, $a, $x, $y, $z, $w, 8, 0x455a14edu32, 20);
+        $rx!(0xAC, $a, $b, $c, $d, $w, $x, $y, $z, 13, 0xa9e3e905u32, 5);
+        $rx!(0xAC, $d, $a, $b, $c, $z, $w, $x, $y, 2, 0xfcefa3f8u32, 9);
+        $rx!(0xAC, $c, $d, $a, $b, $y, $z, $w, $x, 7, 0x676f02d9u32, 14);
+        $rx!(0xAC, $b, $c, $d, $a, $x, $y, $z, $w, 12, 0x8d2a4c8au32, 20);
+        $rx!(0x96, $a, $b, $c, $d, $w, $x, $y, $z, 5, 0xfffa3942u32, 4);
+        $rx!(0x96, $d, $a, $b, $c, $z, $w, $x, $y, 8, 0x8771f681u32, 11);
+        $rx!(0x96, $c, $d, $a, $b, $y, $z, $w, $x, 11, 0x6d9d6122u32, 16);
+        $rx!(0x96, $b, $c, $d, $a, $x, $y, $z, $w, 14, 0xfde5380cu32, 23);
+        $rx!(0x96, $a, $b, $c, $d, $w, $x, $y, $z, 1, 0xa4beea44u32, 4);
+        $rx!(0x96, $d, $a, $b, $c, $z, $w, $x, $y, 4, 0x4bdecfa9u32, 11);
+        $rx!(0x96, $c, $d, $a, $b, $y, $z, $w, $x, 7, 0xf6bb4b60u32, 16);
+        $rx!(0x96, $b, $c, $d, $a, $x, $y, $z, $w, 10, 0xbebfbc70u32, 23);
+        $rx!(0x96, $a, $b, $c, $d, $w, $x, $y, $z, 13, 0x289b7ec6u32, 4);
+        $rx!(0x96, $d, $a, $b, $c, $z, $w, $x, $y, 0, 0xeaa127fau32, 11);
+        $rx!(0x96, $c, $d, $a, $b, $y, $z, $w, $x, 3, 0xd4ef3085u32, 16);
+        $rx!(0x96, $b, $c, $d, $a, $x, $y, $z, $w, 6, 0x04881d05u32, 23);
+        $rx!(0x96, $a, $b, $c, $d, $w, $x, $y, $z, 9, 0xd9d4d039u32, 4);
+        $rx!(0x96, $d, $a, $b, $c, $z, $w, $x, $y, 12, 0x1fa27cf8u32, 11);
+        $rx!(0x96, $c, $d, $a, $b, $y, $z, $w, $x, 15, 0xe6db99e5u32, 16);
+        $rx!(0x96, $b, $c, $d, $a, $x, $y, $z, $w, 2, 0xc4ac5665u32, 23);
+        $rx!(0x63, $a, $b, $c, $d, $w, $x, $y, $z, 0, 0xf4292244u32, 6);
+        $rx!(0x63, $d, $a, $b, $c, $z, $w, $x, $y, 7, 0x432aff97u32, 10);
+        $rx!(0x63, $c, $d, $a, $b, $y, $z, $w, $x, 14, 0xab9423a7u32, 15);
+        $rx!(0x63, $b, $c, $d, $a, $x, $y, $z, $w, 5, 0xfc93a039u32, 21);
+        $rx!(0x63, $a, $b, $c, $d, $w, $x, $y, $z, 12, 0x655b59c3u32, 6);
+        $rx!(0x63, $d, $a, $b, $c, $z, $w, $x, $y, 3, 0x8f0ccc92u32, 10);
+        $rx!(0x63, $c, $d, $a, $b, $y, $z, $w, $x, 10, 0xffeff47du32, 15);
+        $rx!(0x63, $b, $c, $d, $a, $x, $y, $z, $w, 1, 0x85845dd1u32, 21);
+        $rx!(0x63, $a, $b, $c, $d, $w, $x, $y, $z, 8, 0x6fa87e4fu32, 6);
+        $rx!(0x63, $d, $a, $b, $c, $z, $w, $x, $y, 15, 0xfe2ce6e0u32, 10);
+        $rx!(0x63, $c, $d, $a, $b, $y, $z, $w, $x, 6, 0xa3014314u32, 15);
+        $rx!(0x63, $b, $c, $d, $a, $x, $y, $z, $w, 13, 0x4e0811a1u32, 21);
+        $rx!(0x63, $a, $b, $c, $d, $w, $x, $y, $z, 4, 0xf7537e82u32, 6);
+        $rx!(0x63, $d, $a, $b, $c, $z, $w, $x, $y, 11, 0xbd3af235u32, 10);
+        $rx!(0x63, $c, $d, $a, $b, $y, $z, $w, $x, 2, 0x2ad7d2bbu32, 15);
+        $rx!(0x63, $b, $c, $d, $a, $x, $y, $z, $w, 9, 0xeb86d391u32, 21);
+    };
+}
+
+#[cfg(target_arch = "x86_64")]
+pub(crate) use md5_avx512_schedule;
+#[cfg(target_arch = "x86_64")]
+pub(crate) use md5_avx512_schedule2;
+
+/// Two-lane MD5 block on ymm halves (vpternlogd/vprold). state = 8 u32:
+/// [lane0 a,b,c,d | lane1 a,b,c,d]; src0 = lane0 block, src1 = lane1 block.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f,avx512vl")]
+unsafe fn md5_block_x2_avx512(state: *mut u32, src0: *const u8, src1: *const u8) {
+    use std::arch::x86_64::*;
+    let w0 = _mm256_loadu_si256(src0 as _);
+    let w1 = _mm256_loadu_si256(src0.add(32) as _);
+    let v0 = _mm256_loadu_si256(src1 as _);
+    let v1 = _mm256_loadu_si256(src1.add(32) as _);
+    // m[i] = [lane0 word_i x4 | lane1 word_i x4] via one vpermt2d per word
+    macro_rules! msel {
+        ($w:expr, $v:expr, $i:literal) => {
+            _mm256_permutex2var_epi32(
+                $w,
+                _mm256_set_epi32($i + 8, $i + 8, $i + 8, $i + 8, $i, $i, $i, $i),
+                $v,
+            )
+        };
+    }
+    let m: [__m256i; 16] = [
+        msel!(w0, v0, 0),
+        msel!(w0, v0, 1),
+        msel!(w0, v0, 2),
+        msel!(w0, v0, 3),
+        msel!(w0, v0, 4),
+        msel!(w0, v0, 5),
+        msel!(w0, v0, 6),
+        msel!(w0, v0, 7),
+        msel!(w1, v1, 0),
+        msel!(w1, v1, 1),
+        msel!(w1, v1, 2),
+        msel!(w1, v1, 3),
+        msel!(w1, v1, 4),
+        msel!(w1, v1, 5),
+        msel!(w1, v1, 6),
+        msel!(w1, v1, 7),
+    ];
+    // state ymm: [lane0 word x4 | lane1 word x4]
+    let pair = |w: usize| -> __m256i {
+        let l0 = _mm_set1_epi32(state.add(w).read() as i32);
+        let l1 = _mm_set1_epi32(state.add(4 + w).read() as i32);
+        _mm256_inserti128_si256(_mm256_castsi128_si256(l0), l1, 1)
+    };
+    let mut a = pair(0);
+    let mut b = pair(1);
+    let mut c = pair(2);
+    let mut d = pair(3);
+    let (a0, b0, c0, d0) = (a, b, c, d);
+
+    macro_rules! rx {
+        ($f:literal, $a:ident, $b:ident, $c:ident, $d:ident, $mi:literal, $k:literal, $r:literal) => {{
+            // a = b + rol(a + f(b,c,d) + m + k): mk folds off the critical
+            // path, the chain is add/add/rol/add = 4 cycles per step
+            let mk = _mm256_add_epi32(m[$mi], _mm256_set1_epi32($k as i32));
+            let t = _mm256_add_epi32(
+                _mm256_add_epi32($a, _mm256_ternarylogic_epi32::<$f>($d, $c, $b)),
+                mk,
+            );
+            $a = _mm256_add_epi32(_mm256_rol_epi32::<$r>(t), $b);
+        }};
+    }
+    md5_avx512_schedule!(rx, m, a, b, c, d);
+
+    // fold back: state += (a,b,c,d) - elements 0/4 hold the two lanes
+    let mut acc = [0i32; 32];
+    _mm256_storeu_si256(acc.as_mut_ptr() as _, _mm256_add_epi32(a, a0));
+    _mm256_storeu_si256(acc.as_mut_ptr().add(8) as _, _mm256_add_epi32(b, b0));
+    _mm256_storeu_si256(acc.as_mut_ptr().add(16) as _, _mm256_add_epi32(c, c0));
+    _mm256_storeu_si256(acc.as_mut_ptr().add(24) as _, _mm256_add_epi32(d, d0));
+    for w in 0..4 {
+        state
+            .add(w)
+            .write(state.add(w).read().wrapping_add(acc[w * 8] as u32));
+        state
+            .add(4 + w)
+            .write(state.add(4 + w).read().wrapping_add(acc[w * 8 + 4] as u32));
+    }
+}
+
+/// Single-lane MD5 block in xmm (the C++ md5-avx512 port): same
+/// vpternlogd/vprold round shape on one lane.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f,avx512vl")]
+unsafe fn md5_block_x1_avx512(state: *mut u32, src: *const u8) {
+    use std::arch::x86_64::*;
+    let m: [__m128i; 16] = std::array::from_fn(|i| {
+        _mm_set1_epi32((src as *const i32).add(i).read_unaligned())
+    });
+    let mut a = _mm_set1_epi32(state.add(0).read() as i32);
+    let mut b = _mm_set1_epi32(state.add(1).read() as i32);
+    let mut c = _mm_set1_epi32(state.add(2).read() as i32);
+    let mut d = _mm_set1_epi32(state.add(3).read() as i32);
+    let (a0, b0, c0, d0) = (a, b, c, d);
+
+    macro_rules! rx {
+        ($f:literal, $a:ident, $b:ident, $c:ident, $d:ident, $mi:literal, $k:literal, $r:literal) => {{
+            let mk = _mm_add_epi32(m[$mi], _mm_set1_epi32($k as i32));
+            let t = _mm_add_epi32(
+                _mm_add_epi32($a, _mm_ternarylogic_epi32::<$f>($d, $c, $b)),
+                mk,
+            );
+            $a = _mm_add_epi32(_mm_rol_epi32::<$r>(t), $b);
+        }};
+    }
+    md5_avx512_schedule!(rx, m, a, b, c, d);
+
+    state
+        .add(0)
+        .write(state.add(0).read().wrapping_add(
+            _mm_cvtsi128_si32(_mm_add_epi32(a, a0)) as u32,
+        ));
+    state
+        .add(1)
+        .write(state.add(1).read().wrapping_add(
+            _mm_cvtsi128_si32(_mm_add_epi32(b, b0)) as u32,
+        ));
+    state
+        .add(2)
+        .write(state.add(2).read().wrapping_add(
+            _mm_cvtsi128_si32(_mm_add_epi32(c, c0)) as u32,
+        ));
+    state
+        .add(3)
+        .write(state.add(3).read().wrapping_add(
+            _mm_cvtsi128_si32(_mm_add_epi32(d, d0)) as u32,
+        ));
+}
+
 #[cfg(test)]
 mod x2_tests {
     use super::*;
@@ -2492,6 +2809,88 @@ mod x1_tests {
         }
         assert_eq!(s_asm, s_ref);
     }
+    #[test]
+    fn x1_avx512_matches_scalar() {
+        if !super::x86_use_avx512vl() {
+            return;
+        }
+        let mut data = vec![0u8; 64 * 41];
+        for (i, b) in data.iter_mut().enumerate() {
+            *b = (i as u32).wrapping_mul(40503) as u8;
+        }
+        let mut s_avx = [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476];
+        unsafe {
+            for blk in data.chunks_exact(64) {
+                md5_block_x1_avx512(s_avx.as_mut_ptr(), blk.as_ptr());
+            }
+        }
+        let mut s_ref = [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476];
+        for blk in data.chunks_exact(64) {
+            md5_process_block(&mut s_ref, blk);
+        }
+        assert_eq!(s_avx, s_ref);
+    }
+
+    #[test]
+    fn x2_avx512_matches_scalar() {
+        if !super::x86_use_avx512vl() {
+            return;
+        }
+        let mut d0 = vec![0u8; 64 * 29];
+        let mut d1 = vec![0u8; 64 * 29];
+        for (i, b) in d0.iter_mut().enumerate() {
+            *b = (i as u32).wrapping_mul(2654435761) as u8;
+        }
+        for (i, b) in d1.iter_mut().enumerate() {
+            *b = (i as u32).wrapping_mul(2246822519) as u8;
+        }
+        let init = [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476];
+        let mut st = [
+            0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476, // lane0
+            0x10325476u32, 0x98badcfe, 0xefcdab89, 0x67452301, // lane1
+        ];
+        unsafe {
+            for (b0, b1) in d0.chunks_exact(64).zip(d1.chunks_exact(64)) {
+                md5_block_x2_avx512(st.as_mut_ptr(), b0.as_ptr(), b1.as_ptr());
+            }
+        }
+        let mut r0 = init;
+        let mut r1 = [0x10325476u32, 0x98badcfe, 0xefcdab89, 0x67452301];
+        for (b0, b1) in d0.chunks_exact(64).zip(d1.chunks_exact(64)) {
+            md5_process_block(&mut r0, b0);
+            md5_process_block(&mut r1, b1);
+        }
+        assert_eq!(&st[..4], &r0);
+        assert_eq!(&st[4..], &r1);
+    }
+
+    /// same-block-to-both-lanes form used by the LaneProducer feed path
+    #[test]
+    fn x2_avx512_same_src() {
+        if !super::x86_use_avx512vl() {
+            return;
+        }
+        let mut d = vec![0u8; 64 * 19];
+        for (i, b) in d.iter_mut().enumerate() {
+            *b = (i as u32).wrapping_mul(8053) as u8;
+        }
+        let mut st = [
+            0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476,
+            0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476,
+        ];
+        unsafe {
+            for blk in d.chunks_exact(64) {
+                md5_block_x2_avx512(st.as_mut_ptr(), blk.as_ptr(), blk.as_ptr());
+            }
+        }
+        let mut r = [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476];
+        for blk in d.chunks_exact(64) {
+            md5_process_block(&mut r, blk);
+        }
+        assert_eq!(&st[..4], &r);
+        assert_eq!(&st[4..], &r);
+    }
+
     #[test]
     #[ignore]
     fn x1_bench() {

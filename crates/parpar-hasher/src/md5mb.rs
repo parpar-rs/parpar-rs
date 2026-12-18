@@ -8,6 +8,8 @@
 #[cfg(not(target_arch = "x86_64"))]
 use crate::md5::md5_process_block;
 use crate::md5::MD5_BLOCKSIZE as MD5_BLOCK;
+#[cfg(target_arch = "x86_64")]
+use std::arch::x86_64::__m512i;
 
 // state[l][w] - lane l, word w (a,b,c,d)
 pub struct Md5Mb<const N: usize> {
@@ -23,6 +25,10 @@ const IV: [u32; 4] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476];
 pub fn max_lanes() -> usize {
     #[cfg(target_arch = "x86_64")]
     {
+        if is_x86_feature_detected!("avx512f") {
+            // MD5Multi2_AVX512 equivalent: two interleaved 16-lane zmm chains
+            return 32;
+        }
         if is_x86_feature_detected!("avx2") {
             return 8;
         }
@@ -48,12 +54,36 @@ impl<const N: usize> Md5Mb<N> {
     fn block(st: &mut [[u32; 4]; N], ptrs: [&[u8]; N]) {
         #[cfg(target_arch = "x86_64")]
         unsafe {
-            if N == 8 && is_x86_feature_detected!("avx2") {
-                md5_mb8_block_avx2(
-                    &mut *(st as *mut _ as *mut [[u32; 4]; 8]),
-                    &*(ptrs.as_ptr() as *const [&[u8]; 8]),
+            if N == 32 && is_x86_feature_detected!("avx512f") {
+                md5_mb32_block_avx512(
+                    &mut *(st as *mut _ as *mut [[u32; 4]; 32]),
+                    &*(ptrs.as_ptr() as *const [&[u8]; 32]),
                 );
                 return;
+            }
+            if N == 16 && is_x86_feature_detected!("avx512f") {
+                md5_mb16_block_avx512(
+                    &mut *(st as *mut _ as *mut [[u32; 4]; 16]),
+                    &*(ptrs.as_ptr() as *const [&[u8]; 16]),
+                );
+                return;
+            }
+            if N == 8 {
+                if is_x86_feature_detected!("avx512f") && is_x86_feature_detected!("avx512vl")
+                {
+                    md5_mb8_block_avx512(
+                        &mut *(st as *mut _ as *mut [[u32; 4]; 8]),
+                        &*(ptrs.as_ptr() as *const [&[u8]; 8]),
+                    );
+                    return;
+                }
+                if is_x86_feature_detected!("avx2") {
+                    md5_mb8_block_avx2(
+                        &mut *(st as *mut _ as *mut [[u32; 4]; 8]),
+                        &*(ptrs.as_ptr() as *const [&[u8]; 8]),
+                    );
+                    return;
+                }
             }
             if N == 4 {
                 md5_mb4_block_sse(
@@ -266,6 +296,264 @@ unsafe fn md5_mb4_block_sse(st: *mut [[u32; 4]; 4], ptrs: &[&[u8]; 4]) {
     }
 }
 
+// ---------- AVX-512 paths (md5mb-sse.h AVX512 equivalents) ----------
+//
+// vpternlogd does each round's boolean function in one op (replacing
+// ~3 and/or/xor ops) and vprold rotates in one (replacing sll+srl+or).
+// The 16-lane zmm variant additionally halves instruction count per
+// lane vs AVX2 on Zen 4 (double-pumped) and doubles per-op width on
+// Zen 5 (native 512-bit datapaths).
+
+/// Full 16x16 dword transpose of the 16 lanes' message blocks, port of
+/// LOAD16 in md5mb-sse.h: 16 zmm loads + unpack tree -> m[0..15] where
+/// m[i][l] = word i of lane l's block.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f")]
+unsafe fn mb16_load(ptrs: &[&[u8]; 16]) -> [__m512i; 16] {
+    use std::arch::x86_64::*;
+    let i0 = _mm512_loadu_si512(ptrs[0].as_ptr() as _);
+    let i1 = _mm512_loadu_si512(ptrs[1].as_ptr() as _);
+    let i2 = _mm512_loadu_si512(ptrs[2].as_ptr() as _);
+    let i3 = _mm512_loadu_si512(ptrs[3].as_ptr() as _);
+    let i4 = _mm512_loadu_si512(ptrs[4].as_ptr() as _);
+    let i5 = _mm512_loadu_si512(ptrs[5].as_ptr() as _);
+    let i6 = _mm512_loadu_si512(ptrs[6].as_ptr() as _);
+    let i7 = _mm512_loadu_si512(ptrs[7].as_ptr() as _);
+    let i8 = _mm512_loadu_si512(ptrs[8].as_ptr() as _);
+    let i9 = _mm512_loadu_si512(ptrs[9].as_ptr() as _);
+    let i10 = _mm512_loadu_si512(ptrs[10].as_ptr() as _);
+    let i11 = _mm512_loadu_si512(ptrs[11].as_ptr() as _);
+    let i12 = _mm512_loadu_si512(ptrs[12].as_ptr() as _);
+    let i13 = _mm512_loadu_si512(ptrs[13].as_ptr() as _);
+    let i14 = _mm512_loadu_si512(ptrs[14].as_ptr() as _);
+    let i15 = _mm512_loadu_si512(ptrs[15].as_ptr() as _);
+    let i01a = _mm512_unpacklo_epi32(i0, i1);
+    let i01b = _mm512_unpackhi_epi32(i0, i1);
+    let i23a = _mm512_unpacklo_epi32(i2, i3);
+    let i23b = _mm512_unpackhi_epi32(i2, i3);
+    let i45a = _mm512_unpacklo_epi32(i4, i5);
+    let i45b = _mm512_unpackhi_epi32(i4, i5);
+    let i67a = _mm512_unpacklo_epi32(i6, i7);
+    let i67b = _mm512_unpackhi_epi32(i6, i7);
+    let i89a = _mm512_unpacklo_epi32(i8, i9);
+    let i89b = _mm512_unpackhi_epi32(i8, i9);
+    let i101a = _mm512_unpacklo_epi32(i10, i11);
+    let i101b = _mm512_unpackhi_epi32(i10, i11);
+    let i123a = _mm512_unpacklo_epi32(i12, i13);
+    let i123b = _mm512_unpackhi_epi32(i12, i13);
+    let i145a = _mm512_unpacklo_epi32(i14, i15);
+    let i145b = _mm512_unpackhi_epi32(i14, i15);
+    let i0123a = _mm512_unpacklo_epi64(i01a, i23a);
+    let i0123b = _mm512_unpackhi_epi64(i01a, i23a);
+    let i0123c = _mm512_unpacklo_epi64(i01b, i23b);
+    let i0123d = _mm512_unpackhi_epi64(i01b, i23b);
+    let i4567a = _mm512_unpacklo_epi64(i45a, i67a);
+    let i4567b = _mm512_unpackhi_epi64(i45a, i67a);
+    let i4567c = _mm512_unpacklo_epi64(i45b, i67b);
+    let i4567d = _mm512_unpackhi_epi64(i45b, i67b);
+    let i8901a = _mm512_unpacklo_epi64(i89a, i101a);
+    let i8901b = _mm512_unpackhi_epi64(i89a, i101a);
+    let i8901c = _mm512_unpacklo_epi64(i89b, i101b);
+    let i8901d = _mm512_unpackhi_epi64(i89b, i101b);
+    let i2345a = _mm512_unpacklo_epi64(i123a, i145a);
+    let i2345b = _mm512_unpackhi_epi64(i123a, i145a);
+    let i2345c = _mm512_unpacklo_epi64(i123b, i145b);
+    let i2345d = _mm512_unpackhi_epi64(i123b, i145b);
+    let i07a = _mm512_inserti64x4(i0123a, _mm512_castsi512_si256(i4567a), 1);
+    let i07b = _mm512_inserti64x4(i0123b, _mm512_castsi512_si256(i4567b), 1);
+    let i07c = _mm512_inserti64x4(i0123c, _mm512_castsi512_si256(i4567c), 1);
+    let i07d = _mm512_inserti64x4(i0123d, _mm512_castsi512_si256(i4567d), 1);
+    let i07e = _mm512_shuffle_i64x2(i0123a, i4567a, 0xEE);
+    let i07f = _mm512_shuffle_i64x2(i0123b, i4567b, 0xEE);
+    let i07g = _mm512_shuffle_i64x2(i0123c, i4567c, 0xEE);
+    let i07h = _mm512_shuffle_i64x2(i0123d, i4567d, 0xEE);
+    let i85a = _mm512_inserti64x4(i8901a, _mm512_castsi512_si256(i2345a), 1);
+    let i85b = _mm512_inserti64x4(i8901b, _mm512_castsi512_si256(i2345b), 1);
+    let i85c = _mm512_inserti64x4(i8901c, _mm512_castsi512_si256(i2345c), 1);
+    let i85d = _mm512_inserti64x4(i8901d, _mm512_castsi512_si256(i2345d), 1);
+    let i85e = _mm512_shuffle_i64x2(i8901a, i2345a, 0xEE);
+    let i85f = _mm512_shuffle_i64x2(i8901b, i2345b, 0xEE);
+    let i85g = _mm512_shuffle_i64x2(i8901c, i2345c, 0xEE);
+    let i85h = _mm512_shuffle_i64x2(i8901d, i2345d, 0xEE);
+    [
+        _mm512_shuffle_i64x2(i07a, i85a, 0x88),
+        _mm512_shuffle_i64x2(i07b, i85b, 0x88),
+        _mm512_shuffle_i64x2(i07c, i85c, 0x88),
+        _mm512_shuffle_i64x2(i07d, i85d, 0x88),
+        _mm512_shuffle_i64x2(i07a, i85a, 0xDD),
+        _mm512_shuffle_i64x2(i07b, i85b, 0xDD),
+        _mm512_shuffle_i64x2(i07c, i85c, 0xDD),
+        _mm512_shuffle_i64x2(i07d, i85d, 0xDD),
+        _mm512_shuffle_i64x2(i07e, i85e, 0x88),
+        _mm512_shuffle_i64x2(i07f, i85f, 0x88),
+        _mm512_shuffle_i64x2(i07g, i85g, 0x88),
+        _mm512_shuffle_i64x2(i07h, i85h, 0x88),
+        _mm512_shuffle_i64x2(i07e, i85e, 0xDD),
+        _mm512_shuffle_i64x2(i07f, i85f, 0xDD),
+        _mm512_shuffle_i64x2(i07g, i85g, 0xDD),
+        _mm512_shuffle_i64x2(i07h, i85h, 0xDD),
+    ]
+}
+
+/// zmm lane gather: st[l][w] over lanes 0..16 -> [w of lane0..15]
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f")]
+unsafe fn mb16_gather(st: *const u32, w: usize) -> __m512i {
+    use std::arch::x86_64::*;
+    let idx = _mm512_set_epi32(60, 56, 52, 48, 44, 40, 36, 32, 28, 24, 20, 16, 12, 8, 4, 0);
+    _mm512_i32gather_epi32::<4>(idx, st.add(w) as *const i32)
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f")]
+unsafe fn mb16_scatter(st: *mut u32, w: usize, v: __m512i) {
+    use std::arch::x86_64::*;
+    let idx = _mm512_set_epi32(60, 56, 52, 48, 44, 40, 36, 32, 28, 24, 20, 16, 12, 8, 4, 0);
+    _mm512_i32scatter_epi32::<4>(st.add(w) as *mut i32, idx, v);
+}
+
+#[cfg(target_arch = "x86_64")]
+macro_rules! mb_rx_zmm {
+    ($f:literal, $a:ident, $b:ident, $c:ident, $d:ident, $m:expr, $k:literal, $r:literal) => {{
+        let mk = _mm512_add_epi32($m, _mm512_set1_epi32($k as i32));
+        let t = _mm512_add_epi32(
+            _mm512_add_epi32($a, _mm512_ternarylogic_epi32::<$f>($d, $c, $b)),
+            mk,
+        );
+        $a = _mm512_add_epi32(_mm512_rol_epi32::<$r>(t), $b);
+    }};
+}
+
+/// 16-lane MD5 block on zmm (MD5Multi_AVX512). st = [lane][a,b,c,d].
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f")]
+unsafe fn md5_mb16_block_avx512(st: *mut [[u32; 4]; 16], ptrs: &[&[u8]; 16]) {
+    use std::arch::x86_64::*;
+    let m = mb16_load(ptrs);
+    let stp = st as *const u32;
+    let mut a = mb16_gather(stp, 0);
+    let mut b = mb16_gather(stp, 1);
+    let mut c = mb16_gather(stp, 2);
+    let mut d = mb16_gather(stp, 3);
+    let (a0, b0, c0, d0) = (a, b, c, d);
+
+    macro_rules! rx {
+        ($f:literal, $a:ident, $b:ident, $c:ident, $d:ident, $mi:literal, $k:literal, $r:literal) => {
+            mb_rx_zmm!($f, $a, $b, $c, $d, m[$mi], $k, $r)
+        };
+    }
+    crate::md5::md5_avx512_schedule!(rx, m, a, b, c, d);
+
+    let stm = st as *mut u32;
+    mb16_scatter(stm, 0, _mm512_add_epi32(a, a0));
+    mb16_scatter(stm, 1, _mm512_add_epi32(b, b0));
+    mb16_scatter(stm, 2, _mm512_add_epi32(c, c0));
+    mb16_scatter(stm, 3, _mm512_add_epi32(d, d0));
+}
+
+/// Two independent 16-lane groups stepped in lockstep in one instruction
+/// stream (MD5Multi2_AVX512): each chain's ~4c/round serial latency is
+/// covered by the other's issue slots.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f")]
+unsafe fn md5_mb32_block_avx512(st: *mut [[u32; 4]; 32], ptrs: &[&[u8]; 32]) {
+    use std::arch::x86_64::*;
+    let p0: &[&[u8]; 16] = &*(ptrs.as_ptr() as *const [&[u8]; 16]);
+    let p1: &[&[u8]; 16] = &*(ptrs.as_ptr().add(16) as *const [&[u8]; 16]);
+    let m0 = mb16_load(p0);
+    let m1 = mb16_load(p1);
+    let stp = st as *const u32;
+    let mut a = mb16_gather(stp, 0);
+    let mut b = mb16_gather(stp, 1);
+    let mut c = mb16_gather(stp, 2);
+    let mut d = mb16_gather(stp, 3);
+    let stp1 = stp.add(64);
+    let mut e = mb16_gather(stp1, 0);
+    let mut f = mb16_gather(stp1, 1);
+    let mut g = mb16_gather(stp1, 2);
+    let mut h = mb16_gather(stp1, 3);
+    let (a0, b0, c0, d0) = (a, b, c, d);
+    let (e0, f0, g0, h0) = (e, f, g, h);
+
+    macro_rules! rx {
+        ($imm:literal, $a:ident, $b:ident, $c:ident, $d:ident,
+         $e:ident, $f:ident, $g:ident, $h:ident,
+         $mi:literal, $k:literal, $r:literal) => {{
+            mb_rx_zmm!($imm, $a, $b, $c, $d, m0[$mi], $k, $r);
+            mb_rx_zmm!($imm, $e, $f, $g, $h, m1[$mi], $k, $r);
+        }};
+    }
+    crate::md5::md5_avx512_schedule2!(rx, m0, m1, a, b, c, d, e, f, g, h);
+
+    let stm = st as *mut u32;
+    mb16_scatter(stm, 0, _mm512_add_epi32(a, a0));
+    mb16_scatter(stm, 1, _mm512_add_epi32(b, b0));
+    mb16_scatter(stm, 2, _mm512_add_epi32(c, c0));
+    mb16_scatter(stm, 3, _mm512_add_epi32(d, d0));
+    let stm1 = stm.add(64);
+    mb16_scatter(stm1, 0, _mm512_add_epi32(e, e0));
+    mb16_scatter(stm1, 1, _mm512_add_epi32(f, f0));
+    mb16_scatter(stm1, 2, _mm512_add_epi32(g, g0));
+    mb16_scatter(stm1, 3, _mm512_add_epi32(h, h0));
+}
+
+/// 8-lane MD5 block on ymm (MD5Multi_AVX512_256) - ternlog+vprold
+/// round shape; dispatch target for AVX2-class group sizes on
+/// AVX512VL hardware.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx512f,avx512vl")]
+unsafe fn md5_mb8_block_avx512(st: *mut [[u32; 4]; 8], ptrs: &[&[u8]; 8]) {
+    use std::arch::x86_64::*;
+    let st = &mut *st;
+    let mut m = [_mm256_setzero_si256(); 16];
+    for i in 0..16 {
+        let w = |l: usize| u32::from_le_bytes(ptrs[l][i * 4..i * 4 + 4].try_into().unwrap()) as i32;
+        m[i] = _mm256_set_epi32(w(7), w(6), w(5), w(4), w(3), w(2), w(1), w(0));
+    }
+    let ld = |w: usize| {
+        _mm256_set_epi32(
+            st[7][w] as i32,
+            st[6][w] as i32,
+            st[5][w] as i32,
+            st[4][w] as i32,
+            st[3][w] as i32,
+            st[2][w] as i32,
+            st[1][w] as i32,
+            st[0][w] as i32,
+        )
+    };
+    let mut a = ld(0);
+    let mut b = ld(1);
+    let mut c = ld(2);
+    let mut d = ld(3);
+    let (a0, b0, c0, d0) = (a, b, c, d);
+
+    macro_rules! rx {
+        ($f:literal, $a:ident, $b:ident, $c:ident, $d:ident, $mi:literal, $k:literal, $r:literal) => {{
+            let mk = _mm256_add_epi32(m[$mi], _mm256_set1_epi32($k as i32));
+            let t = _mm256_add_epi32(
+                _mm256_add_epi32($a, _mm256_ternarylogic_epi32::<$f>($d, $c, $b)),
+                mk,
+            );
+            $a = _mm256_add_epi32(_mm256_rol_epi32::<$r>(t), $b);
+        }};
+    }
+    crate::md5::md5_avx512_schedule!(rx, m, a, b, c, d);
+
+    a = _mm256_add_epi32(a, a0);
+    b = _mm256_add_epi32(b, b0);
+    c = _mm256_add_epi32(c, c0);
+    d = _mm256_add_epi32(d, d0);
+
+    let mut t = [0i32; 8];
+    for (w, v) in [a, b, c, d].iter().enumerate() {
+        _mm256_storeu_si256(t.as_mut_ptr() as _, *v);
+        for l in 0..8 {
+            st[l][w] = t[l] as u32;
+        }
+    }
+}
+
 #[cfg(target_arch = "x86_64")]
 #[target_feature(enable = "avx2")]
 unsafe fn md5_mb8_block_avx2(st: *mut [[u32; 4]; 8], ptrs: &[&[u8]; 8]) {
@@ -382,6 +670,8 @@ mod tests {
         for &len in &[0usize, 1, 63, 64, 65, 127, 128, 129, 1000, 4096] {
             check::<4>(len);
             check::<8>(len);
+            check::<16>(len);
+            check::<32>(len);
         }
     }
 
