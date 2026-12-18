@@ -220,6 +220,33 @@ disk/tmpfs, and treat <5% diffs as noise. The repair scenario damages
 fresh copies each run with pristine sources kept outside the scan tree
 - the measured work is GF(2^16) reconstruction, not copying.
 
+### Run the benchmark in Docker
+
+`ghcr.io/parpar-rs/bench` is the zero-setup variant: the image builds
+parpar-rs from this source tree and bundles node + upstream ParPar +
+par2cmdline-turbo, so a single command runs the **full** comparison
+matrix (all three implementations) with no toolchain on the host:
+
+```sh
+# full run vs ParPar + turbo, 4 GiB dataset
+docker run --rm --tmpfs /tmp:size=6g ghcr.io/parpar-rs/bench
+
+# smaller machines: 1.5 GiB dataset
+docker run --rm --tmpfs /tmp:size=4g ghcr.io/parpar-rs/bench --small
+```
+
+- `--tmpfs /tmp` puts the default workdir on RAM - numbers are
+  cpu-bound like the methodology above. Without it the dataset lands
+  on container disk and io contaminates timings (bench.py notes this).
+- Any flag is passed through to bench.py: `--tag name` labels RESULT
+  lines, `--method NAME --create-only` sweeps a single GF16 kernel
+  (see GF_METHODS for names).
+- On Apple Silicon, docker runs the linux/arm64 variant - real
+  NEON/CLMul code path inside the Linux VM; near-native cpu, though
+  the VM's memory subsystem differs from bare metal.
+- Output: `RESULT|tag|label|wall|cpu` lines plus the summary table -
+  `docker run ... --tag myhost | tee results.txt`.
+
 CI runs `bench.py --small` on every push (ubuntu x64/arm64, windows,
 macOS) as an end-to-end smoke: RESULT lines and per-run artifacts are
 in the `bench.py` job of the Test Rust workflow. Hosted runners are
