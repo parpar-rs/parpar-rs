@@ -202,9 +202,9 @@ ahead on every machine.
 Linux/macOS/Windows - no other dependencies). It builds the release
 binaries, generates the dataset, runs the full create/verify/repair/
 scan matrix median-of-3, and prints `RESULT|tag|label|wall|cpu` lines
-plus a summary table. On macOS it auto-creates a 6 GiB RAM disk unless
-`--workdir` points elsewhere; on other platforms point `--workdir` at
-a tmpfs for disk-free numbers.
+plus a summary table. On macOS it auto-creates a RAM disk (4 GiB with
+`--small`, else 6 GiB) unless `--workdir` points elsewhere; on other
+platforms point `--workdir` at a tmpfs for disk-free numbers.
 
 ```sh
 python3 scripts/bench.py                          # ours only, 4 GiB set
@@ -218,6 +218,12 @@ For comparable results: close other load, put the workdir on a RAM
 disk/tmpfs, and treat <5% diffs as noise. The repair scenario damages
 fresh copies each run with pristine sources kept outside the scan tree
 - the measured work is GF(2^16) reconstruction, not copying.
+
+CI runs `bench.py --small` on every push (ubuntu x64/arm64, windows,
+macOS) as an end-to-end smoke: RESULT lines and per-run artifacts are
+in the `bench.py` job of the Test Rust workflow. Hosted runners are
+far noisier than the 5% rule above, so the job asserts nothing - it is
+for trending, not gating.
 
 Windows note: the v0.8.2 windows binary crashes with
 `0xC000001D` (illegal `popcnt` in bundled mimalloc, upstream
