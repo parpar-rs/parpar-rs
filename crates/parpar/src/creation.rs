@@ -127,12 +127,20 @@ pub fn run(mut cfg: args::CliConfig) -> std::result::Result<(), String> {
     }
     let scan_count = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let scan_stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    // wakes the scan ticker out of its 200ms sleep so join() doesn't add
+    // up to 200ms to every create (see Ticker for the same pattern)
+    let scan_wake = std::sync::Arc::new((std::sync::Mutex::new(()), std::sync::Condvar::new()));
     let scan_thread = if !quiet {
         let c = scan_count.clone();
         let stop = scan_stop.clone();
+        let wake = scan_wake.clone();
         Some(std::thread::spawn(move || {
             while !stop.load(std::sync::atomic::Ordering::Relaxed) {
-                std::thread::sleep(std::time::Duration::from_millis(200));
+                let (lock, cv) = &*wake;
+                let g = lock.lock().unwrap();
+                let _ = cv
+                    .wait_timeout(g, std::time::Duration::from_millis(200))
+                    .unwrap();
                 if stop.load(std::sync::atomic::Ordering::Relaxed) {
                     break;
                 }
@@ -158,6 +166,15 @@ pub fn run(mut cfg: args::CliConfig) -> std::result::Result<(), String> {
     } else {
         None
     };
+    let stop_scan = |scan_thread: Option<std::thread::JoinHandle<()>>| {
+        scan_stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let _g = scan_wake.0.lock().unwrap();
+        scan_wake.1.notify_one();
+        drop(_g);
+        if let Some(t) = scan_thread {
+            let _ = t.join();
+        }
+    };
     let mut files = match crate::fileinfo::file_info(
         &cfg.input_files,
         cfg.recurse,
@@ -167,18 +184,12 @@ pub fn run(mut cfg: args::CliConfig) -> std::result::Result<(), String> {
     ) {
         Ok(f) => f,
         Err(e) => {
-            scan_stop.store(true, std::sync::atomic::Ordering::Relaxed);
-            if let Some(t) = scan_thread {
-                let _ = t.join();
-            }
+            stop_scan(scan_thread);
             stderr_line(&e); // JS console.error(err); process.exit(1)
             std::process::exit(1);
         }
     };
-    scan_stop.store(true, std::sync::atomic::Ordering::Relaxed);
-    if let Some(t) = scan_thread {
-        let _ = t.join();
-    }
+    stop_scan(scan_thread);
     if files.is_empty() {
         stderr_line("No input files found."); // JS console.error path
         std::process::exit(1);

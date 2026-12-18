@@ -412,6 +412,10 @@ impl ProgressState {
 pub struct Ticker {
     pub state: Arc<Mutex<ProgressState>>,
     pub stop: Arc<AtomicBool>,
+    /// wakes the ticker out of its 200ms sleep so `stop` joins promptly
+    /// (joining a sleeping ticker would otherwise add up to 200ms to
+    /// every run; JS clearInterval has no such shutdown latency)
+    wake: Arc<(Mutex<()>, std::sync::Condvar)>,
     handle: Option<std::thread::JoinHandle<()>>,
 }
 
@@ -429,11 +433,17 @@ impl Ticker {
         state: Arc<Mutex<ProgressState>>,
     ) -> Ticker {
         let stop = Arc::new(AtomicBool::new(false));
+        let wake = Arc::new((Mutex::new(()), std::sync::Condvar::new()));
         let st2 = state.clone();
         let stop2 = stop.clone();
+        let wake2 = wake.clone();
         let handle = std::thread::spawn(move || {
             while !stop2.load(Ordering::Relaxed) {
-                std::thread::sleep(std::time::Duration::from_millis(200));
+                let (lock, cv) = &*wake2;
+                let g = lock.lock().unwrap();
+                let _ = cv
+                    .wait_timeout(g, std::time::Duration::from_millis(200))
+                    .unwrap();
                 if stop2.load(Ordering::Relaxed) {
                     break;
                 }
@@ -460,12 +470,16 @@ impl Ticker {
         Ticker {
             state,
             stop,
+            wake,
             handle: Some(handle),
         }
     }
 
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
+        let _g = self.wake.0.lock().unwrap();
+        self.wake.1.notify_one();
+        drop(_g);
         if let Some(h) = self.handle.take() {
             let _ = h.join();
         }
