@@ -18,23 +18,28 @@ COPY crates crates
 RUN cargo build --release -p parpar
 
 # ---- comparison implementations ----
-# Upstream ParPar (node) and par2cmdline-turbo, pinned to the versions
+# Upstream ParPar (node, smeinecke fork that continues animetosho/ParPar)
+# and par2cmdline-turbo's static release binary, pinned to the versions
 # BENCHMARKS.md measures against.
-FROM node:bookworm AS refs
+# Node 24: ParPar 0.6.0's native addon needs V8 APIs removed in Node 26.
+FROM node:24-bookworm AS refs
 ARG PARPAR_VER=v0.6.0
 ARG TURBO_VER=v1.5.0
+ARG TARGETARCH
 RUN set -eux; \
-    curl -fsSL "https://github.com/animetosho/par2cmdline-turbo/archive/refs/tags/${TURBO_VER}.tar.gz" | tar xz; \
-    cd "par2cmdline-turbo-${TURBO_VER#v}"; \
-    ./configure; make -j"$(nproc)"; \
-    cp par2 /opt/turbo-par2 2>/dev/null || cp turbo-par2 /opt/turbo-par2
+    apt-get update; \
+    apt-get install -y --no-install-recommends unzip; \
+    arch=$([ "${TARGETARCH:-amd64}" = arm64 ] && echo arm64 || echo amd64); \
+    curl -fsSL "https://github.com/animetosho/par2cmdline-turbo/releases/download/${TURBO_VER}/par2cmdline-turbo-${TURBO_VER#v}-linux-${arch}.zip" -o /tmp/turbo.zip; \
+    unzip /tmp/turbo.zip -d /opt; \
+    mv /opt/par2 /opt/turbo-par2
 RUN set -eux; \
     mkdir -p /opt/parpar; cd /opt/parpar; \
     curl -fsSL "https://github.com/smeinecke/ParPar/archive/refs/tags/${PARPAR_VER}.tar.gz" | tar xz --strip-components=1; \
     npm install --omit=dev --no-audit --no-fund
 
 # ---- runtime ----
-FROM node:bookworm-slim
+FROM node:24-bookworm-slim
 RUN apt-get update \
  && apt-get install -y --no-install-recommends python3 \
  && rm -rf /var/lib/apt/lists/*
