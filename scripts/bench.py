@@ -156,7 +156,8 @@ def make_ramdisk(gib):
         return None
     try:
         dev = subprocess.run(
-            ["hdiutil", "attach", "-nomount", f"ram://{gib * 2048}"],
+            ["hdiutil", "attach", "-nomount",
+             f"ram://{gib * 2048 * 1024}"],  # 512-byte sectors
             capture_output=True, text=True, check=True).stdout.strip()
         subprocess.run(["newfs_hfs", "-v", "parpar-bench", dev],
                        capture_output=True, check=True)
