@@ -155,7 +155,15 @@ fn non_utf8_readdir_entry_uses_lossy_path() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     let raw_name = std::ffi::OsString::from_vec(b"bad\xfffile.bin".to_vec());
-    std::fs::write(dir.join(&raw_name), b"x").unwrap();
+    // APFS rejects non-UTF-8 names outright (EILSEQ) - the lossy-readdir
+    // scenario cannot exist there, so skip on filesystems that cannot
+    // express the fixture.
+    if let Err(e) = std::fs::write(dir.join(&raw_name), b"x") {
+        if e.raw_os_error() == Some(libc::EILSEQ) {
+            return;
+        }
+        panic!("fixture create failed: {e}");
+    }
 
     let input = dir.to_string_lossy().into_owned();
     let err = file_info(&[input], Recurse::All, false, 1, None).unwrap_err();
