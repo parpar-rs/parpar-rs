@@ -2693,19 +2693,16 @@ unsafe fn md5_block_x2_avx512(state: *mut u32, src0: *const u8, src1: *const u8)
     }
     md5_avx512_schedule!(rx, m, a, b, c, d);
 
-    // fold back: state += (a,b,c,d) - elements 0/4 hold the two lanes
+    // fold back: state = init + result (a0..d0 hold the input state);
+    // elements 0/4 of each ymm hold the two lanes
     let mut acc = [0i32; 32];
     _mm256_storeu_si256(acc.as_mut_ptr() as _, _mm256_add_epi32(a, a0));
     _mm256_storeu_si256(acc.as_mut_ptr().add(8) as _, _mm256_add_epi32(b, b0));
     _mm256_storeu_si256(acc.as_mut_ptr().add(16) as _, _mm256_add_epi32(c, c0));
     _mm256_storeu_si256(acc.as_mut_ptr().add(24) as _, _mm256_add_epi32(d, d0));
     for w in 0..4 {
-        state
-            .add(w)
-            .write(state.add(w).read().wrapping_add(acc[w * 8] as u32));
-        state
-            .add(4 + w)
-            .write(state.add(4 + w).read().wrapping_add(acc[w * 8 + 4] as u32));
+        state.add(w).write(acc[w * 8] as u32);
+        state.add(4 + w).write(acc[w * 8 + 4] as u32);
     }
 }
 
@@ -2738,24 +2735,16 @@ unsafe fn md5_block_x1_avx512(state: *mut u32, src: *const u8) {
 
     state
         .add(0)
-        .write(state.add(0).read().wrapping_add(
-            _mm_cvtsi128_si32(_mm_add_epi32(a, a0)) as u32,
-        ));
+        .write(_mm_cvtsi128_si32(_mm_add_epi32(a, a0)) as u32);
     state
         .add(1)
-        .write(state.add(1).read().wrapping_add(
-            _mm_cvtsi128_si32(_mm_add_epi32(b, b0)) as u32,
-        ));
+        .write(_mm_cvtsi128_si32(_mm_add_epi32(b, b0)) as u32);
     state
         .add(2)
-        .write(state.add(2).read().wrapping_add(
-            _mm_cvtsi128_si32(_mm_add_epi32(c, c0)) as u32,
-        ));
+        .write(_mm_cvtsi128_si32(_mm_add_epi32(c, c0)) as u32);
     state
         .add(3)
-        .write(state.add(3).read().wrapping_add(
-            _mm_cvtsi128_si32(_mm_add_epi32(d, d0)) as u32,
-        ));
+        .write(_mm_cvtsi128_si32(_mm_add_epi32(d, d0)) as u32);
 }
 
 #[cfg(test)]
