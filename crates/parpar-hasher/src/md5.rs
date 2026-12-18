@@ -1468,14 +1468,22 @@ impl Md5X2 {
             // scalar on aarch64: the C++ port reaches the same conclusion
             // (dedicated arm64 GPR asm, no NEON) - a serial MD5 chain gains
             // nothing from 2-lane SIMD and pays for it in vector-op latency.
-            // Interleaved lockstep version recovers most of the asm's ILP.
-            // NOTE: the md5_aarch64 asm port measured SLOWER than this on
-            // web02's OoO core (0.27 vs 0.38 GB/s) - LLVM's dual-chain
-            // interleave wins there. The asm stays compiled+tested for
-            // weaker/in-order cores if ever needed.
             let (l0, l1) = self.state.split_at_mut(4);
             let l0: &mut [u32; 4] = l0.try_into().unwrap();
             let l1: &mut [u32; 4] = l1.try_into().unwrap();
+            #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+            {
+                // Two independent asm chains overlap better in OoO than the
+                // lockstep interleave: measured ~0.94 vs ~0.79 GB/s on Apple
+                // M3/M4. Apple-only: the asm loses on Neoverse-N1
+                // (0.27 vs 0.38); PARPAR_MD5ASM overrides.
+                if crate::use_md5_asm() {
+                    crate::md5_aarch64::md5_block_asm(l0, &block_data[..MD5_BLOCKSIZE]);
+                    crate::md5_aarch64::md5_block_asm(l1, &file_data[..MD5_BLOCKSIZE]);
+                    return;
+                }
+            }
+            // Interleaved lockstep version recovers most of the asm's ILP.
             md5_process_block_x2(
                 l0,
                 &block_data[..MD5_BLOCKSIZE],
@@ -1502,6 +1510,12 @@ impl Md5X2 {
         #[allow(unreachable_code)]
         {
             let l0: &mut [u32; 4] = (&mut self.state[..4]).try_into().unwrap();
+            #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+            {
+                if crate::use_md5_asm() {
+                    return crate::md5_aarch64::md5_block_asm(l0, &data[..MD5_BLOCKSIZE]);
+                }
+            }
             md5_process_block(l0, &data[..MD5_BLOCKSIZE]);
         }
     }
@@ -1519,7 +1533,15 @@ fn md5_block_x1(state: &mut [u32; 4], data: &[u8]) {
         return md5_block_x1_asm(state.as_mut_ptr(), data.as_ptr());
     }
     #[allow(unreachable_code)]
-    md5_process_block(state, &data[..MD5_BLOCKSIZE]);
+    {
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+        {
+            if crate::use_md5_asm() {
+                return crate::md5_aarch64::md5_block_asm(state, &data[..MD5_BLOCKSIZE]);
+            }
+        }
+        md5_process_block(state, &data[..MD5_BLOCKSIZE]);
+    }
 }
 
 /// Streaming single-lane MD5 (for HasherOutput / MD5Multi regions).
