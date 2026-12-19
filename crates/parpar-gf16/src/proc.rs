@@ -79,6 +79,18 @@ fn output_cksums_disabled() -> bool {
     })
 }
 
+/// Crew size for the auto (no -t) case: hardware concurrency, minus one
+/// core on small machines. Feed/hash/output side lanes run alongside the
+/// crew, so a full `nproc` crew oversubscribes small hosts - on a 4-core
+/// Gracemont N100, `nproc-1` is ~5% faster wall clock on both the
+/// single-file and multi-file create shapes.
+fn auto_thread_count() -> i32 {
+    let n = std::thread::available_parallelism()
+        .map(|n| n.get() as i32)
+        .unwrap_or(1);
+    if n <= 8 { (n - 1).max(1) } else { n }
+}
+
 /// Caller/worker shared configuration: caller methods validate against
 /// atomics while the worker owns the compute state. Config mutations go
 /// through the command channel so the worker sees them in FIFO order.
@@ -1962,13 +1974,9 @@ impl NativeGfProc {
             outputs_count: AtomicUsize::new(0),
             current_slice_size: AtomicU64::new(sz),
             pending: AtomicUsize::new(0),
-            num_threads: AtomicI32::new(
-                // C++ GfProc defaults to hardware concurrency; JS only calls
-                // setNumThreads when the user passes a count explicitly
-                std::thread::available_parallelism()
-                    .map(|n| n.get() as i32)
-                    .unwrap_or(1),
-            ),
+            // C++ GfProc defaults to hardware concurrency; JS only calls
+            // setNumThreads when the user passes a count explicitly
+            num_threads: AtomicI32::new(auto_thread_count()),
             progress_on: AtomicBool::new(false),
             closed: AtomicBool::new(false),
             worker_dead: AtomicBool::new(false),
@@ -2716,9 +2724,7 @@ impl GfProc for NativeGfProc {
     fn set_num_threads(&mut self, threads: i32) -> Result<i32> {
         // C++ setNumThreads(-1) means auto = hardware_concurrency
         let threads = if threads < 0 {
-            std::thread::available_parallelism()
-                .map(|n| n.get() as i32)
-                .unwrap_or(1)
+            auto_thread_count()
         } else {
             threads
         };
