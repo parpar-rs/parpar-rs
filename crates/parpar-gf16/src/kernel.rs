@@ -380,13 +380,17 @@ pub fn pick(method_id: i32) -> Box<dyn GfKernel> {
     }
     #[cfg(target_arch = "aarch64")]
     {
-        // NEON is baseline on aarch64; CLMul needs +pmull (the aes feature)
-        // and is the fastest kernel where available.
+        // NEON is baseline on aarch64. CLMul NEON only needs the base-ISA
+        // 8-bit polynomial multiply (pmull.8h) - the +pmull crypto extension
+        // is for the 64-bit form, which this kernel does not use - so it is
+        // available everywhere NEON is. The pmull flag is still a useful
+        // proxy for the newer cores where CLMul wins: on Cortex-A72 (no
+        // crypto ext) Shuffle is ~20% faster.
         let pmull = std::arch::is_aarch64_feature_detected!("aes");
-        let sha3 = pmull && std::arch::is_aarch64_feature_detected!("sha3");
+        let sha3 = std::arch::is_aarch64_feature_detected!("sha3");
         return match method_id {
             m if m == 4 => Box::new(crate::shuffle_neon::ShuffleNeon),
-            m if m == 28 && pmull => Box::new(crate::clmul_neon::ClmulNeon),
+            m if m == 28 => Box::new(crate::clmul_neon::ClmulNeon),
             m if m == 29 && sha3 => Box::new(crate::clmul_neon::ClmulSha3),
             m if m == method::LOOKUP => Box::new(Lookup),
             m if m == 2 || m == 3 => Box::new(Lookup),
@@ -482,13 +486,9 @@ pub fn pick_explicit(method_id: i32) -> Option<Box<dyn GfKernel>> {
             m if m == 2 || m == 3 => Some(Box::new(Lookup)),
             // NEON is baseline on aarch64
             4 => Some(Box::new(crate::shuffle_neon::ShuffleNeon)),
-            // CLMul needs +pmull (aes feature)
-            28 if std::arch::is_aarch64_feature_detected!("aes") => {
-                Some(Box::new(crate::clmul_neon::ClmulNeon))
-            }
-            29 if std::arch::is_aarch64_feature_detected!("aes")
-                && std::arch::is_aarch64_feature_detected!("sha3") =>
-            {
+            // CLMul NEON uses only base-ISA pmull.8h - no crypto ext needed
+            28 => Some(Box::new(crate::clmul_neon::ClmulNeon)),
+            29 if std::arch::is_aarch64_feature_detected!("sha3") => {
                 Some(Box::new(crate::clmul_neon::ClmulSha3))
             }
             _ => None,

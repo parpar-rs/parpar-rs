@@ -70,7 +70,7 @@ unsafe fn eor3q_u8(a: uint8x16_t, b: uint8x16_t, c: uint8x16_t) -> uint8x16_t {
 pub(crate) struct Coeffs([poly8x8_t; 3]);
 
 #[inline]
-#[target_feature(enable = "aes")]
+#[target_feature(enable = "neon")]
 pub(crate) unsafe fn make_coeffs(val: u16) -> Coeffs {
     let lo = vdup_n_p8((val & 0xff) as u8);
     let hi = vdup_n_p8((val >> 8) as u8);
@@ -78,7 +78,7 @@ pub(crate) unsafe fn make_coeffs(val: u16) -> Coeffs {
 }
 
 #[inline]
-#[target_feature(enable = "aes")]
+#[target_feature(enable = "neon")]
 unsafe fn reduction(
     low1: &mut poly16x8_t,
     low2: &mut poly16x8_t,
@@ -137,7 +137,7 @@ unsafe fn reduction(
 }
 
 #[inline]
-#[target_feature(enable = "aes")]
+#[target_feature(enable = "neon")]
 pub(crate) unsafe fn muladd_block(dst: *mut u8, src: *const u8, c: &Coeffs, add: bool) {
     // Two 16-byte half-block LD2s expose the upper eight words as ordinary
     // low-half PMULL operands. On Neoverse-N1 this avoids PMULL2's second
@@ -172,7 +172,7 @@ pub(crate) unsafe fn muladd_block(dst: *mut u8, src: *const u8, c: &Coeffs, add:
 /// loads and multiplies; the canonical representation deinterleaves and
 /// forms the Karatsuba middle plane here instead.
 #[inline]
-#[target_feature(enable = "aes")]
+#[target_feature(enable = "neon")]
 #[allow(clippy::type_complexity)]
 unsafe fn round1<const EXPANDED: bool>(
     src: *const u8,
@@ -218,7 +218,7 @@ unsafe fn round1<const EXPANDED: bool>(
 
 /// Accumulate-src round (pmacl): XOR the products into live accumulators.
 #[inline]
-#[target_feature(enable = "aes")]
+#[target_feature(enable = "neon")]
 #[allow(clippy::too_many_arguments)]
 unsafe fn round<const EXPANDED: bool>(
     low1: &mut poly16x8_t,
@@ -281,7 +281,7 @@ fn ctrl_prefetch_l1() -> bool {
 /// `pf_dst` mirrors packpf's doPrefetch=1 path: while accumulating, one
 /// PRFM per 64B line pulls the *next* dst tile into cache so its
 /// write-allocate misses overlap this sweep. May be null.
-#[target_feature(enable = "aes")]
+#[target_feature(enable = "neon")]
 pub(crate) unsafe fn muladd_multi_run(
     dst: &mut [u8],
     inputs: &[(&[u8], u16)],
@@ -374,7 +374,7 @@ pub(crate) unsafe fn muladd_multi_run(
 /// version leaves measurable send-wait time on the table).
 /// `region.len() == interleave * dst.len()`; scalar tail slots are
 /// contiguous per src.
-#[target_feature(enable = "aes")]
+#[target_feature(enable = "neon")]
 unsafe fn muladd_multi_packed_pass<const N: usize, const EXPANDED: bool>(
     dst: &mut [u8],
     region: &[u8],
@@ -563,7 +563,7 @@ unsafe fn muladd_multi_packed_pass<const N: usize, const EXPANDED: bool>(
     }
 }
 
-#[target_feature(enable = "aes")]
+#[target_feature(enable = "neon")]
 unsafe fn muladd_multi_packed_narrow<const EXPANDED: bool>(
     dst: &mut [u8],
     region: &[u8],
@@ -590,7 +590,7 @@ unsafe fn muladd_multi_packed_narrow<const EXPANDED: bool>(
 const EXPANDED_BLK: usize = 48;
 
 #[inline]
-#[target_feature(enable = "aes")]
+#[target_feature(enable = "neon")]
 unsafe fn expand_block48(dst: *mut u8, src: *const u8) {
     let data = vld2q_p8(src);
     let mid = veorq_p8(data.0, data.1);
@@ -603,7 +603,7 @@ unsafe fn expand_block48(dst: *mut u8, src: *const u8) {
 /// plane-expanded stream consumed by the expanded multiply passes. Both
 /// layouts use the same lane-inner block order, so this is one sequential
 /// read stream and one sequential 1.5x write stream.
-#[target_feature(enable = "aes")]
+#[target_feature(enable = "neon")]
 pub(crate) unsafe fn expand_packed_region_run(
     scratch: &mut [u8],
     region: &[u8],
@@ -624,7 +624,7 @@ pub(crate) unsafe fn expand_packed_region_run(
 /// Expanded-plane variant of the packed multi-source driver. The canonical
 /// region is retained for the all-coefficient-1 XOR fast path; nontrivial
 /// coefficients read only the expanded stream.
-#[target_feature(enable = "aes")]
+#[target_feature(enable = "neon")]
 pub(crate) unsafe fn muladd_multi_packed_expanded_run(
     dst: &mut [u8],
     canonical: &[u8],
@@ -735,7 +735,7 @@ pub(crate) unsafe fn muladd_multi_packed_expanded_run(
     }
 }
 
-#[target_feature(enable = "aes")]
+#[target_feature(enable = "neon")]
 unsafe fn xor_multi_packed_run(
     dst: &mut [u8],
     region: &[u8],
@@ -769,7 +769,7 @@ unsafe fn xor_multi_packed_run(
     }
 }
 
-#[target_feature(enable = "aes")]
+#[target_feature(enable = "neon")]
 pub(crate) unsafe fn muladd_multi_packed_run(
     dst: &mut [u8],
     region: &[u8],
@@ -905,7 +905,7 @@ pub(crate) fn muladd_scalar(dst: &mut [u8], src: &[u8], coeff: u16, add: bool) {
 }
 
 // Per-call loops must be #[target_feature] fns (see shuffle_avx2).
-#[target_feature(enable = "aes")]
+#[target_feature(enable = "neon")]
 unsafe fn muladd_run(dst: &mut [u8], src: &[u8], coeff: u16, add: bool) {
     let c = make_coeffs(coeff);
     let mut i = 0;
@@ -1166,7 +1166,7 @@ mod tests {
 
     #[test]
     fn mul_vs_scalar() {
-        if !std::arch::is_aarch64_feature_detected!("aes") {
+        if !std::arch::is_aarch64_feature_detected!("neon") {
             return;
         }
         let mut src = [0u8; BLK * 2];
@@ -1206,7 +1206,7 @@ mod tests {
 
     #[test]
     fn muladd_accumulates() {
-        if !std::arch::is_aarch64_feature_detected!("aes") {
+        if !std::arch::is_aarch64_feature_detected!("neon") {
             return;
         }
         let mut src = [0u8; BLK * 2];
@@ -1228,7 +1228,7 @@ mod tests {
 
     #[test]
     fn muladd_multi_vs_sequential() {
-        if !std::arch::is_aarch64_feature_detected!("aes") {
+        if !std::arch::is_aarch64_feature_detected!("neon") {
             return;
         }
         let k = ClmulNeon;
@@ -1265,7 +1265,7 @@ mod tests {
 
     #[test]
     fn muladd_multi_packed_all_coeff_one() {
-        if !std::arch::is_aarch64_feature_detected!("aes") {
+        if !std::arch::is_aarch64_feature_detected!("neon") {
             return;
         }
         let k = ClmulNeon;
@@ -1306,7 +1306,7 @@ mod tests {
 
     #[test]
     fn muladd_multi_packed_vs_sequential() {
-        if !std::arch::is_aarch64_feature_detected!("aes") {
+        if !std::arch::is_aarch64_feature_detected!("neon") {
             return;
         }
         let k = ClmulNeon;
@@ -1352,7 +1352,7 @@ mod tests {
     }
     #[test]
     fn muladd_multi_packed_expanded_matches_canonical() {
-        if !std::arch::is_aarch64_feature_detected!("aes") {
+        if !std::arch::is_aarch64_feature_detected!("neon") {
             return;
         }
         let k = ClmulNeon;
