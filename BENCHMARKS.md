@@ -48,9 +48,8 @@ verify/repair implementation; built from source on each machine).
 
 Comparability notes:
 
-- All x86-64 rows were re-measured with the v0.8.2 binary against
-  ParPar 0.6.0. The aarch64 row predates v0.8.2 (ParPar 0.4.6) but is
-  unaffected - the ARM code path was not touched in this release.
+- The Neoverse-N1 row was measured against ParPar 0.4.6; all other
+  rows against ParPar 0.6.0.
 - The Zen 5 and both Apple rows used the reduced `--small` dataset
   (1 GiB single + 10x50 MiB multi); internally consistent per row but
   not comparable to the full-dataset rows.
@@ -92,31 +91,30 @@ Wall clock (cpu time in parentheses). Lower is better.
 | **Zen 4 (7950X3D)** | | | |
 | multi | 2.62 s (14 cpu-s) | **2.0 s** (13 cpu-s) | 4.26 s (13 cpu-s) |
 | single | 4.61 s (18 cpu-s) | **4.15 s** (15 cpu-s) | 4.43 s (12 cpu-s) |
-| **Zen 5 (reduced dataset)** | | | |
+| **Zen 5** | | | |
 | multi | 1.61 s (4 cpu-s) | **0.81 s** (3 cpu-s) | 1.41 s (3 cpu-s) |
 | single | 1.40 s (4 cpu-s) | **1.11 s** (3 cpu-s) | 1.41 s (3 cpu-s) |
 | **Alder Lake-N (N100)** | | | |
 | multi | 9.66 s (37 cpu-s) | 18.42 s (70 cpu-s) | **9.24 s** (31 cpu-s) |
 | single | 11.64 s (45 cpu-s) | 19.63 s (74 cpu-s) | **9.59 s** (32 cpu-s) |
-| **Apple M4 (reduced dataset)** | | | |
+| **Apple M4** | | | |
 | multi | **0.41 s** (2.5 cpu-s) | 0.40 s (2.2 cpu-s) | 0.72 s (2.0 cpu-s) |
 | single | 1.60 s (8.5 cpu-s) | **1.45 s** (7.2 cpu-s) | 1.72 s (7.2 cpu-s) |
-| **Apple M3 (reduced dataset)** | | | |
+| **Apple M3** | | | |
 | multi | **0.39 s** (2.9 cpu-s) | 0.40 s (2.6 cpu-s) | 0.78 s (2.2 cpu-s) |
 | single | 1.59 s (9.2 cpu-s) | **1.47 s** (7.8 cpu-s) | 1.71 s (7.6 cpu-s) |
 
 - **AVX2-only x86 (Broadwell, Zen 3): parpar-rs keeps the multi-file
   edge** - ~20% better wall clock on Broadwell with ~14% less cpu,
-  ~5% on Zen 3 at equal cpu. Before v0.8.2 Broadwell was at parity;
-  the direct interleaved staging and packed multiply eliminated copy
-  passes that cost especially much on a dual-socket NUMA box.
-- **GFNI hardware (Zen 4, Zen 5): ParPar stays ahead.** The fused
-  packed-multiply work (see the historical notes) brought parpar-rs
-  from 3.26 s / 20 cpu-s to 2.2-2.9 s / ~14 cpu-s on the 7950X3D - near cpu
-  parity - but the reference still wins the wall clock, and wins
-  decisively on the small Zen 5 VM. The residual delta is
-  pipeline-side (feed and recovery-hash lanes), not the multiply: in
-  isolation both kernels reach ~55 GB/s/core on the 7950X3D.
+  ~5% on Zen 3 at equal cpu. Direct interleaved staging and the fused
+  packed multiply skip copy passes that cost most on a dual-socket
+  NUMA box.
+- **GFNI hardware (Zen 4, Zen 5): ParPar stays ahead.** parpar-rs is
+  near cpu parity (~14 cpu-s on the 7950X3D) but the reference still
+  wins the wall clock, and wins decisively on the small Zen 5 VM. The
+  residual delta is pipeline-side (feed and recovery-hash lanes), not
+  the multiply: in isolation both kernels reach ~55 GB/s/core on the
+  7950X3D.
 - **ParPar also wins the single-file shape on all three newer x86
   machines and both Apple boxes** - within one file the input checksum
   is a serial dependency, and the reference's fused read/hash/prepare
@@ -175,16 +173,16 @@ baseline is turbo.
 | **Zen 4 (7950X3D)** | | | |
 | single | **0.51 s** | 3.89 s | **7.6x** |
 | multi | **0.50 s** | 2.09 s | **4.2x** |
-| **Zen 5 (reduced dataset)** | | | |
+| **Zen 5** | | | |
 | single | **0.33 s** | 1.25 s | **3.7x** |
 | multi | **0.38 s** | 0.67 s | **1.8x** |
 | **Alder Lake-N (N100)** | | | |
 | single | **1.27 s** (5 cpu-s) | 4.04 s (4 cpu-s) | **3.2x** |
 | multi | **1.26 s** (5 cpu-s) | 2.26 s (4 cpu-s) | **1.8x** |
-| **Apple M4 (reduced dataset)** | | | |
+| **Apple M4** | | | |
 | single | **0.31 s** (2.1 cpu-s) | 1.45 s (1.5 cpu-s) | **4.7x** |
 | multi | **0.17 s** (1.1 cpu-s) | 0.41 s (0.7 cpu-s) | **2.4x** |
-| **Apple M3 (reduced dataset)** | | | |
+| **Apple M3** | | | |
 | single | **0.21 s** (2.2 cpu-s) | 1.46 s (1.5 cpu-s) | **7.0x** |
 | multi | **0.11 s** (1.1 cpu-s) | 0.41 s (0.8 cpu-s) | **3.7x** |
 
@@ -219,10 +217,10 @@ byte-identically.
 | Zen 1 | **2.70 s** (24 cpu-s) | 3.60 s (12 cpu-s) | **1.3x** |
 | Zen 3 | **1.62 s** (11 cpu-s) | 2.36 s (6 cpu-s) | **1.45x** |
 | Zen 4 (7950X3D) | **1.97 s** | 2.92 s | **1.5x** |
-| Zen 5 (reduced dataset) | **0.90 s** | 0.99 s | **1.1x** |
+| Zen 5 | **0.90 s** | 0.99 s | **1.1x** |
 | Alder Lake-N (N100) | **3.87 s** (12 cpu-s) | 3.94 s (8 cpu-s) | 1.02x |
-| Apple M4 (reduced dataset) | **0.47 s** (2.0 cpu-s) | 0.74 s (1.4 cpu-s) | **1.6x** |
-| Apple M3 (reduced dataset) | **0.41 s** (2.2 cpu-s) | 0.71 s (1.4 cpu-s) | **1.7x** |
+| Apple M4 | **0.47 s** (2.0 cpu-s) | 0.74 s (1.4 cpu-s) | **1.6x** |
+| Apple M3 | **0.41 s** (2.2 cpu-s) | 0.71 s (1.4 cpu-s) | **1.7x** |
 
 Structure of the win: verification contributes only ~0.6 s of the
 aarch64 wall clock. Reconstruction feeds all 2000 input slices (2 GiB)
@@ -251,21 +249,19 @@ the missing slices. Same measurement protocol as repair.
 | Zen 1 | **2.75 s** (23 cpu-s) | 3.25 s (10 cpu-s) | **1.2x** |
 | Zen 3 | **1.68 s** | 2.13 s | **1.26x** |
 | Zen 4 (7950X3D) | **2.07 s** | 2.78 s | **1.35x** |
-| Zen 5 (reduced dataset) | **0.87 s** | 0.94 s | **1.1x** |
+| Zen 5 | **0.87 s** | 0.94 s | **1.1x** |
 | Alder Lake-N (N100) | 3.87 s (11 cpu-s) | **3.46 s** (7 cpu-s) | 0.89x |
-| Apple M4 (reduced dataset) | **0.43 s** (1.8 cpu-s) | 0.60 s (1.2 cpu-s) | **1.4x** |
-| Apple M3 (reduced dataset) | **0.40 s** (2.1 cpu-s) | 0.57 s (1.2 cpu-s) | **1.4x** |
+| Apple M4 | **0.43 s** (1.8 cpu-s) | 0.60 s (1.2 cpu-s) | **1.4x** |
+| Apple M3 | **0.40 s** (2.1 cpu-s) | 0.57 s (1.2 cpu-s) | **1.4x** |
 
-An earlier measurement of this shape had turbo *ahead* on x86-64 -
-that result measured a degenerate dataset whose test files were
-byte-identical copies of each other, so "missing" slices were found
-in place in neighboring files and the scan never actually ran. With
-independent random file contents the scan does its real work, and
-parpar-rs's segment-parallel scan plus parallel reconstruction is
-ahead on every machine - except the N100, the one row where turbo
-wins outright (3.46 vs 3.87 s). With only four Gracemont cores the
-parallel scan's overhead costs more than the serialization it
-avoids.
+The test files use independent random contents, so displaced slices
+must genuinely be found by the scan - byte-identical copies would let
+"missing" slices be found in place in neighboring files and the scan
+would never run. parpar-rs's segment-parallel scan plus parallel
+reconstruction is ahead on every machine - except the N100, the one
+row where turbo wins outright (3.46 vs 3.87 s): with only four
+Gracemont cores the parallel scan's overhead costs more than the
+serialization it avoids.
 
 ## Reproducing
 
@@ -360,11 +356,11 @@ in the `bench.py` job of the Test Rust workflow. Hosted runners are
 far noisier than the 5% rule above, so the job asserts nothing - it is
 for trending, not gating.
 
-Windows note: the v0.8.2 windows binary crashes with
-`0xC000001D` (illegal `popcnt` in bundled mimalloc, upstream
-microsoft/mimalloc#1291) on CPUs without POPCNT - anything pre-2008
-Intel / pre-Bulldozer AMD. bench.py itself runs fine on Windows; the
-crash is in the measured binary, not the harness.
+Windows note: the release binary crashes with `0xC000001D` (illegal
+`popcnt` in bundled mimalloc, upstream microsoft/mimalloc#1291) on
+CPUs without POPCNT - anything pre-2008 Intel / pre-Bulldozer AMD.
+bench.py itself runs fine on Windows; the crash is in the measured
+binary, not the harness.
 
 ### Notes for spinning disks
 
@@ -373,48 +369,9 @@ the equation. On rotational media the parallel verifier's out-of-order
 reads can cost more seeks than serial reading saves in cpu - use `-t1`
 to force sequential io patterns.
 
-## Historical notes
+## Negative results
 
-### The GFNI creation gap (fixed in v0.8.2)
-
-Earlier measurements showed parpar-rs 50-60% behind the reference on
-GFNI+AVX-512 machines (3.26 s vs 2.17 s on the 7950X3D). The root cause was
-twofold: every x86 kernel lacked a fused multi-input packed multiply
-(each output tile was read-modify-written once per input instead of
-once per multi-input group), and the controller-driven input/output
-prefetch hints cost front-end throughput the hardware prefetcher
-recovered for free. v0.8.2 ports the C++ register-resident fusion to
-every auto-selectable x86 kernel (affine 1x: 6 inputs/pass on AVX-512,
-3 on AVX2/GFNI; shuffle: 2/3/4 on AVX2/AVX-512/VBMI), enables direct
-interleaved staging for non-identity kernels, and disables the
-controller prefetch by default. All outputs verified byte-identical;
-isolated kernel throughput now matches the C++ oracle at
-~55 GB/s/core.
-
-### Progress-ticker shutdown latency (fixed, all platforms)
-
-Every create call paid up to ~400 ms of fixed overhead: the scan-phase
-and processing-phase progress threads each `sleep(200 ms)` per tick,
-and `join()` on shutdown blocked until the in-flight sleep finished -
-~410 ms on an 8 MiB create where ParPar spends ~50 ms. JS's
-`setInterval` has no such teardown cost. Both tickers now sleep on a
-`Condvar` and are woken on stop; tiny creates dropped to ~14 ms and
-every create/verify/repair row improved ~0.3-0.4 s (e.g. M4
-create-multi 0.81 → 0.39 s, Zen 3 create-multi 1.0 → 0.56 s).
-
-### Corrections to earlier versions of this page
-
-An earlier version of this page measured creation with `-r10`, which
-selects *10 recovery slices* in parpar semantics - not 10% redundancy -
-while the turbo comparison rows ran at true 10% (20x the recovery
-compute). Separately, repair measurements kept backup copies of the
-damaged files inside the scan directory, so the verifier found the
-"destroyed" slices in the backups and measured copying, not
-reconstruction. Both are fixed in the tables above.
-
-### Negative results
-
-Findings that did *not* produce optimizations, recorded so they are
+Findings that did *not* produce an optimization, recorded so they are
 not re-investigated:
 
 - **NEON MD5 multibuffer (aarch64)**: interleaving 4 independent MD5
@@ -448,21 +405,19 @@ not re-investigated:
 - **CRC32 folding via PMULL (aarch64)**: serial `crc32d` already runs
   at 12.5 GB/s per core on N1; folding does not pay off. CRC32 is not
   the pipeline bottleneck on ARM regardless: MD5 is 15-30x slower.
-- **`target-cpu=neoverse-n1` builds**: retested after the
-  position-private iteration restructure - no end-to-end benefit over
-  the generic baseline. The eventual aarch64 win came from changing
-  data layout and pipeline traffic, not from target-cpu scheduling.
+- **`target-cpu=neoverse-n1` builds**: no end-to-end benefit over the
+  generic baseline - the aarch64 wins came from changing data layout
+  and pipeline traffic, not from target-cpu scheduling.
 - **Parallelizing the per-flush interleave copy across the worker
   crew**: the copy compresses 10-20x but wall time does not improve -
-  the memory bandwidth was already saturated by the multiply. The
-  eventual fix was eliminating that copy entirely with direct
-  interleaved input staging.
+  the memory bandwidth was already saturated by the multiply. The copy
+  has since been eliminated entirely by direct interleaved input
+  staging.
 - **Oracle-kernel FFI integration**: wiring ParPar's exact NEON kernel
   object code into the parpar-rs pipeline produced byte-identical
-  output but no wall-clock change - evidence that simply swapping in
-  the reference instruction sequence was insufficient. The final win
-  required the surrounding input/output layouts and pipeline traffic
-  to change as well.
+  output but no wall-clock change - simply swapping in the reference
+  instruction sequence is insufficient; the surrounding input/output
+  layouts and pipeline traffic have to change as well.
 - **Controller-driven prefetch hints (x86 + aarch64)**: prefetching
   the next output tile and next-round input from the controller
   thread costs ~20% crew cpu on Zen 4 - the hardware prefetcher does
