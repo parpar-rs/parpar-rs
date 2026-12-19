@@ -40,6 +40,7 @@ verify/repair implementation; built from source on each machine).
 | Broadwell | x86-64 | 2x Intel Xeon E5-2680 v4, 2.40GHz | 28C/56T | AVX2 | Shuffle (AVX2) | 0.6.0 |
 | Neoverse-N1 | aarch64 | Ampere Neoverse-N1 | 12 | NEON, PMULL | CLMul (NEON) | 0.4.6 |
 | Zen 1 | x86-64 | Ryzen 7 1700X | 8C/16T | AVX2 | Shuffle (AVX2) | 0.6.0 |
+| Kaby Lake-R | x86-64 | Intel Core i7-8550U, 1.80GHz | 4C/8T | AVX2 | Shuffle (AVX2) | 0.6.0 |
 | Zen 3 | x86-64 | Ryzen 7 5800X | 8C/16T | AVX2, VAES, VPCLMULQDQ | Shuffle (AVX2) | 0.6.0 |
 | Zen 4 | x86-64 | Ryzen 9 7950X3D | 8 CPU | GFNI, AVX-512, VBMI | Affine (GFNI+AVX512) | 0.6.0 |
 | Zen 5 | x86-64 | Ryzen 9 9950X | 4 CPU | GFNI, AVX-512, VBMI | Affine (GFNI+AVX512) | 0.6.0 |
@@ -74,6 +75,9 @@ Comparability notes:
 - The Sandy Bridge row was measured with master build 8798a58
   (including the SSSE3 auto-dispatch fix) on an idle Proxmox host
   against ParPar 0.6.0.
+- The Kaby Lake-R row was measured with master build d7af9df
+  (including the small-host auto-thread fix) on an idle laptop
+  against ParPar 0.6.0.
 
 ## Results: creation
 
@@ -93,6 +97,9 @@ Wall clock (cpu time in parentheses). Lower is better.
 | **Zen 1** | | | |
 | multi | **5.69 s** (82 cpu-s) | 6.23 s (82 cpu-s) | 6.86 s (67 cpu-s) |
 | single | **6.01 s** (85 cpu-s) | 6.61 s (86 cpu-s) | 7.09 s (69 cpu-s) |
+| **Kaby Lake-R** | | | |
+| multi | **6.85 s** (51 cpu-s) | 8.22 s (57 cpu-s) | 8.83 s (55 cpu-s) |
+| single | **7.83 s** (60 cpu-s) | 8.42 s (60 cpu-s) | 8.98 s (57 cpu-s) |
 | **Zen 3** | | | |
 | multi | **3.42 s** (31 cpu-s) | 3.6 s (31 cpu-s) | 4.75 s (38 cpu-s) |
 | single | 4.22 s (31 cpu-s) | **3.9 s** (32 cpu-s) | 4.89 s (35 cpu-s) |
@@ -145,6 +152,11 @@ Wall clock (cpu time in parentheses). Lower is better.
   256-bit datapath costs everyone equally, and parpar-rs keeps its
   usual edge (~9% wall over ParPar at equal cpu, ~22% more cpu than
   turbo for the same math).
+- **Kaby Lake-R (i7-8550U) sweeps every row** - the 15W mobile part
+  keeps the AVX2 creation edge (1.2x multi / 1.1x single over ParPar)
+  and, unlike the N100, also takes the repair and scan rows, though
+  the scan margin compresses to 1.1x - four weak cores again leave
+  little room for the parallel scan's overhead.
 - **GFNI without AVX-512 (Alder Lake-N) flips the GFNI story.**
   ParPar collapses to ~2x slower wall at ~2x the cpu - its GFNI
   kernels are AVX-512-only, so on GFNI+AVX2 silicon it falls back to
@@ -185,6 +197,9 @@ baseline is turbo.
 | **Zen 1** | | | |
 | single | **0.66 s** (8 cpu-s) | 3.77 s (4 cpu-s) | **5.7x** |
 | multi | **0.64 s** (8 cpu-s) | 2.10 s (4 cpu-s) | **3.3x** |
+| **Kaby Lake-R** | | | |
+| single | **0.74 s** (5 cpu-s) | 3.23 s (3 cpu-s) | **4.4x** |
+| multi | **0.71 s** (5 cpu-s) | 1.87 s (4 cpu-s) | **2.6x** |
 | **Zen 3** | | | |
 | single | **0.53 s** | 3.13 s | **5.8x** |
 | multi | **0.55 s** | 1.48 s | **2.7x** |
@@ -234,6 +249,7 @@ byte-identically.
 | Broadwell | **3.08 s** | 5.23 s | **1.7x** |
 | Neoverse-N1 | **3.87 s** (20 cpu-s) | 5.34 s (15 cpu-s) | **1.4x** |
 | Zen 1 | **2.70 s** (24 cpu-s) | 3.60 s (12 cpu-s) | **1.3x** |
+| Kaby Lake-R | **2.48 s** (13 cpu-s) | 3.09 s (8 cpu-s) | **1.25x** |
 | Zen 3 | **1.62 s** (11 cpu-s) | 2.36 s (6 cpu-s) | **1.45x** |
 | Zen 4 (7950X3D) | **1.97 s** | 2.92 s | **1.5x** |
 | Zen 5 | **0.90 s** | 0.99 s | **1.1x** |
@@ -267,6 +283,7 @@ the missing slices. Same measurement protocol as repair.
 | Broadwell | **3.07 s** | 5.13 s | **1.7x** |
 | Neoverse-N1 | **2.91 s** (16 cpu-s) | 4.84 s (11 cpu-s) | **1.7x** |
 | Zen 1 | **2.75 s** (23 cpu-s) | 3.25 s (10 cpu-s) | **1.2x** |
+| Kaby Lake-R | **2.44 s** (12 cpu-s) | 2.72 s (6 cpu-s) | **1.1x** |
 | Zen 3 | **1.68 s** | 2.13 s | **1.26x** |
 | Zen 4 (7950X3D) | **2.07 s** | 2.78 s | **1.35x** |
 | Zen 5 | **0.87 s** | 0.94 s | **1.1x** |
