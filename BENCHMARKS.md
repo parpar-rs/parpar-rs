@@ -323,18 +323,49 @@ serialization it avoids.
 ## CI-hosted runners
 
 `bench-matrix.yml` runs the same `--small` suite plus a forced-method
-kernel sweep on GitHub-hosted runners. These are shared ~4-vCPU
-virtual machines, so absolute numbers are noisy and have no
-turbo/ParPar columns - their value is kernel-dispatch coverage on
-silicon we cannot reach otherwise.
+kernel sweep on GitHub-hosted runners (workflow_dispatch or every
+master push), fetching the same pinned turbo v1.5.0 / ParPar v0.6.0
+reference binaries. These are shared ~4-vCPU virtual machines, so
+absolute numbers are noisier than the dedicated-hardware rows above -
+treat them as dispatch-coverage datapoints, not precise rankings.
 
-| runner | actual CPU | kernel selected | create-multi | create-single | verify-1/m | repair | scan |
-| --- | --- | --- | --- | --- | --- | --- | --- |
-| macos-15 | Apple M1 (Virtual) | CLMul (NEON) | 1.55 s | 6.14 s | 1.29 / 0.63 s | 1.21 s | 1.85 s |
-| ubuntu-24.04-arm | Ampere Neoverse-N2 | CLMul (SHA3) | 0.96 s | 3.03 s | 0.47 / 0.23 s | 0.70 s | 0.66 s |
-| ubuntu-latest | AMD EPYC 7763 (Zen 3) | Shuffle (AVX2) | 0.90 s | 2.80 s | 0.63 / 0.31 s | 0.88 s | 0.84 s |
-| windows-latest | AMD EPYC 9V45 (Zen 4c) | GFNI/AVX-512 path | 0.55 s | 1.62 s | 0.41 / 0.20 s | 0.56 s | 0.54 s |
-| macos-15-intel | Intel Core i7-8700B (Coffee Lake) | Shuffle (AVX2) | 1.66 s | 7.21 s | 0.73 / 0.33 s | 1.29 s | 1.22 s |
+| runner | actual CPU | kernel selected |
+| --- | --- | --- |
+| macos-15 | Apple M1 (Virtual) | CLMul (NEON) |
+| ubuntu-24.04-arm | Ampere Neoverse-N2 | CLMul (SHA3) |
+| ubuntu-latest | AMD EPYC 7763 (Zen 3) | Shuffle (AVX2) |
+| windows-latest | AMD EPYC 9V45 (Zen 4c) | GFNI/AVX-512 path |
+| macos-15-intel | Intel Core i7-8700B (Coffee Lake) | Shuffle (AVX2) |
+
+Creation, wall clock (median-of-3, `--small` dataset):
+
+| workload | parpar-rs | ParPar | turbo |
+| --- | --- | --- | --- |
+| **macos-15 (M1)** | | | |
+| multi | **1.22 s** | 1.56 s | 1.25 s |
+| single | 3.63 s | 4.17 s | **3.36 s** |
+| **ubuntu-24.04-arm (N2)** | | | |
+| multi | **1.04 s** | 1.61 s | 1.21 s |
+| single | **3.16 s** | 4.41 s | 3.69 s |
+| **ubuntu-latest (Zen 3)** | | | |
+| multi | **0.54 s** | 1.00 s | 0.79 s |
+| single | 1.74 s | 2.61 s | **1.71 s** |
+| **windows-latest (Zen 4c)** | | | |
+| multi | **0.60 s** | 1.01 s | 0.78 s |
+| single | **1.61 s** | 2.23 s | 1.67 s |
+| **macos-15-intel (Coffee Lake)** | | | |
+| multi | **0.93 s** | 1.27 s | 1.17 s |
+| single | 4.03 s | **3.03 s** | 3.61 s |
+
+verify / repair / scan, parpar-rs vs turbo (wall):
+
+| runner | verify-single | verify-multi | repair | scan |
+| --- | --- | --- | --- | --- |
+| macos-15 (M1) | **0.73** / 1.85 | **0.34** / 0.51 | 0.94 / 0.94 | 0.91 / **0.75** |
+| ubuntu-24.04-arm (N2) | **0.48** / 1.89 | **0.23** / 0.51 | **0.69** / 0.99 | **0.66** / 0.82 |
+| ubuntu-latest (Zen 3) | **0.47** / 1.41 | **0.23** / 0.38 | 0.69 / 0.70 | 0.67 / **0.57** |
+| windows-latest (Zen 4c) | **0.43** / 1.49 | **0.22** / 0.41 | **0.53** / 0.69 | **0.51** / 0.59 |
+| macos-15-intel | **0.48** / 1.60 | **0.23** / 0.43 | **0.85** / 0.91 | **0.77** / 0.84 |
 
 Sweep notes:
 
@@ -344,14 +375,15 @@ Sweep notes:
   `shuffle-vbmi` (0.55 s) edges `affine-avx512` (0.61 s) as expected
   on a narrow AVX-512 core.
 - Neoverse-N2 reports +SHA3 and the sha3 path runs; CLMul leads as
-  on N1. First N2 coverage.
+  on N1. parpar-rs wins every row on this runner - the cleanest
+  aarch64 result in the matrix.
 - The apple-silicon runner is an M1 VM (not M3/M4-class), so it
   cannot improve the Apple table rows - it confirms the no-SHA3
   aarch64 dispatch picks CLMul (NEON).
-- intel-mac's baseline landed ~25% above the same method's explicit
-  sweep run; likely cold-cache first-run effects on the hosted VM.
-  Explicit `shuffle-avx2` and the nopacked/ctrlpf toggles all
-  clustered at 1.0-1.3 s.
+- Single-file creation still goes to the reference implementations
+  on three of five runners (serial MD5 lane), mirroring the
+  dedicated-hardware pattern; multi-file creation is ours on all
+  five.
 
 ## Reproducing
 
