@@ -43,8 +43,8 @@ verify/repair implementation; built from source on each machine).
 | Zen 4 | x86-64 | Ryzen 9 7950X3D | 8 CPU | GFNI, AVX-512, VBMI | Affine (GFNI+AVX512) | 0.6.0 |
 | Zen 5 | x86-64 | Ryzen 9 9950X | 4 CPU | GFNI, AVX-512, VBMI | Affine (GFNI+AVX512) | 0.6.0 |
 | Alder Lake-N | x86-64 | Intel N100 (Gracemont) | 4C/4T | GFNI, AVX2, VAES, VPCLMULQDQ | Affine (GFNI+AVX2) | 0.6.0 |
-| Apple M4 | aarch64 | Apple M4 (Docker Desktop VM) | 8 CPU | NEON, PMULL, SHA3 | CLMul (SHA3) | 0.6.0 |
-| Apple M3 | aarch64 | Apple M3 (Docker Desktop VM) | 11 CPU | NEON, PMULL, SHA3 | CLMul (SHA3) | 0.6.0 |
+| Apple M4 | aarch64 | Apple M4 | 8 CPU | NEON, PMULL, SHA3 | CLMul (SHA3) | 0.6.0 |
+| Apple M3 | aarch64 | Apple M3 | 11 CPU | NEON, PMULL, SHA3 | CLMul (SHA3) | 0.6.0 |
 
 Comparability notes:
 
