@@ -299,6 +299,9 @@ toolchain on the host:
 # full run vs ParPar + turbo, 4 GiB dataset
 docker run --rm --tmpfs /tmp:size=6g ghcr.io/parpar-rs/bench
 
+# podman: identical flags
+podman run --rm --tmpfs /tmp:size=6g ghcr.io/parpar-rs/bench
+
 # smaller machines: 1.5 GiB dataset
 docker run --rm --tmpfs /tmp:size=4g ghcr.io/parpar-rs/bench --small
 ```
