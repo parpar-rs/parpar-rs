@@ -320,6 +320,39 @@ row where turbo still wins outright (3.39 vs 3.75 s): with only four
 Gracemont cores the parallel scan's overhead costs more than the
 serialization it avoids.
 
+## CI-hosted runners
+
+`bench-matrix.yml` runs the same `--small` suite plus a forced-method
+kernel sweep on GitHub-hosted runners. These are shared ~4-vCPU
+virtual machines, so absolute numbers are noisy and have no
+turbo/ParPar columns - their value is kernel-dispatch coverage on
+silicon we cannot reach otherwise.
+
+| runner | actual CPU | kernel selected | create-multi | create-single | verify-1/m | repair | scan |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| macos-15 | Apple M1 (Virtual) | CLMul (NEON) | 1.55 s | 6.14 s | 1.29 / 0.63 s | 1.21 s | 1.85 s |
+| ubuntu-24.04-arm | Ampere Neoverse-N2 | CLMul (SHA3) | 0.96 s | 3.03 s | 0.47 / 0.23 s | 0.70 s | 0.66 s |
+| ubuntu-latest | AMD EPYC 7763 (Zen 3) | Shuffle (AVX2) | 0.90 s | 2.80 s | 0.63 / 0.31 s | 0.88 s | 0.84 s |
+| windows-latest | AMD EPYC 9V45 (Zen 4c) | GFNI/AVX-512 path | 0.55 s | 1.62 s | 0.41 / 0.20 s | 0.56 s | 0.54 s |
+| macos-15-intel | Intel Core i7-8700B (Coffee Lake) | Shuffle (AVX2) | 1.66 s | 7.21 s | 0.73 / 0.33 s | 1.29 s | 1.22 s |
+
+Sweep notes:
+
+- Everywhere the auto pick lands on (or within noise of) the fastest
+  measured kernel - no dispatch gaps found on hosted silicon.
+- Zen 4c (windows-latest) is the first dense-core Zen measurement:
+  `shuffle-vbmi` (0.55 s) edges `affine-avx512` (0.61 s) as expected
+  on a narrow AVX-512 core.
+- Neoverse-N2 reports +SHA3 and the sha3 path runs; CLMul leads as
+  on N1. First N2 coverage.
+- The apple-silicon runner is an M1 VM (not M3/M4-class), so it
+  cannot improve the Apple table rows - it confirms the no-SHA3
+  aarch64 dispatch picks CLMul (NEON).
+- intel-mac's baseline landed ~25% above the same method's explicit
+  sweep run; likely cold-cache first-run effects on the hosted VM.
+  Explicit `shuffle-avx2` and the nopacked/ctrlpf toggles all
+  clustered at 1.0-1.3 s.
+
 ## Reproducing
 
 `scripts/bench.py` is the self-contained suite (python3 + cargo,
