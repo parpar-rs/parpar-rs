@@ -357,6 +357,24 @@ pub fn pick(method_id: i32) -> Box<dyn GfKernel> {
                 _ => Box::new(crate::shuffle_avx2::ShuffleAvx2),
             };
         }
+        // Pre-AVX2 x86 (Sandy Bridge, Core 2, ...): the SSSE3
+        // nibble-shuffle kernel beats the byte-table lookup ~3x on wall
+        // and cpu (measured on 2x E5-2670: 4.6 vs 14.4 s create-multi).
+        if f!("ssse3") {
+            return match method_id {
+                m if m == method::LOOKUP => Box::new(Lookup),
+                2 => renamed(Lookup, 2, "Lookup (SSE2)"),
+                3 => renamed(Lookup, 3, "3-part Lookup"),
+                m if m == method::XOR_SSE => Box::new(crate::xor_sse::XorSse),
+                m if m == method::XORJIT_SSE => {
+                    Box::new(crate::xor_sse::XorJitSse(crate::xor_sse::XorSse))
+                }
+                11 if f!("avx") => {
+                    renamed(crate::shuffle_sse::ShuffleSse, 11, "Shuffle (AVX)")
+                }
+                _ => Box::new(crate::shuffle_sse::ShuffleSse),
+            };
+        }
         let _ = method_id;
         return Box::new(Lookup);
     }
