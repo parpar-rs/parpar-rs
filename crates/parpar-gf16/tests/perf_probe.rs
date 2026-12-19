@@ -170,6 +170,94 @@ fn aggregate_muladd_throughput() {
     );
 }
 
+/// Production packed-path probe at the create shape: 24 staged inputs in
+/// the interleaved group layout ([round][group][lane-interleaved 32B
+/// blocks]), 410 outputs, 64KiB tiles, tasks (round, output) claimed via
+/// atomic cursor by N threads - mirrors both the proc flush loop and the
+/// C++ packpf bench harness for a same-silicon kernel comparison.
+#[test]
+#[ignore = "ad-hoc throughput probe - run with --ignored; too slow under qemu CI"]
+fn packed_muladd_production_shape() {
+    let k = kernel::pick(0);
+    let interleave = k.packed_interleave().max(1);
+    eprintln!("kernel {} {} interleave={}", k.id(), k.name(), interleave);
+    let k: &dyn kernel::GfKernel = &*k;
+    let nins = 24usize;
+    let nouts = 410usize;
+    let tile = 64 * 1024usize;
+    let slice = 1024 * 1024usize;
+    let nrounds = slice / tile;
+    let ngroups = nins.div_ceil(interleave);
+    let reps = 8usize;
+
+    // staging arena [round][group][interleaved blocks]
+    let stage = vec![0x5au8; nins * slice];
+    let mut outs_flat = vec![0u8; nrounds * nouts * tile];
+    let mut coeffs = vec![0u16; nouts * nins];
+    let mut rng = 0x9e3779b9u32;
+    for c in coeffs.iter_mut() {
+        rng ^= rng << 13;
+        rng ^= rng >> 17;
+        rng ^= rng << 5;
+        *c = (rng as u16) | 1;
+    }
+    for nthreads in [1usize, 3] {
+        let t0 = Instant::now();
+        for _ in 0..reps {
+            let cur = std::sync::atomic::AtomicUsize::new(0);
+            let cur = &cur;
+            let stage = &stage;
+            let coeffs = &coeffs;
+            let outs = std::sync::atomic::AtomicUsize::new(outs_flat.as_mut_ptr() as usize);
+            let outs = &outs;
+            let ntasks = nrounds * nouts;
+            std::thread::scope(|sc| {
+                for _ in 0..nthreads {
+                    sc.spawn(move || {
+                        let obase = outs.load(std::sync::atomic::Ordering::Relaxed);
+                        loop {
+                            let i = cur.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            if i >= ntasks {
+                                break;
+                            }
+                            let r = i / nouts;
+                            let o = i % nouts;
+                            let d = unsafe {
+                                std::slice::from_raw_parts_mut(
+                                    (obase as *mut u8).add((r * nouts + o) * tile),
+                                    tile,
+                                )
+                            };
+                            let vals = &coeffs[o * nins..o * nins + nins];
+                            for g in 0..ngroups {
+                                let ng = (nins - g * interleave).min(interleave);
+                                let base = r * nins * tile + g * interleave * tile;
+                                let region = &stage[base..base + ng * tile];
+                                k.muladd_multi_packed_pf(
+                                    d,
+                                    region,
+                                    ng,
+                                    &vals[g * interleave..g * interleave + ng],
+                                    std::ptr::null(),
+                                    std::ptr::null(),
+                                );
+                            }
+                        }
+                    });
+                }
+            });
+        }
+        let dt = t0.elapsed();
+        let bytes = (nins * nouts * slice * reps) as f64;
+        eprintln!(
+            "thr={nthreads}: {:.2}s -> {:.1} GB/s ({:.2} GB/s/thread)",
+            dt.as_secs_f64(),
+            bytes / dt.as_secs_f64() / 1e9,
+            bytes / dt.as_secs_f64() / 1e9 / nthreads as f64
+        );
+    }
+}
+
 /// The C++ kernel via FFI at the same shape as the real proc: inputs packed
 /// into their interleaved staging arena by prepare_packed_cksum, then
 /// muladd_multi_packed per (round, output) tile - exactly what
