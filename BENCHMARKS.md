@@ -38,9 +38,11 @@ verify/repair implementation; built from source on each machine).
 | --- | --- | --- | --- | --- | --- | --- |
 | Broadwell | x86-64 | 2x Intel Xeon E5-2680 v4, 2.40GHz | 28C/56T | AVX2 | Shuffle (AVX2) | 0.6.0 |
 | Neoverse-N1 | aarch64 | Ampere Neoverse-N1 | 12 | NEON, PMULL | CLMul (NEON) | 0.4.6 |
+| Zen 1 | x86-64 | Ryzen 7 1700X | 8C/16T | AVX2 | Shuffle (AVX2) | 0.6.0 |
 | Zen 3 | x86-64 | Ryzen 7 5800X | 8C/16T | AVX2, VAES, VPCLMULQDQ | Shuffle (AVX2) | 0.6.0 |
 | Zen 4 | x86-64 | Ryzen 9 7950X3D | 8 CPU | GFNI, AVX-512, VBMI | Affine (GFNI+AVX512) | 0.6.0 |
 | Zen 5 | x86-64 | Ryzen 9 9950X | 4 CPU | GFNI, AVX-512, VBMI | Affine (GFNI+AVX512) | 0.6.0 |
+| Alder Lake-N | x86-64 | Intel N100 (Gracemont) | 4C/4T | GFNI, AVX2, VAES, VPCLMULQDQ | Affine (GFNI+AVX2) | 0.6.0 |
 | Apple M4 | aarch64 | Apple M4 (Docker Desktop VM) | 8 CPU | NEON, PMULL, SHA3 | CLMul (SHA3) | 0.6.0 |
 | Apple M3 | aarch64 | Apple M3 (Docker Desktop VM) | 11 CPU | NEON, PMULL, SHA3 | CLMul (SHA3) | 0.6.0 |
 
@@ -64,6 +66,10 @@ Comparability notes:
   inflated by spin-wait contention for both implementations equally.
   Same-hour relative comparisons stand; absolute numbers run ~30-40%
   slower than a quiet machine would show.
+- The Zen 1 and Alder Lake-N rows were measured with a post-v0.8.3
+  master build (ba60f0c) against ParPar 0.6.0. Both are production
+  hosts with light incidental load (a KVM/NAS box and a
+  web/vpncloud node); per the methodology, <5% diffs are noise.
 
 ## Results: creation
 
@@ -77,6 +83,9 @@ Wall clock (cpu time in parentheses). Lower is better.
 | **Neoverse-N1** | | | |
 | multi | **6.43 s** (52 cpu-s) | 7.53 s (71 cpu-s) | 9.39 s (70 cpu-s) |
 | single | **6.82 s** (55 cpu-s) | 8.07 s (76 cpu-s) | 12.04 s (72 cpu-s) |
+| **Zen 1** | | | |
+| multi | **5.69 s** (82 cpu-s) | 6.23 s (82 cpu-s) | 6.86 s (67 cpu-s) |
+| single | **6.01 s** (85 cpu-s) | 6.61 s (86 cpu-s) | 7.09 s (69 cpu-s) |
 | **Zen 3** | | | |
 | multi | **3.42 s** (31 cpu-s) | 3.6 s (31 cpu-s) | 4.75 s (38 cpu-s) |
 | single | 4.22 s (31 cpu-s) | **3.9 s** (32 cpu-s) | 4.89 s (35 cpu-s) |
@@ -86,6 +95,9 @@ Wall clock (cpu time in parentheses). Lower is better.
 | **Zen 5 (reduced dataset)** | | | |
 | multi | 1.61 s (4 cpu-s) | **0.81 s** (3 cpu-s) | 1.41 s (3 cpu-s) |
 | single | 1.40 s (4 cpu-s) | **1.11 s** (3 cpu-s) | 1.41 s (3 cpu-s) |
+| **Alder Lake-N (N100)** | | | |
+| multi | 9.66 s (37 cpu-s) | 18.42 s (70 cpu-s) | **9.24 s** (31 cpu-s) |
+| single | 11.64 s (45 cpu-s) | 19.63 s (74 cpu-s) | **9.59 s** (32 cpu-s) |
 | **Apple M4 (reduced dataset)** | | | |
 | multi | **0.41 s** (2.5 cpu-s) | 0.40 s (2.2 cpu-s) | 0.72 s (2.0 cpu-s) |
 | single | 1.60 s (8.5 cpu-s) | **1.45 s** (7.2 cpu-s) | 1.72 s (7.2 cpu-s) |
@@ -123,6 +135,18 @@ Wall clock (cpu time in parentheses). Lower is better.
   planes, 32-input packed CLMUL passes, and direct interleaved
   staging. Explicit source prefetch is disabled because it costs
   front-end throughput on N1.
+- **Zen 1 slots into the AVX2-family picture**: its half-rate
+  256-bit datapath costs everyone equally, and parpar-rs keeps its
+  usual edge (~9% wall over ParPar at equal cpu, ~22% more cpu than
+  turbo for the same math).
+- **GFNI without AVX-512 (Alder Lake-N) flips the GFNI story.**
+  ParPar collapses to ~1.9x slower wall at ~1.9x the cpu - its GFNI
+  kernels are AVX-512-only, so on GFNI+AVX2 silicon it falls back to
+  a much weaker method, while our Affine (GFNI+AVX2) kernel holds
+  up. turbo still edges the create wall clock though (9.24 vs
+  9.66 s multi, 9.59 vs 11.64 s single at ~30% less cpu): on four
+  Gracemont cores the pipeline overhead, not the multiply, is what
+  costs us.
 - turbo *vendors ParPar's gf16 kernels*, so turbo and ParPar burn
   nearly identical cpu on the multi-file shape. turbo then loses wall
   clock to pipeline serialization on top - on Broadwell it is 2.4x
@@ -142,6 +166,9 @@ baseline is turbo.
 | **Neoverse-N1** | | | |
 | single | **0.60 s** (6 cpu-s) | 5.71 s (6 cpu-s) | **9.5x** |
 | multi | **0.68 s** (6 cpu-s) | 3.08 s (6 cpu-s) | **4.5x** |
+| **Zen 1** | | | |
+| single | **0.66 s** (8 cpu-s) | 3.77 s (4 cpu-s) | **5.7x** |
+| multi | **0.64 s** (8 cpu-s) | 2.10 s (4 cpu-s) | **3.3x** |
 | **Zen 3** | | | |
 | single | **0.53 s** | 3.13 s | **5.8x** |
 | multi | **0.55 s** | 1.48 s | **2.7x** |
@@ -151,6 +178,9 @@ baseline is turbo.
 | **Zen 5 (reduced dataset)** | | | |
 | single | **0.33 s** | 1.25 s | **3.7x** |
 | multi | **0.38 s** | 0.67 s | **1.8x** |
+| **Alder Lake-N (N100)** | | | |
+| single | **1.27 s** (5 cpu-s) | 4.04 s (4 cpu-s) | **3.2x** |
+| multi | **1.26 s** (5 cpu-s) | 2.26 s (4 cpu-s) | **1.8x** |
 | **Apple M4 (reduced dataset)** | | | |
 | single | **0.31 s** (2.1 cpu-s) | 1.45 s (1.5 cpu-s) | **4.7x** |
 | multi | **0.17 s** (1.1 cpu-s) | 0.41 s (0.7 cpu-s) | **2.4x** |
@@ -186,9 +216,11 @@ byte-identically.
 | --- | --- | --- | --- |
 | Broadwell | **3.08 s** | 5.23 s | **1.7x** |
 | Neoverse-N1 | **3.87 s** (20 cpu-s) | 5.34 s (15 cpu-s) | **1.4x** |
+| Zen 1 | **2.70 s** (24 cpu-s) | 3.60 s (12 cpu-s) | **1.3x** |
 | Zen 3 | **1.62 s** (11 cpu-s) | 2.36 s (6 cpu-s) | **1.45x** |
 | Zen 4 (7950X3D) | **1.97 s** | 2.92 s | **1.5x** |
 | Zen 5 (reduced dataset) | **0.90 s** | 0.99 s | **1.1x** |
+| Alder Lake-N (N100) | **3.87 s** (12 cpu-s) | 3.94 s (8 cpu-s) | 1.02x |
 | Apple M4 (reduced dataset) | **0.47 s** (2.0 cpu-s) | 0.74 s (1.4 cpu-s) | **1.6x** |
 | Apple M3 (reduced dataset) | **0.41 s** (2.2 cpu-s) | 0.71 s (1.4 cpu-s) | **1.7x** |
 
@@ -200,7 +232,9 @@ path is largely serial in both phases. Every row is still a clear
 wall-clock win, but it is not free: parpar-rs burns more cpu (11 vs 6
 cpu-s on Zen 3, 20 vs 15 on Neoverse-N1) and uses roughly 1.0-1.6 GiB
 RSS versus turbo's ~57 MiB. The wall-time margin is the headline; the
-memory and cpu tradeoff is the caveat.
+memory and cpu tradeoff is the caveat. On the 4-core N100 that margin
+shrinks to parity (1.02x) - four Gracemont cores leave little room
+for the parallel crew to amortize its overhead.
 
 ## Results: misaligned data (sliding scan)
 
@@ -214,9 +248,11 @@ the missing slices. Same measurement protocol as repair.
 | --- | --- | --- | --- |
 | Broadwell | **3.07 s** | 5.13 s | **1.7x** |
 | Neoverse-N1 | **2.91 s** (16 cpu-s) | 4.84 s (11 cpu-s) | **1.7x** |
+| Zen 1 | **2.75 s** (23 cpu-s) | 3.25 s (10 cpu-s) | **1.2x** |
 | Zen 3 | **1.68 s** | 2.13 s | **1.26x** |
 | Zen 4 (7950X3D) | **2.07 s** | 2.78 s | **1.35x** |
 | Zen 5 (reduced dataset) | **0.87 s** | 0.94 s | **1.1x** |
+| Alder Lake-N (N100) | 3.87 s (11 cpu-s) | **3.46 s** (7 cpu-s) | 0.89x |
 | Apple M4 (reduced dataset) | **0.43 s** (1.8 cpu-s) | 0.60 s (1.2 cpu-s) | **1.4x** |
 | Apple M3 (reduced dataset) | **0.40 s** (2.1 cpu-s) | 0.57 s (1.2 cpu-s) | **1.4x** |
 
@@ -226,7 +262,10 @@ byte-identical copies of each other, so "missing" slices were found
 in place in neighboring files and the scan never actually ran. With
 independent random file contents the scan does its real work, and
 parpar-rs's segment-parallel scan plus parallel reconstruction is
-ahead on every machine.
+ahead on every machine - except the N100, the one row where turbo
+wins outright (3.46 vs 3.87 s). With only four Gracemont cores the
+parallel scan's overhead costs more than the serialization it
+avoids.
 
 ## Reproducing
 
