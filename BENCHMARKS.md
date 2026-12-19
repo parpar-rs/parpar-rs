@@ -36,6 +36,7 @@ verify/repair implementation; built from source on each machine).
 
 | system | arch | CPU | cores | relevant ISA | kernel selected | ParPar ref |
 | --- | --- | --- | --- | --- | --- | --- |
+| Sandy Bridge | x86-64 | 2x Intel Xeon E5-2670, 2.60GHz | 16C/32T | AVX, SSSE3 | Shuffle (SSSE3) | 0.6.0 |
 | Broadwell | x86-64 | 2x Intel Xeon E5-2680 v4, 2.40GHz | 28C/56T | AVX2 | Shuffle (AVX2) | 0.6.0 |
 | Neoverse-N1 | aarch64 | Ampere Neoverse-N1 | 12 | NEON, PMULL | CLMul (NEON) | 0.4.6 |
 | Zen 1 | x86-64 | Ryzen 7 1700X | 8C/16T | AVX2 | Shuffle (AVX2) | 0.6.0 |
@@ -70,6 +71,9 @@ Comparability notes:
   the small-host auto-thread fix) against ParPar 0.6.0. Both are
   production hosts with light incidental load (a KVM/NAS box and a
   web/vpncloud node); per the methodology, <5% diffs are noise.
+- The Sandy Bridge row was measured with master build 8798a58
+  (including the SSSE3 auto-dispatch fix) on an idle Proxmox host
+  against ParPar 0.6.0.
 
 ## Results: creation
 
@@ -77,6 +81,9 @@ Wall clock (cpu time in parentheses). Lower is better.
 
 | workload | parpar-rs | ParPar | par2cmdline-turbo |
 | --- | --- | --- | --- |
+| **Sandy Bridge** | | | |
+| multi | **4.57 s** (135 cpu-s) | 15.42 s (452 cpu-s) | 8.12 s (98 cpu-s) |
+| single | **7.42 s** (137 cpu-s) | 16.22 s (475 cpu-s) | 8.38 s (102 cpu-s) |
 | **Broadwell** | | | |
 | multi | **3.01 s** (98 cpu-s) | 3.79 s (114 cpu-s) | 7.41 s (128 cpu-s) |
 | single | **6.42 s** (110 cpu-s) | 6.63 s (133 cpu-s) | 7.29 s (134 cpu-s) |
@@ -150,6 +157,13 @@ Wall clock (cpu time in parentheses). Lower is better.
   nearly identical cpu on the multi-file shape. turbo then loses wall
   clock to pipeline serialization on top - on Broadwell it is 2.4x
   behind both.
+- **Pre-AVX2 x86 (Sandy Bridge): kernel choice is everything.** With
+  the SSSE3 auto-dispatch fix, parpar-rs wins every row - 1.8x over
+  turbo on multi-file creation (4.57 vs 8.12 s) while ParPar's own
+  fallback path lands on a lookup-class kernel and trails ~3.4x
+  behind at ~3.3x the cpu. Before the fix parpar-rs auto-selected
+  Lookup as well (14.4 s / 449 cpu-s - worse than ParPar's pick);
+  shuffle-sse is ~3x faster than any table-lookup variant measured.
 
 ## Results: verification
 
@@ -159,6 +173,9 @@ baseline is turbo.
 
 | workload | parpar-rs | par2cmdline-turbo | speedup |
 | --- | --- | --- | --- |
+| **Sandy Bridge** | | | |
+| single | **0.60 s** (8 cpu-s) | 6.17 s (6 cpu-s) | **10.3x** |
+| multi | **0.59 s** (7 cpu-s) | 3.24 s (6 cpu-s) | **5.5x** |
 | **Broadwell** | | | |
 | single | **0.90 s** (10 cpu-s) | 6.01 s (6 cpu-s) | **6.7x** |
 | multi | **0.88 s** (10 cpu-s) | 3.77 s (7 cpu-s) | **4.3x** |
@@ -213,6 +230,7 @@ byte-identically.
 
 | workload | parpar-rs | par2cmdline-turbo | speedup |
 | --- | --- | --- | --- |
+| Sandy Bridge | **2.81 s** (47 cpu-s) | 5.24 s (16 cpu-s) | **1.9x** |
 | Broadwell | **3.08 s** | 5.23 s | **1.7x** |
 | Neoverse-N1 | **3.87 s** (20 cpu-s) | 5.34 s (15 cpu-s) | **1.4x** |
 | Zen 1 | **2.70 s** (24 cpu-s) | 3.60 s (12 cpu-s) | **1.3x** |
@@ -245,6 +263,7 @@ the missing slices. Same measurement protocol as repair.
 
 | workload | parpar-rs | par2cmdline-turbo | speedup |
 | --- | --- | --- | --- |
+| Sandy Bridge | **2.28 s** (30 cpu-s) | 4.86 s (13 cpu-s) | **2.1x** |
 | Broadwell | **3.07 s** | 5.13 s | **1.7x** |
 | Neoverse-N1 | **2.91 s** (16 cpu-s) | 4.84 s (11 cpu-s) | **1.7x** |
 | Zen 1 | **2.75 s** (23 cpu-s) | 3.25 s (10 cpu-s) | **1.2x** |
