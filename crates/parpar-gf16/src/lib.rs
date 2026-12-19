@@ -40,8 +40,10 @@ pub use range::CpuRangeBackend;
 /// Default for the expanded-input staging path (PARPAR_EXPANDED_INPUT).
 /// Hoisting the deinterleave out of the per-output loop wins on
 /// Neoverse-N1 but the 1.5x scratch stream measurably loses on Apple
-/// cores (M4: ~7% slower create) - default off there, on elsewhere on
-/// aarch64, and off outside aarch64.
+/// cores (M4: ~7% slower create) and far worse on crypto-less ARMv8
+/// cores (Cortex-A72: ~40% slower CLMul). Default on for aarch64 cores
+/// with the crypto extension (the newer out-of-order parts it was tuned
+/// on), off for everything else.
 pub fn default_expanded_input() -> bool {
     if !cfg!(target_arch = "aarch64") {
         return false;
@@ -62,6 +64,37 @@ pub fn default_expanded_input() -> bool {
                 }
             }
         }
+        return has_arm_crypto();
     }
-    true
+    #[cfg(not(target_os = "linux"))]
+    {
+        true
+    }
+}
+
+/// Whether the aarch64 CPU advertises the crypto extension (aes/pmull)
+/// in /proc/cpuinfo. Used as a proxy for the newer out-of-order cores
+/// (Neoverse, Cortex-A76+) the expanded staging and software prefetch
+/// were tuned on; crypto-less cores (Cortex-A53/A55/A57/A72) prefer the
+/// canonical layout and no self-prefetch. Always false off aarch64.
+pub fn has_arm_crypto() -> bool {
+    #[cfg(not(target_arch = "aarch64"))]
+    return false;
+    #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+    {
+        if let Ok(cpuinfo) = std::fs::read_to_string("/proc/cpuinfo") {
+            for line in cpuinfo.lines() {
+                if let Some(v) = line.strip_prefix("Features") {
+                    if let Some(feats) = v.split(':').nth(1) {
+                        return feats
+                            .split_whitespace()
+                            .any(|f| f == "aes" || f == "pmull");
+                    }
+                }
+            }
+        }
+        return false;
+    }
+    #[cfg(all(target_arch = "aarch64", not(target_os = "linux")))]
+    return std::arch::is_aarch64_feature_detected!("aes");
 }

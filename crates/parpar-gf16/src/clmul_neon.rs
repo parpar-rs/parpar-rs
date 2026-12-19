@@ -390,9 +390,11 @@ unsafe fn muladd_multi_packed_pass<const N: usize, const EXPANDED: bool>(
     let co = std::array::from_fn::<_, N, _>(|k| make_coeffs(coeffs[k]));
     // The expanded stream is already a single sequential 48-byte-per-lane
     // walk and the explicit PRFM was a measured front-end loss on N1. Keep
-    // self-prefetch for the canonical stream; PARPAR_SRC_PREFETCH=1 restores
-    // it for expanded-input experiments, while PARPAR_NO_SRC_PREFETCH still
-    // disables it unconditionally.
+    // self-prefetch for the canonical stream on crypto-capable cores, but
+    // on crypto-less parts (Cortex-A72: ~20% faster without it) the PRFM
+    // issue slots cost more than the hardware prefetcher misses.
+    // PARPAR_SRC_PREFETCH=1 restores it for expanded-input experiments,
+    // while PARPAR_NO_SRC_PREFETCH still disables it unconditionally.
     static SRC_PREFETCH: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     let src_prefetch = *SRC_PREFETCH.get_or_init(|| {
         if std::env::var_os("PARPAR_NO_SRC_PREFETCH").is_some() {
@@ -403,7 +405,7 @@ unsafe fn muladd_multi_packed_pass<const N: usize, const EXPANDED: bool>(
         {
             true
         } else {
-            !EXPANDED
+            EXPANDED || crate::has_arm_crypto()
         }
     });
     let ctrl_l1 = ctrl_prefetch_l1();

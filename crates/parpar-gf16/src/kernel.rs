@@ -383,10 +383,12 @@ pub fn pick(method_id: i32) -> Box<dyn GfKernel> {
         // NEON is baseline on aarch64. CLMul NEON only needs the base-ISA
         // 8-bit polynomial multiply (pmull.8h) - the +pmull crypto extension
         // is for the 64-bit form, which this kernel does not use - so it is
-        // available everywhere NEON is. The pmull flag is still a useful
-        // proxy for the newer cores where CLMul wins: on Cortex-A72 (no
-        // crypto ext) Shuffle is ~20% faster.
-        let pmull = std::arch::is_aarch64_feature_detected!("aes");
+        // available everywhere NEON is. It wins everywhere it was measured:
+        // on Cortex-A72 (no crypto ext) CLMul with the canonical input
+        // layout hits parity with par2cmdline-turbo (the expanded layout
+        // that benefits Neoverse badly loses there - default_expanded_input
+        // keys off the same crypto flag), and on crypto-capable cores CLMul
+        // is what par2cmdline-turbo picks too.
         let sha3 = std::arch::is_aarch64_feature_detected!("sha3");
         return match method_id {
             m if m == 4 => Box::new(crate::shuffle_neon::ShuffleNeon),
@@ -396,8 +398,7 @@ pub fn pick(method_id: i32) -> Box<dyn GfKernel> {
             m if m == 2 || m == 3 => Box::new(Lookup),
             // C++ prefers CLMul SHA3 > NEON > Shuffle for >3 inputs
             _ if sha3 => Box::new(crate::clmul_neon::ClmulSha3),
-            _ if pmull => Box::new(crate::clmul_neon::ClmulNeon),
-            _ => Box::new(crate::shuffle_neon::ShuffleNeon),
+            _ => Box::new(crate::clmul_neon::ClmulNeon),
         };
     }
     #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
