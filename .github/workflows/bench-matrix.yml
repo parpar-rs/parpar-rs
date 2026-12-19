@@ -1,12 +1,14 @@
 name: Bench matrix (experimental)
 
-# Experiments on hosted-runner CPUs we can't reach otherwise:
-# Apple Silicon (macos-14), Azure ARM (ubuntu-24.04-arm), Azure x64
-# (ubuntu/windows-latest), Intel Mac (macos-13). Lives on this branch only -
-# every push re-runs the matrix; merge to master when it earns its keep.
+# Coverage on hosted-runner CPUs we can't reach otherwise: Apple
+# Silicon VM (macos-15), Azure ARM/Neoverse-N2 (ubuntu-24.04-arm),
+# Azure Zen 3 (ubuntu-latest), Azure Zen 4c (windows-latest), Intel
+# Mac Coffee Lake (macos-15-intel). Reference binaries are fetched
+# per-OS so CI rows carry turbo/ParPar comparison columns; results
+# land in BENCHMARKS.md's "CI-hosted runners" section.
 on:
   push:
-    branches: [exp/bench-matrix]
+    branches: [master, exp/bench-matrix]
   workflow_dispatch:
 
 jobs:
@@ -51,12 +53,47 @@ jobs:
           sudo mkdir -p /tmp/bench-tmpfs
           sudo mount -t tmpfs -o size=5G tmpfs /tmp/bench-tmpfs
 
+      # par2cmdline-turbo + smeinecke/ParPar release binaries, same
+      # pins as Dockerfile.benchbox / BENCHMARKS.md (v1.5.0 / v0.6.0).
+      - name: download reference binaries (linux/macos)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          os=linux; pp=linux-musl
+          if [ "$RUNNER_OS" = macOS ]; then os=macos; pp=macos; fi
+          arch=amd64; [ "$RUNNER_ARCH" = ARM64 ] && arch=arm64
+          curl -fsSL "https://github.com/animetosho/par2cmdline-turbo/releases/download/v1.5.0/par2cmdline-turbo-1.5.0-${os}-${arch}.zip" -o turbo.zip
+          unzip -o turbo.zip -d turbo-bin >/dev/null
+          cp turbo-bin/par2 turbo-par2 && chmod +x turbo-par2
+          curl -fsSL "https://github.com/smeinecke/ParPar/releases/download/v0.6.0/parpar-v0.6.0-${pp}-${arch}.tar.xz" | tar xJ
+          mv parpar parpar-ref && chmod +x parpar-ref
+          echo "TURBO_BIN=$PWD/turbo-par2" >> "$GITHUB_ENV"
+          echo "REF_BIN=$PWD/parpar-ref" >> "$GITHUB_ENV"
+          ./turbo-par2 --version | head -1
+          ./parpar-ref --help | head -1
+
+      - name: download reference binaries (windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Invoke-WebRequest -Uri "https://github.com/animetosho/par2cmdline-turbo/releases/download/v1.5.0/par2cmdline-turbo-1.5.0-win-x64.zip" -OutFile turbo.zip
+          Expand-Archive turbo.zip -DestinationPath turbo-bin -Force
+          Copy-Item turbo-bin\par2.exe turbo-par2.exe
+          Invoke-WebRequest -Uri "https://github.com/smeinecke/ParPar/releases/download/v0.6.0/parpar-v0.6.0-windows-amd64.7z" -OutFile parpar.7z
+          & "C:\Program Files\7-Zip\7z.exe" x parpar.7z -y | Out-Null
+          Move-Item parpar.exe parpar-ref.exe
+          echo "TURBO_BIN=$PWD\turbo-par2.exe" >> $env:GITHUB_ENV
+          echo "REF_BIN=$PWD\parpar-ref.exe" >> $env:GITHUB_ENV
+          .\turbo-par2.exe --version | Select-Object -First 1
+          .\parpar-ref.exe --help | Select-Object -First 1
+
       - name: baseline full run (auto kernel)
         shell: bash
         run: |
           PY=$(command -v python3 || command -v python)
           WD=""; [ "$RUNNER_OS" = Linux ] && WD="--workdir /tmp/bench-tmpfs"
-          "$PY" scripts/bench.py --small \
+          REFS=""; [ -n "$TURBO_BIN" ] && REFS="--turbo $TURBO_BIN --ref $REF_BIN"
+          "$PY" scripts/bench.py --small $REFS \
             --tag "ci-$RUNNER_OS-$RUNNER_ARCH" $WD | tee bench-results.txt
 
       # Forced-method create sweep: every implemented kernel name from
