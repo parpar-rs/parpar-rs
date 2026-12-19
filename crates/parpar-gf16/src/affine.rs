@@ -35,6 +35,22 @@ fn mat_of(f: impl Fn(u8) -> u8) -> u64 {
 }
 
 fn mats(coeff: u16) -> (u64, u64, u64, u64) {
+    // C++ keeps the four 8x8 matrices for all 65536 coefficients in the
+    // method scratch (gf16_affine_init); per-call recompute of the xtime
+    // chain + bit-serial matrix build measured ~27% of total cycles on a
+    // Gracemont create. Same trade: one 2MiB table, built once.
+    static TABLE: std::sync::OnceLock<Box<[(u64, u64, u64, u64); 65536]>> =
+        std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let mut t = Box::new([(0, 0, 0, 0); 65536]);
+        for (c, e) in t.iter_mut().enumerate().skip(1) {
+            *e = mats_compute(c as u16);
+        }
+        t
+    })[coeff as usize]
+}
+
+fn mats_compute(coeff: u16) -> (u64, u64, u64, u64) {
     // the matrices only sample powers of 2: c_j = coeff*2^j for j in
     // 0..16 via an xtime chain replaces the bit-serial gf16_mul calls.
     let mut c = [0u16; 16];
