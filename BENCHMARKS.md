@@ -47,14 +47,15 @@ verify/repair implementation; built from source on each machine).
 | Alder Lake-N | x86-64 | Intel N100 (Gracemont) | 4C/4T | GFNI, AVX2, VAES, VPCLMULQDQ | Affine (GFNI+AVX2) | 0.6.0 |
 | Apple M4 | aarch64 | Apple M4 | 8 CPU | NEON, PMULL, SHA3 | CLMul (SHA3) | 0.6.0 |
 | Apple M3 | aarch64 | Apple M3 | 11 CPU | NEON, PMULL, SHA3 | CLMul (SHA3) | 0.6.0 |
+| Cortex-A72 | aarch64 | Broadcom BCM2711 Cortex-A72, 1.50GHz (Pi 4) | 4C/4T | NEON, CRC32 | Shuffle (NEON) | 0.6.0 |
 
 Comparability notes:
 
 - The Neoverse-N1 row was measured against ParPar 0.4.6; all other
   rows against ParPar 0.6.0.
-- The Zen 5 and both Apple rows used the reduced `--small` dataset
-  (1 GiB single + 10x50 MiB multi); internally consistent per row but
-  not comparable to the full-dataset rows.
+- The Zen 5, both Apple and the Cortex-A72 rows used the reduced
+  `--small` dataset (1 GiB single + 10x50 MiB multi); internally
+  consistent per row but not comparable to the full-dataset rows.
 - The Apple rows run inside a linuxkit VM on the host's macOS Docker
   Desktop (the benchbox setup below): cpu-side kernel work is native
   aarch64, but the memory hierarchy is virtualized - absolute numbers
@@ -118,6 +119,9 @@ Wall clock (cpu time in parentheses). Lower is better.
 | **Apple M3** | | | |
 | multi | **0.39 s** (2.9 cpu-s) | 0.40 s (2.6 cpu-s) | 0.78 s (2.2 cpu-s) |
 | single | 1.59 s (9.2 cpu-s) | **1.47 s** (7.8 cpu-s) | 1.71 s (7.6 cpu-s) |
+| **Cortex-A72** | | | |
+| multi | 7.87 s (26 cpu-s) | 7.63 s (27 cpu-s) | **5.22 s** (17 cpu-s) |
+| single | 29.46 s (96 cpu-s) | 26.85 s (102 cpu-s) | **16.03 s** (59 cpu-s) |
 
 - **AVX2-only x86 (Broadwell, Zen 3): parpar-rs keeps the multi-file
   edge** - ~20% better wall clock on Broadwell with ~14% less cpu,
@@ -176,6 +180,17 @@ Wall clock (cpu time in parentheses). Lower is better.
   behind at ~3.3x the cpu. Before the fix parpar-rs auto-selected
   Lookup as well (14.4 s / 449 cpu-s - worse than ParPar's pick);
   shuffle-sse is ~3x faster than any table-lookup variant measured.
+- **In-order aarch64 without crypto extensions (Cortex-A72): turbo
+  wins creation.** parpar-rs and ParPar both run Shuffle (NEON) at
+  ~7.6-7.9 s; turbo's CLMul NEON reaches 5.2 s at 35% less cpu. The
+  8-bit polynomial multiply it uses (pmull.8h) is base aarch64 ISA -
+  no crypto extension needed - and while our CLMul (NEON) kernel is
+  selectable explicitly, it measures ~20% slower than our Shuffle on
+  this core, so auto-dispatch stays on Shuffle. The residual is
+  kernel-implementation throughput in the multiply, not dispatch:
+  turbo's gf16 NEON code is simply faster on the in-order A72.
+  Verification, repair and scan still go to parpar-rs (4.1x/2.1x,
+  1.2x, 1.1x).
 
 ## Results: verification
 
@@ -218,6 +233,9 @@ baseline is turbo.
 | **Apple M3** | | | |
 | single | **0.21 s** (2.2 cpu-s) | 1.46 s (1.5 cpu-s) | **7.0x** |
 | multi | **0.11 s** (1.1 cpu-s) | 0.41 s (0.8 cpu-s) | **3.7x** |
+| **Cortex-A72** | | | |
+| single | **1.77 s** (6 cpu-s) | 7.17 s (7 cpu-s) | **4.1x** |
+| multi | **0.88 s** (3 cpu-s) | 1.88 s (4 cpu-s) | **2.1x** |
 
 Where cpu times are recorded they are nearly identical - both
 implementations perform the same hashing work - but turbo's
@@ -256,6 +274,7 @@ byte-identically.
 | Alder Lake-N (N100) | **3.80 s** (12 cpu-s) | 3.82 s (8 cpu-s) | 1.01x |
 | Apple M4 | **0.47 s** (2.0 cpu-s) | 0.74 s (1.4 cpu-s) | **1.6x** |
 | Apple M3 | **0.41 s** (2.2 cpu-s) | 0.71 s (1.4 cpu-s) | **1.7x** |
+| Cortex-A72 | **3.93 s** (12 cpu-s) | 4.60 s (10 cpu-s) | **1.2x** |
 
 Structure of the win: verification contributes only ~0.6 s of the
 aarch64 wall clock. Reconstruction feeds all 2000 input slices (2 GiB)
@@ -290,6 +309,7 @@ the missing slices. Same measurement protocol as repair.
 | Alder Lake-N (N100) | 3.75 s (11 cpu-s) | **3.39 s** (7 cpu-s) | 0.90x |
 | Apple M4 | **0.43 s** (1.8 cpu-s) | 0.60 s (1.2 cpu-s) | **1.4x** |
 | Apple M3 | **0.40 s** (2.1 cpu-s) | 0.57 s (1.2 cpu-s) | **1.4x** |
+| Cortex-A72 | **3.59 s** (11 cpu-s) | 3.94 s (9 cpu-s) | **1.1x** |
 
 The test files use independent random contents, so displaced slices
 must genuinely be found by the scan - byte-identical copies would let
