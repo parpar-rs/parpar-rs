@@ -260,7 +260,7 @@ must genuinely be found by the scan - byte-identical copies would let
 "missing" slices be found in place in neighboring files and the scan
 would never run. parpar-rs's segment-parallel scan plus parallel
 reconstruction is ahead on every machine - except the N100, the one
-row where turbo wins outright (3.46 vs 3.87 s): with only four
+row where turbo still wins outright (3.39 vs 3.75 s): with only four
 Gracemont cores the parallel scan's overhead costs more than the
 serialization it avoids.
 
