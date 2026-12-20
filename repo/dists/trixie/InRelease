@@ -2,44 +2,44 @@
 Hash: SHA512
 
 Codename: trixie
-Date: Sun, 20 Dec 2026 16:19:09 UTC
+Date: Sun, 20 Dec 2026 16:19:12 UTC
 Architectures: amd64 arm64
 Components: main
 Description: smeinecke/parpar-rs
 MD5Sum:
- 42eb38a28cba290bb8cd25da89d8fa8c 988 main/binary-amd64/Packages
- f77d1b534f0850b159ba78f8dcee029f 592 main/binary-amd64/Packages.gz
+ 14567d89591aba5fcbd94b44a226720c 988 main/binary-amd64/Packages
+ 036a6ef2933d68885e01a1aa3baefb76 593 main/binary-amd64/Packages.gz
  52bc3698e8ba65e73057cde2ccb04c84 69 main/binary-amd64/Release
- 79997c7a386940a7e95c890972cba670 988 main/binary-arm64/Packages
- 603140fe6df5f07e1da08c2a13b0758b 595 main/binary-arm64/Packages.gz
+ 3f2b3cff30aff74f2d33afffbc96840d 988 main/binary-arm64/Packages
+ 2ed3866bcb7f9f7add9fdb79117ee7cb 594 main/binary-arm64/Packages.gz
  04e7d9e7cf8b8fe2312ac72541b26e08 69 main/binary-arm64/Release
 SHA1:
- 6835595e281c0df4bf97f77f518db1a1b92ebe37 988 main/binary-amd64/Packages
- 8ab5c5f118c64a8260d917745116b83b04e787ff 592 main/binary-amd64/Packages.gz
+ 7f13fb1370022314123cf48c58664a0ed9750e14 988 main/binary-amd64/Packages
+ 6b8e8953384d04e4855df7c7e23bc015550aaa01 593 main/binary-amd64/Packages.gz
  9950b6266205ceff430be868a7c2fc04457c1343 69 main/binary-amd64/Release
- 20edafc917ca23d0e1f800855ace897d6db70153 988 main/binary-arm64/Packages
- 9a32c4ef9199682609cfb9f7f553e9a5bb5598e4 595 main/binary-arm64/Packages.gz
+ 52cb634b845bebe4615b4912c5e72a1b6d36525b 988 main/binary-arm64/Packages
+ fbcc90218187c468a97fa40a94dd207eba6455c9 594 main/binary-arm64/Packages.gz
  7f75ce1dbb5d72c4523df61d0852dc42e4e61adb 69 main/binary-arm64/Release
 SHA256:
- 8bfd0d94a45b3f21e39c97e8901f3fbbff69c3d6f643789709d80d24ff4f05d3 988 main/binary-amd64/Packages
- c61cf75817fe19dccb9982a8abd0a6c22966d0b01c7d81ede2e1ffa02d03eb72 592 main/binary-amd64/Packages.gz
+ 8a7183846a5b6c57a71aa44ea855709d83dac4a4011ea6e6a43d7c311d9df688 988 main/binary-amd64/Packages
+ 7afa90d627d17d3bb4c7987063edb36774e03b1a11a91d3fa66442fd6a91140e 593 main/binary-amd64/Packages.gz
  030b5eda237558a778441060c8d7a8364fa7f58da2b4233c360e896900d5aa87 69 main/binary-amd64/Release
- ae1ce88cf681d59cc517db2399dde42a8724a765169f3ee05eacc0a16d53bec9 988 main/binary-arm64/Packages
- 14566904c69b68e18a899fe51186345d9f453019259ccc801fb2e93d48ff5d1b 595 main/binary-arm64/Packages.gz
+ c0ce9ceaa9217ebdb4b984368aa738eb516b515aef278c4f6ebcc300a9199084 988 main/binary-arm64/Packages
+ 8f3ae6b50e0e47474ed6ab09243b63f9f8daf05b52efb93090fe0484ed8d08d5 594 main/binary-arm64/Packages.gz
  48bdb7e7b637f1744a9fe2e640f4bbe65dd432091afa954a4f9db52e00dc0337 69 main/binary-arm64/Release
 -----BEGIN PGP SIGNATURE-----
 
-iQIzBAEBCgAdFiEEDFFbHJcTQ/ucxRxAp/sad7OSwO8FAmsn//0ACgkQp/sad7OS
-wO9XGhAApgbJPs0V+z4yVYIGLXgFCJTi8HHlSdMc1g/2cGTlbZchgRavGEv+YxVS
-uTsCFhof+YHtOOxIjcduULvYzo2/E9ZCF3vGm1Gpupm2mLf9fblS6B3IWrc9XZ4o
-5vscDjiqbHnd3Wi54XIvnbJV5t7d5ANGdkBestDI/J07E5xHKNmmi2+LeVNZO4B9
-X8/nXGgqyhl9QPE59tIoMqx7kPFQvbE91ssC4iKYqTvTB2VwRNxG1DZCrFtQAuYL
-Qt1XuI/WfPuf8cX0vz3af+HRZi45pvmpczyh4J1/N2EGXk6hOkpnAt0HF1XqKzHV
-78plvpBUKRkKHIJkrGslG+ulZRNwLDca20FD90N7w6fyBjXsnlqZZdUaCo2oD9iH
-7HiFgyyq5W2NVRiUSrnHuc7hXm78IWQqnn9SueVi/hmYbb0/wxjiu51w7p/pq6TJ
-80XqpsC0cTrLXlE5a+MNQWlsMGd2fMGd1685J6Kw/KPdifVrQiBgDknLC3m9XtFS
-V+1KP6WldInOhVYRx+zvMUKkdCqR9Tkct0xuH27WWM4U550+JA8orY1pgCPDpien
-YfFIA4KbFYcsu6ApqEP52RvMq6s3L//iRAQ3hfQQsOGefqkcFGVS83CdQi0GcZkP
-Y5+r0LleEMjCH8nS/wnCONJrKnFBczyfxxa2mRaL370betDd5Qs=
-=RBcH
+iQIzBAEBCgAdFiEEDFFbHJcTQ/ucxRxAp/sad7OSwO8FAmsoAAAACgkQp/sad7OS
+wO/x5g/9EZf2JG5q0q0LFAPzd4E59bphEigQI1BNtFgrH3NqizAhgRPdXom1uS4O
+HSe4jYpnc6U5XGTL5yXV5/6OmQbPP7RgOs4xGMpoBIbZf/9aAElSy1TOaOTE7Rs2
+KCDSm4CdB87q1hoaSLN5wHV1R5dmtTWtppgyRuYaBwj+GCHTl1uZ0aANlHxAt77T
+O+1L6hs5RfI2OlKmwu3KHY5GpaLCHEhArOpfYdQ3rT63Jc9uYMvitC4TrapQyPUZ
+R6WV5L94eqpYMCNmbUic3UTQ7dFy0PsXI4EBO4csPwUPjxW1/aCiIW/+gOWvNBlZ
+klNhEpCmE3CWovZDFndTrXxQppXGIba3gZ3DUn7iAC9p6VzmzMORG0xKQMyvng0P
+cI1QnfqQR5y3LktHdTz0ZcDalBVv9D6+TtOAgws2huKCJgRljY0Fs1RdsOQLdACM
+f2lrN11CJadlEZLyS8b3yUmtIvIsV+LPbvgaJlXa1Q6a5708K/lVHpMfQb4dViYs
+Fp7a0rAjOVm6B1Cs33PBj7X0/lwrw8ixl4vR0s5XtsJmhZWz6h0J9xlQu4vzvTmT
+JUe21+2uKFGNKF5atViBksANx/JFjZYRu76SENFSd4HzK1doARL9zWUO9a8Y43lg
+TvRVvuUPyvyPVK0/D8cAKG0tPksogMKlKFU6YYxcDkEW/Yc3u+M=
+=AON9
 -----END PGP SIGNATURE-----
