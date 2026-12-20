@@ -268,6 +268,25 @@ tests run when a device is present and skip cleanly otherwise;
 `e2e_gen` compares against the FFI oracle binary (`PARPAR_FFI_BIN`)
 or, opt-in, the original JavaScript implementation via `PARPAR_JS`.
 
+Performance is gated in two layers. Release-mode `perf_gate` tests enforce
+architecture-independent catastrophe floors (broken SIMD dispatch, scalar
+fallbacks, accidentally serial pipelines). Percent-level regressions are
+caught by `.github/workflows/perf-regression.yml`, which builds the merge
+base/parent and candidate, then runs `scripts/perf_regress.py` on the same
+runner: paired interleaved create/verify/repair/scan workloads (including a
+memory-limited multi-pass creation shape) plus forced GF-method creation
+shapes. The check fails when best-of-N and paired-median ratios regress by
+10% or more in either wall time or cpu time (cpu time exposes regressions
+hidden by excess host parallelism). To run the same comparison locally:
+
+```sh
+python3 scripts/perf_regress.py --base "$(git merge-base origin/master HEAD)" --candidate HEAD
+```
+
+The harness reuses build artifacts under `target/perf-regression-*`; pass
+`--help` for workload sizes, repetition counts, thresholds, and comparing
+prebuilt binary directories.
+
 ## Releasing
 
 Publishing a GitHub release runs two independent pipelines:

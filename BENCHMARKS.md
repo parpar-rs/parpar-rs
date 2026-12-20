@@ -32,6 +32,32 @@ verify/repair implementation; built from source on each machine).
   from *latency*.
 - All machines are shared/noisy; treat differences under ~5% as noise.
 
+## Regression gating
+
+The benchmark rows above compare implementations and tune kernels; they
+are intentionally informational. Commit regressions are gated separately
+by `.github/workflows/perf-regression.yml` using
+`scripts/perf_regress.py`: baseline and candidate binaries are built from
+the two compared revisions, then measured on the same runner in paired
+interleaved order. The workload set covers create-single, create-multi,
+memory-limited multi-pass creation, verify-single, verify-multi, corruption
+repair, misaligned scan/repair, and every mutually supported distinct
+native GF kernel implementation through forced-method creation. A method
+that is selectable in the baseline but disappears in the candidate fails as
+an availability/dispatch regression even before timing.
+
+Because both builds see the same CPU, filesystem, noise weather, and input
+bytes, machine speed cancels out; a failure requires best-of-N and
+paired-median ratios to regress by at least 10% in either wall time or cpu
+time. The cpu-time oracle also catches work-efficiency regressions that a
+many-core host can hide in wall time but that become visible on fewer-core
+machines. This is the percent-level complement to the release-mode
+`perf_gate` catastrophe floors. Local use:
+
+```sh
+python3 scripts/perf_regress.py --base HEAD^ --candidate HEAD
+```
+
 ## Test systems
 
 | system | arch | CPU | cores | relevant ISA | kernel selected | ParPar ref |

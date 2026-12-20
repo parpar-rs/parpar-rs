@@ -1,0 +1,119 @@
+name: Performance regression
+
+# Same-machine, paired A/B performance comparison. Unlike the absolute
+# perf_gate floors (which only catch catastrophic SIMD/dispatch failures),
+# this compares the candidate with its merge base/parent on one runner and
+# fails on a consistent wall-clock or cpu-cost regression. Hot paths differ
+# sharply by architecture, so x86_64 and aarch64 are both gated; macOS
+# covers the Apple-core aarch64 tuning target.
+on:
+  pull_request:
+    branches: [master]
+  push:
+    branches: [master]
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "baseline revision (default: candidate^)"
+        required: false
+      candidate:
+        description: "candidate revision (default: checked-out ref)"
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: perf-regression-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-latest,    label: linux-x64 }
+          - { os: ubuntu-24.04-arm, label: linux-arm64 }
+          - { os: macos-15,         label: macos-arm64 }
+    name: perf regression (${{ matrix.label }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      PR_BASE: ${{ github.event.pull_request.base.sha }}
+      PR_HEAD: ${{ github.event.pull_request.head.sha }}
+      PUSH_BEFORE: ${{ github.event.before }}
+      PUSH_HEAD: ${{ github.sha }}
+      INPUT_BASE: ${{ inputs.base }}
+      INPUT_HEAD: ${{ inputs.candidate }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          # both comparison endpoints must be present; on pull requests the
+          # head can be in a fork, while the base is in this repository
+          fetch-depth: 0
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: identify CPU
+        shell: bash
+        run: |
+          set -x
+          uname -a
+          case "$RUNNER_OS" in
+            Linux)
+              lscpu | grep -i 'model name' || true
+              lscpu | grep -i flags | tr ' ' '\n' | \
+                grep -xE 'avx2|avx512f|avx512bw|avx512vl|avx512vbmi|gfni|sse4_2|pmull|sha3' | sort -u || true ;;
+            macOS)
+              sysctl -n machdep.cpu.brand_string || true
+              sysctl hw 2>/dev/null | grep -i 'optional' | head -20 || true ;;
+          esac
+
+      - name: mount tmpfs workdir (linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo mkdir -p /tmp/perf-regression-tmpfs
+          sudo mount -t tmpfs -o size=3G tmpfs /tmp/perf-regression-tmpfs
+
+      - name: resolve comparison revisions
+        shell: bash
+        run: |
+          base="$PR_BASE"
+          head="$PR_HEAD"
+          if [ -z "$base" ]; then base="$INPUT_BASE"; fi
+          if [ -z "$head" ]; then head="$INPUT_HEAD"; fi
+          if [ -z "$base" ]; then base="$PUSH_BEFORE"; fi
+          if [ -z "$head" ]; then head="$PUSH_HEAD"; fi
+          if [ -z "$base" ] || [ "$base" = "0000000000000000000000000000000000000000" ]; then
+            base="$head^"
+          fi
+          # pull_request.base.sha is the moving tip of the target branch, not
+          # the fork point. Benchmark the fork point so unrelated master
+          # commits cannot masquerade as a regression (or hide one) in the PR.
+          if [ -n "$PR_BASE" ]; then
+            base=$(git merge-base "$base" "$head")
+          fi
+          echo "baseline:  $base"
+          echo "candidate: $head"
+          echo "BASE_REV=$base" >> "$GITHUB_ENV"
+          echo "HEAD_REV=$head" >> "$GITHUB_ENV"
+
+      - name: paired baseline/candidate benchmark
+        shell: bash
+        run: |
+          PY=$(command -v python3 || command -v python)
+          WD=""
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            WD="--workdir /tmp/perf-regression-tmpfs"
+          fi
+          "$PY" scripts/perf_regress.py \
+            --base "$BASE_REV" --candidate "$HEAD_REV" \
+            --json-out perf-regression-results.json $WD
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: perf-regression-${{ matrix.label }}
+          path: perf-regression-results.json
+          retention-days: 30
