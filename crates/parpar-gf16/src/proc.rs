@@ -950,6 +950,9 @@ impl Worker {
             // the slot None and the drain unwrap panics); with
             // nthreads > ncrew, whole residues would go unprocessed.
             let stride = nthreads.max(1).min(crew.shared.ncrew.max(1));
+            if tid >= stride {
+                return;
+            }
             let mut i = tid;
             loop {
                 // scan this thread's share: indices tid, tid+nt, ...
