@@ -9,6 +9,11 @@
 // allocations through mmap/munmap syscalls, re-zeroing pages every time) and
 // glibc's for this workload's large-buffer churn in the staging and output
 // paths.
+// mimalloc relies on lock-free internals that deadlock under the libatomic
+// emulated-atomic path on cores without native 64-bit atomics (ARMv5:
+// mi_process_init's once-lock is never released). Fall back to the system
+// allocator there.
+#[cfg(target_has_atomic = "64")]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 

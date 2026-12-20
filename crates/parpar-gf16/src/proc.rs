@@ -21,11 +21,12 @@
 
 use crate::gf::{gfmat_coeff_from_log, gfmat_input_log};
 use crate::kernel::{packed_len, pick_explicit, GfKernel};
+use crate::A64;
 use parpar_backend::{
     AddResult, BackendError, CpuSpec, GfCpuInfo, GfInfo, GfProc, ProcEvent, Result, SliceBuf,
 };
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -97,7 +98,7 @@ fn auto_thread_count() -> i32 {
 struct Shared {
     exponents_set: AtomicBool,
     outputs_count: AtomicUsize,
-    current_slice_size: AtomicU64,
+    current_slice_size: A64,
     /// inputs handed to the worker but not yet flushed (staging bound)
     pending: AtomicUsize,
     num_threads: AtomicI32,
@@ -119,12 +120,12 @@ struct Shared {
     /// even if the recovery-output count changes mid-stream.
     direct_batch: AtomicUsize,
     /// PARPAR_PERF instrumentation: nanoseconds accumulated per stage
-    perf_prepare_ns: AtomicU64,
-    perf_direct_inputs: AtomicU64,
-    perf_full_events: AtomicU64,
-    perf_flush_ns: AtomicU64,
-    perf_recv_idle_ns: AtomicU64,
-    perf_flush_count: AtomicU64,
+    perf_prepare_ns: A64,
+    perf_direct_inputs: A64,
+    perf_full_events: A64,
+    perf_flush_ns: A64,
+    perf_recv_idle_ns: A64,
+    perf_flush_count: A64,
 }
 
 /// A slice awaiting packing. Packing (byte rearrangement into kernel
@@ -624,11 +625,11 @@ fn batch_size_for(shared: &Shared, worker: &Worker, kernel: &dyn GfKernel) -> us
 /// Total cpu nanoseconds burned inside crew multiply jobs (PARPAR_PERF
 /// attribution): separates kernel-side work from everything else in the
 /// pipeline when diagnosing in-context throughput.
-pub(crate) static CREW_CPU_NS: AtomicU64 = AtomicU64::new(0);
-static OUT_GATHER_NS: AtomicU64 = AtomicU64::new(0);
-static OUT_CKSUM_NS: AtomicU64 = AtomicU64::new(0);
-static OUT_FINISH_NS: AtomicU64 = AtomicU64::new(0);
-static OUT_COUNT: AtomicU64 = AtomicU64::new(0);
+pub(crate) static CREW_CPU_NS: A64 = A64::new(0);
+static OUT_GATHER_NS: A64 = A64::new(0);
+static OUT_CKSUM_NS: A64 = A64::new(0);
+static OUT_FINISH_NS: A64 = A64::new(0);
+static OUT_COUNT: A64 = A64::new(0);
 
 #[cfg(unix)]
 fn thread_cpu_ns() -> u64 {
@@ -1972,7 +1973,7 @@ impl NativeGfProc {
         let shared = Arc::new(Shared {
             exponents_set: AtomicBool::new(false),
             outputs_count: AtomicUsize::new(0),
-            current_slice_size: AtomicU64::new(sz),
+            current_slice_size: A64::new(sz),
             pending: AtomicUsize::new(0),
             // C++ GfProc defaults to hardware concurrency; JS only calls
             // setNumThreads when the user passes a count explicitly
@@ -1983,12 +1984,12 @@ impl NativeGfProc {
             packed_pool: Mutex::new(Vec::new()),
             direct_plan: Mutex::new(None),
             direct_batch: AtomicUsize::new(0),
-            perf_prepare_ns: AtomicU64::new(0),
-            perf_direct_inputs: AtomicU64::new(0),
-            perf_full_events: AtomicU64::new(0),
-            perf_flush_ns: AtomicU64::new(0),
-            perf_recv_idle_ns: AtomicU64::new(0),
-            perf_flush_count: AtomicU64::new(0),
+            perf_prepare_ns: A64::new(0),
+            perf_direct_inputs: A64::new(0),
+            perf_full_events: A64::new(0),
+            perf_flush_ns: A64::new(0),
+            perf_recv_idle_ns: A64::new(0),
+            perf_flush_count: A64::new(0),
         });
 
         let (tx, rx) = channel::<Cmd>();

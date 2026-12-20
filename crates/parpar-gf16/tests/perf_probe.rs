@@ -27,7 +27,7 @@ fn aggregate_muladd_throughput() {
         let per = nouts.div_ceil(nthreads).max(1);
         let reps = 8;
         let t0 = Instant::now();
-        let bytes = std::sync::atomic::AtomicU64::new(0);
+        let bytes = parpar_gf16::A64::new(0);
         for _ in 0..reps {
             std::thread::scope(|sc| {
                 let ins = &ins;

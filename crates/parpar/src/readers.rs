@@ -11,7 +11,8 @@
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::ErrorKind;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use parpar_gf16::A64;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 use crate::fileinfo::FileInfo;
@@ -231,7 +232,7 @@ struct ChunkFileSlot {
 /// count instead of by the total input file count.
 struct ChunkFileState {
     slot: Mutex<ChunkFileSlot>,
-    remaining: std::sync::atomic::AtomicU64,
+    remaining: A64,
 }
 
 impl ChunkFileState {
@@ -241,7 +242,7 @@ impl ChunkFileState {
                 fd: None,
                 open_err: None,
             }),
-            remaining: std::sync::atomic::AtomicU64::new(items),
+            remaining: A64::new(items),
         }
     }
 
@@ -572,13 +573,13 @@ struct SeqInner {
 
 /// PARPAR_PERF pipeline stage timing: each counter accumulates nanoseconds
 /// spent in the named state, printed at the end of a read pass.
-pub static PERF_PRODUCER_PREAD: AtomicU64 = AtomicU64::new(0);
-pub static PERF_PRODUCER_SEND: AtomicU64 = AtomicU64::new(0);
-pub static PERF_PRODUCER_WAIT: AtomicU64 = AtomicU64::new(0);
-pub static PERF_LANE_UPDATE: AtomicU64 = AtomicU64::new(0);
-pub static PERF_LANE_STARVE: AtomicU64 = AtomicU64::new(0);
-pub static PERF_LANE_SEND: AtomicU64 = AtomicU64::new(0);
-pub static PERF_REORDER_BLOCK: AtomicU64 = AtomicU64::new(0);
+pub static PERF_PRODUCER_PREAD: A64 = A64::new(0);
+pub static PERF_PRODUCER_SEND: A64 = A64::new(0);
+pub static PERF_PRODUCER_WAIT: A64 = A64::new(0);
+pub static PERF_LANE_UPDATE: A64 = A64::new(0);
+pub static PERF_LANE_STARVE: A64 = A64::new(0);
+pub static PERF_LANE_SEND: A64 = A64::new(0);
+pub static PERF_REORDER_BLOCK: A64 = A64::new(0);
 
 /// Lane-split producer mode.
 #[derive(Clone, Copy)]
@@ -781,7 +782,6 @@ impl FileSeqReader {
                 }
             }
             if perf {
-                let ns = |a: &AtomicU64| a.load(Ordering::Relaxed) as f64 / 1e9;
                 eprintln!(
                     "[perf] consumer: total={:.2}s starve={:.2}s cb={:.2}s",
                     feed_start.elapsed().as_secs_f64(),
@@ -792,7 +792,7 @@ impl FileSeqReader {
             let _ = producer.join();
             let _ = hasher.join();
             if std::env::var_os("PARPAR_PERF").is_some() {
-                let ns = |a: &AtomicU64| a.load(Ordering::Relaxed) as f64 / 1e9;
+                let ns = |a: &A64| a.load(Ordering::Relaxed) as f64 / 1e9;
                 eprintln!(
                     "[perf] stages: prod_pread={:.2}s prod_send={:.2}s lane_starve(sum)={:.2}s",
                     ns(&PERF_PRODUCER_PREAD),

@@ -5,6 +5,13 @@
 # QEMU_LD_PREFIX=/tmp/qemu-user/root lets the runners resolve the binary's
 # own loader; musl test binaries are static so no sysroot libs are needed.
 
+# ARMv5 has no 64-bit atomics; libmimalloc-sys emits -latomic for them.
+# libatomic.a is GCC's (arm-linux-gnueabi, EABI5) static archive from
+# libgcc-14-dev-armel-cross, stashed outside the repo.
+[target.armv5te-unknown-linux-musleabi]
+linker = "rust-lld"
+rustflags = ["-L", "/home/stefan/.local/share/parpar-cross/armv5te", "-l", "static=atstubs", "-l", "static=gcc"]
+
 [target.aarch64-unknown-linux-musl]
 linker = "rust-lld"
 runner = ["/tmp/qemu-user/root/usr/bin/qemu-aarch64", "-L", "/tmp/qemu-user/root"]

@@ -37,6 +37,40 @@ pub mod range;
 pub use proc::{EventQueues, NativeGfProc};
 pub use range::CpuRangeBackend;
 
+/// u64 atomic with a Mutex fallback on targets without 64-bit atomics
+/// (ARMv5 lacks LDREXD - that arrives with ARMv6k). Same call surface as
+/// AtomicU64 for the ops used here so call sites stay identical.
+#[cfg(target_has_atomic = "64")]
+pub type A64 = std::sync::atomic::AtomicU64;
+
+#[cfg(not(target_has_atomic = "64"))]
+pub struct A64(std::sync::Mutex<u64>);
+
+#[cfg(not(target_has_atomic = "64"))]
+impl A64 {
+    pub const fn new(v: u64) -> Self {
+        Self(std::sync::Mutex::new(v))
+    }
+    pub fn load(&self, _: std::sync::atomic::Ordering) -> u64 {
+        *self.0.lock().unwrap()
+    }
+    pub fn store(&self, v: u64, _: std::sync::atomic::Ordering) {
+        *self.0.lock().unwrap() = v;
+    }
+    pub fn fetch_add(&self, v: u64, _: std::sync::atomic::Ordering) -> u64 {
+        let mut g = self.0.lock().unwrap();
+        let p = *g;
+        *g += v;
+        p
+    }
+    pub fn fetch_sub(&self, v: u64, _: std::sync::atomic::Ordering) -> u64 {
+        let mut g = self.0.lock().unwrap();
+        let p = *g;
+        *g -= v;
+        p
+    }
+}
+
 /// Default for the expanded-input staging path (PARPAR_EXPANDED_INPUT).
 /// Hoisting the deinterleave out of the per-output loop wins on
 /// Neoverse-N1 but the 1.5x scratch stream measurably loses on Apple
