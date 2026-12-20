@@ -39,10 +39,13 @@ fn mats(coeff: u16) -> (u64, u64, u64, u64) {
     // method scratch (gf16_affine_init); per-call recompute of the xtime
     // chain + bit-serial matrix build measured ~27% of total cycles on a
     // Gracemont create. Same trade: one 2MiB table, built once.
-    static TABLE: std::sync::OnceLock<Box<[(u64, u64, u64, u64); 65536]>> =
+    static TABLE: std::sync::OnceLock<Box<[(u64, u64, u64, u64)]>> =
         std::sync::OnceLock::new();
     TABLE.get_or_init(|| {
-        let mut t = Box::new([(0, 0, 0, 0); 65536]);
+        // vec->boxed-slice allocates on the heap directly; Box::new([_; 65536])
+        // would build the 2MiB array on the stack first and overflows the crew
+        // workers' 2MiB stacks.
+        let mut t = vec![(0, 0, 0, 0); 65536].into_boxed_slice();
         for (c, e) in t.iter_mut().enumerate().skip(1) {
             *e = mats_compute(c as u16);
         }
