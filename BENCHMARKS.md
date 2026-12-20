@@ -48,6 +48,7 @@ verify/repair implementation; built from source on each machine).
 | Apple M4 | aarch64 | Apple M4 | 8 CPU | NEON, PMULL, SHA3 | CLMul (SHA3) | 0.6.0 |
 | Apple M3 | aarch64 | Apple M3 | 11 CPU | NEON, PMULL, SHA3 | CLMul (SHA3) | 0.6.0 |
 | Cortex-A72 | aarch64 | Broadcom BCM2711 Cortex-A72, 1.50GHz (Pi 4) | 4C/4T | NEON, CRC32 | CLMul (NEON) | 0.6.0 |
+| Kirkwood | armv5te | Marvell Feroceon 88FR131, 1.20GHz | 1 | (none: no NEON/SIMD) | Lookup | n/a |
 
 Comparability notes:
 
@@ -56,6 +57,10 @@ Comparability notes:
 - The Zen 5, both Apple and the Cortex-A72 rows used the reduced
   `--small` dataset (1 GiB single + 10x50 MiB multi); internally
   consistent per row but not comparable to the full-dataset rows.
+- The Kirkwood row used a 16 MiB dataset (1 file single, 8x2 MiB
+  multi, -s256K -r10%) fitting its 244 MiB RAM; no reference
+  implementation exists for armv5 (no node for ParPar, no turbo
+  build) so only absolute numbers are recorded.
 - The Apple rows run inside a linuxkit VM on the host's macOS Docker
   Desktop (the benchbox setup below): cpu-side kernel work is native
   aarch64, but the memory hierarchy is virtualized - absolute numbers
@@ -122,6 +127,9 @@ Wall clock (cpu time in parentheses). Lower is better.
 | **Cortex-A72** | | | |
 | multi | **5.18 s** (17 cpu-s) | 8.24 s (28 cpu-s) | 5.36 s (17 cpu-s) |
 | single | 17.32 s (55 cpu-s) | 29.87 s (103 cpu-s) | **16.73 s** (59 cpu-s) |
+| **Kirkwood** (16 MiB) | | | |
+| multi | 4.06 s (3.5 cpu-s) | - | - |
+| single | 4.05 s (3.4 cpu-s) | - | - |
 
 - **AVX2-only x86 (Broadwell, Zen 3): parpar-rs keeps the multi-file
   edge** - ~20% better wall clock on Broadwell with ~14% less cpu,
@@ -192,6 +200,15 @@ Wall clock (cpu time in parentheses). Lower is better.
   1.6x over ParPar. The same fix also lifted create-single from
   29.5 s to 17.3 s (turbo 16.7 s, now within noise). Verification,
   repair and scan stay with parpar-rs (3.9x/2.0x, 1.1x, 1.04x).
+- **Kirkwood (ARMv5te, no SIMD at all): the port just works.** The
+  dispatch correctly falls through to the table-lookup kernel and a
+  single thread on the 1.2 GHz Feroceon; creation runs at ~4 MiB/s
+  through the GF pipe, dominated by the lookup-table multiply. The
+  interesting porting work was not the kernel but the atomic layer:
+  ARMv5 has no LDREXD, so 64-bit atomics go through a Mutex fallback
+  (AtomicU64 exists only from ARMv6k up), and mimalloc's init-once
+  deadlocks under libatomic's emulated ops - the global allocator is
+  gated off on `target_has_atomic = "64"` targets.
 
 ## Results: verification
 
@@ -237,6 +254,8 @@ baseline is turbo.
 | **Cortex-A72** | | | |
 | single | **1.86 s** (7 cpu-s) | 7.22 s (7 cpu-s) | **3.9x** |
 | multi | **0.97 s** (3 cpu-s) | 1.92 s (4 cpu-s) | **2.0x** |
+| **Kirkwood** (16 MiB) | | | |
+| single | **0.65 s** (0.5 cpu-s) | - | - |
 
 Where cpu times are recorded they are nearly identical - both
 implementations perform the same hashing work - but turbo's
@@ -276,6 +295,7 @@ byte-identically.
 | Apple M4 | **0.47 s** (2.0 cpu-s) | 0.74 s (1.4 cpu-s) | **1.6x** |
 | Apple M3 | **0.41 s** (2.2 cpu-s) | 0.71 s (1.4 cpu-s) | **1.7x** |
 | Cortex-A72 | **4.29 s** (12 cpu-s) | 4.75 s (11 cpu-s) | **1.1x** |
+| Kirkwood (1 block, 16 MiB set) | **3.03 s** (1.9 cpu-s) | - | - |
 
 Structure of the win: verification contributes only ~0.6 s of the
 aarch64 wall clock. Reconstruction feeds all 2000 input slices (2 GiB)
