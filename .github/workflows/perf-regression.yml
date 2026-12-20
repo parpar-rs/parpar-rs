@@ -107,6 +107,10 @@ jobs:
           if [ "$RUNNER_OS" = "Linux" ]; then
             WD="--workdir /tmp/perf-regression-tmpfs"
           fi
+          # rust-cache restores target/ from the previous run, including a
+          # possibly-butchered copy of the harness worktree; it is recreated
+          # in seconds, so never let a cache artifact reach the harness
+          rm -rf target/perf-regression-worktree
           "$PY" scripts/perf_regress.py \
             --base "$BASE_REV" --candidate "$HEAD_REV" \
             --json-out perf-regression-results.json $WD

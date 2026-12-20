@@ -180,12 +180,27 @@ def prepare_build_worktree(repo):
     wt = repo / "target" / "perf-regression-worktree"
     marker = wt / ".parpar-perf-worktree"
     if wt.exists():
-        if not marker.is_file() or not (wt / ".git").exists():
+        if not marker.is_file():
             raise BenchFailure(
                 f"{wt} exists but is not a managed perf-regression worktree; "
                 "move it away or remove it"
             )
-        return wt
+        # Reuse only a worktree git still recognises: the registration
+        # metadata lives in the main repo's .git, so a crash leftover or a
+        # CI target/ cache restore can leave the checkout behind without
+        # it. The marker proves the harness created the directory, and
+        # everything under target/ is disposable, so a stale copy is
+        # simply rebuilt.
+        live = subprocess.run(
+            ["git", "-C", str(wt), "rev-parse", "--git-dir"],
+            check=False,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        if live.returncode == 0:
+            return wt
+        eprint(f"worktree {wt} is stale (unregistered); recreating")
+        shutil.rmtree(wt)
     wt.parent.mkdir(parents=True, exist_ok=True)
     subprocess.run(["git", "-C", str(repo), "worktree", "prune"], check=False)
     subprocess.run(
