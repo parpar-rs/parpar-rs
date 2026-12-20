@@ -944,7 +944,12 @@ impl Worker {
         // whole-output granularity is the natural unit.
         crew.dispatch(&|tid: usize| {
             let items_ptr = cellref.0.get();
-            let nthreads = nthreads.max(1);
+            // stride must match the crew's actual thread count: with
+            // nthreads < ncrew, threads tid >= nthreads double-cover
+            // indices and race on the same slots (a losing take leaves
+            // the slot None and the drain unwrap panics); with
+            // nthreads > ncrew, whole residues would go unprocessed.
+            let stride = nthreads.max(1).min(crew.shared.ncrew.max(1));
             let mut i = tid;
             loop {
                 // scan this thread's share: indices tid, tid+nt, ...
@@ -971,7 +976,7 @@ impl Worker {
                     }
                     slot.replace((index, out, token, valid));
                 }
-                i += nthreads;
+                i += stride;
             }
         });
         let mut done = cell.0.into_inner();
