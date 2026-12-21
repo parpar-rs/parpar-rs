@@ -74,6 +74,7 @@ python3 scripts/perf_regress.py --base HEAD^ --candidate HEAD
 | Apple M4 | aarch64 | Apple M4 | 8 CPU | NEON, PMULL, SHA3 | CLMul (SHA3) | 0.6.0 |
 | Apple M3 | aarch64 | Apple M3 | 11 CPU | NEON, PMULL, SHA3 | CLMul (SHA3) | 0.6.0 |
 | Cortex-A72 | aarch64 | Broadcom BCM2711 Cortex-A72, 1.50GHz (Pi 4) | 4C/4T | NEON, CRC32 | CLMul (NEON) | 0.6.0 |
+| Atom N2800 | x86-64 | Intel Atom N2800, 1.86GHz (Bonnell) | 2C/4T | SSSE3 (no SSE4/AVX) | XOR-Jit (SSE2) | n/a |
 | Kirkwood | armv5te | Marvell Feroceon 88FR131, 1.20GHz | 1 | (none: no NEON/SIMD) | Lookup | n/a |
 
 Comparability notes:
@@ -107,6 +108,11 @@ Comparability notes:
 - The Sandy Bridge row was measured with master build 8798a58
   (including the SSSE3 auto-dispatch fix) on an idle Proxmox host
   against ParPar 0.6.0.
+- The Atom N2800 row used a reduced dataset (200 MiB single, 4x50 MiB
+  multi - the machine has 2 GiB RAM and a small tmpfs) against turbo
+  1.5.0; ParPar has no useful presence there since turbo is the
+  relevant low-end reference. Numbers are not comparable to other rows.
+
 - The Kaby Lake-R row was measured with master build d7af9df
   (including the small-host auto-thread fix) on an idle laptop
   against ParPar 0.6.0.
@@ -153,6 +159,9 @@ Wall clock (cpu time in parentheses). Lower is better.
 | **Cortex-A72** | | | |
 | multi | **5.18 s** (17 cpu-s) | 8.24 s (28 cpu-s) | 5.36 s (17 cpu-s) |
 | single | 17.32 s (55 cpu-s) | 29.87 s (103 cpu-s) | **16.73 s** (59 cpu-s) |
+| **Atom N2800** (200 MiB) | | | |
+| multi | 3.26 s (10.5 cpu-s) | - | **2.80 s** (7.6 cpu-s) |
+| single | 3.19 s (10.3 cpu-s) | - | **2.75 s** (7.7 cpu-s) |
 | **Kirkwood** (16 MiB) | | | |
 | multi | 4.06 s (3.5 cpu-s) | - | - |
 | single | 4.05 s (3.4 cpu-s) | - | - |
@@ -214,6 +223,23 @@ Wall clock (cpu time in parentheses). Lower is better.
   behind at ~3.3x the cpu. Before the fix parpar-rs auto-selected
   Lookup as well (14.4 s / 449 cpu-s - worse than ParPar's pick);
   shuffle-sse is ~3x faster than any table-lookup variant measured.
+- **Bonnell Atom (N2800): XOR-JIT closes most of the multiply gap,
+  memory latency owns the rest.** This is the one machine class where
+  turbo still wins creation (~15% wall, ~25% less cpu). Bonnell's
+  pshufb is microcoded, so turbo pretends SSSE3 does not exist and
+  JIT-compiles a coefficient-specific straight-line XOR kernel into
+  executable memory: 2.08 vs 0.69 GB/s for its own shuffle kernel in
+  isolation. parpar-rs now does the same (`xorjit_sse.rs`, selected on
+  the Bonnell/Silvermont/Conroe/Bobcat/Jaguar model tables borrowed
+  from turbo) - 1.73 GB/s isolated vs 0.49 for our shuffle kernel,
+  cutting create-single from 4.6 s to 3.2 s (turbo 2.75 s). The other
+  half of the win was software prefetch: on in-order silicon every
+  streaming cacheline miss stalls the whole pipeline, so the emitted
+  code prefetches src+dst one block ahead (crew cpu 8.4 -> 4.8 s).
+  What remains is feed-side: the serial MD5 lane inflates from 1.3 s
+  isolated to 2.4 s under contention with the multiply crew on two
+  cores, plus a ~0.7 s output-write/hash tail that turbo's simpler
+  pipeline mostly avoids.
 - **aarch64 without crypto extensions (Cortex-A72): parity after a
   staging fix.** turbo's CLMul NEON reached 5.2 s while our CLMul and
   Shuffle both sat at ~7.6-7.9 s - and the gap was not the multiply.
@@ -280,6 +306,11 @@ baseline is turbo.
 | **Cortex-A72** | | | |
 | single | **1.86 s** (7 cpu-s) | 7.22 s (7 cpu-s) | **3.9x** |
 | multi | **0.97 s** (3 cpu-s) | 1.92 s (4 cpu-s) | **2.0x** |
+| **Atom N2800** (200 MiB) | | | |
+| multi | 3.26 s (10.5 cpu-s) | - | **2.80 s** (7.6 cpu-s) |
+| single | 3.19 s (10.3 cpu-s) | - | **2.75 s** (7.7 cpu-s) |
+| **Atom N2800** (200 MiB) | | | |
+| single | **0.78 s** | 1.87 s | **2.4x** |
 | **Kirkwood** (16 MiB) | | | |
 | single | **0.65 s** (0.5 cpu-s) | - | - |
 
@@ -600,6 +631,17 @@ not re-investigated:
   thread costs ~20% crew cpu on Zen 4 - the hardware prefetcher does
   better on its own. Disabled by default (`PARPAR_CTRL_PREFETCH=1`
   re-enables).
+- **Fused multi-source multiply for the SSSE3 shuffle kernel
+  (Atom N2800)**: batching up to 8 inputs per pass with memory-resident
+  nibble tables (pshufb memory operands) won in isolation (0.55 vs
+  0.44 GB/s cache-hot) but regressed end-to-end (crew_cpu 11.2 ->
+  18.1s) even with fusion capped at 2 inputs - interleaving several
+  src streams defeats Bonnell's primitive prefetcher, and
+  purely-sequential streaming beats the reduced dst traffic. The
+  kernel code path was reverted entirely. Related dead ends on the
+  same machine: output grouping (`PARPAR_TASK_OGROUP`) and tile
+  sizes 16/32/64KiB are all neutral-to-harmful because neither
+  addresses the real bottleneck.
 - **AVX-512 x2/x1 serial MD5 (Zen 4, Zen 5)**: porting the
   reference's `md5-avx512-asm.h` (vpternlogd + vprold rounds, K
   folded via in-register delta constants over 4 message registers)
