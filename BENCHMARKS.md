@@ -161,7 +161,7 @@ Wall clock (cpu time in parentheses). Lower is better.
 | single | 17.32 s (55 cpu-s) | 29.87 s (103 cpu-s) | **16.73 s** (59 cpu-s) |
 | **Atom N2800** (200 MiB) | | | |
 | multi | **2.75 s** | - | 2.78 s (7.6 cpu-s) |
-| single | **2.81 s** | - | 2.85 s (7.7 cpu-s) |
+| single | **2.78 s** | - | 2.84 s (7.7 cpu-s) |
 | **Kirkwood** (16 MiB) | | | |
 | multi | 4.06 s (3.5 cpu-s) | - | - |
 | single | 4.05 s (3.4 cpu-s) | - | - |
@@ -240,13 +240,15 @@ Wall clock (cpu time in parentheses). Lower is better.
   aarch64. A delta-swap bit-matrix transpose in xmm lanes is 5.5x
   faster and the x86 gate is gone (output verified bit-identical);
   the tail collapsed 0.74 -> 0.33 s and with it create-single reached
-  2.80-2.88 s against turbo's 2.78-2.92. Third, small steady-state
-  items: slice-by-8 CRC32 for pre-SSE4.2 hardware (the byte-at-a-time
-  fallback cost 1.5 s per 200 MiB input). Repair improved alongside
-  (reconstruction outputs share the untranspose path): 1.47 s vs
-  turbo's 2.44. What remains inherently turbo-side is nothing - the
-  residual create variance is noise-level, and verify/repair are
-  1.7-2.6x ahead.
+  parity. Third, small steady-state items: slice-by-8 CRC32 for
+  pre-SSE4.2 hardware (the byte-at-a-time fallback cost 1.5 s per 200
+  MiB input). Repair improved alongside (reconstruction outputs share
+  the untranspose path): 1.47 s vs turbo's 2.44. The definitive
+  comparison, five interleaved same-session runs of create-single
+  with the final binary: parpar 2.743/2.753/2.787/2.811/2.826 vs
+  turbo 2.726/2.733/2.776/2.798/3.142 - medians 2.787 vs 2.776 (0.4%
+  apart), means 2.78 vs 2.84 in parpar-rs's favor. Statistical parity
+  on creation, wins of 1.3-2.6x on everything else.
 - **aarch64 without crypto extensions (Cortex-A72): parity after a
   staging fix.** turbo's CLMul NEON reached 5.2 s while our CLMul and
   Shuffle both sat at ~7.6-7.9 s - and the gap was not the multiply.
