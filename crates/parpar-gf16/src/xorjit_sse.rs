@@ -37,7 +37,7 @@ impl Emit {
         self.buf.extend_from_slice(bs);
     }
     /// modrm + displacement for [base + disp]; reg is the opcode/reg field.
-    /// base must be rsi(6) or rdi(7) - never rsp/r12/rbp/r13.
+    /// base must be rsi(6), rdi(7) or rdx(2) - never rsp/r12/rbp/r13.
     fn modrm_mem(&mut self, reg: u8, base: u8, disp: i32) {
         if disp == 0 {
             self.buf.push((reg << 3) | base); // mod=00
@@ -58,6 +58,16 @@ impl Emit {
     fn store_dst(&mut self, disp: i32) {
         self.bytes(&[0xf3, 0x0f, 0x7f]);
         self.modrm_mem(0, 7, disp);
+    }
+    /// modrm for [base + disp] with explicit xmm reg field - same encoding
+    /// as modrm_mem, named for clarity at call sites mixing xmm0/1.
+    fn modrm_mem_reg(&mut self, reg: u8, base: u8, disp: i32) {
+        self.modrm_mem(reg, base, disp);
+    }
+    /// pxor xmmR, [rsi + disp]
+    fn xor_src_reg(&mut self, reg: u8, disp: i32) {
+        self.bytes(&[0x66, 0x0f, 0xef]);
+        self.modrm_mem(reg, 6, disp);
     }
     /// pxor xmm0, [rsi + disp] - REQUIRES 16-byte alignment of the operand
     fn xor_src(&mut self, disp: i32) {
@@ -83,6 +93,8 @@ impl Emit {
 /// processes floor(len/256) packed blocks, src must be 16-aligned.
 fn generate(coeff: u16, add: bool) -> Vec<u8> {
     let deps = make_deps(coeff);
+
+
     let mut e = Emit::new();
     // shr rdx, 8  (blocks = len / 256)
     e.bytes(&[0x48, 0xc1, 0xea, 0x08]);
@@ -90,6 +102,11 @@ fn generate(coeff: u16, add: bool) -> Vec<u8> {
     e.bytes(&[0x0f, 0x84]);
     let jz_at = e.pos();
     e.bytes(&[0, 0, 0, 0]);
+    // align loop entry to 16: in-order cores fetch in aligned chunks and a
+    // straddling entry costs decode slots every iteration
+    while e.pos() & 15 != 0 {
+        e.bytes(&[0x90]);
+    }
     let loop_start = e.pos();
     // software prefetch: on in-order cores a streaming miss stalls the whole
     // pipeline (~60ns per line vs ~32ns of work per line at 2GB/s), and
@@ -103,36 +120,81 @@ fn generate(coeff: u16, add: bool) -> Vec<u8> {
     for line in 0..4 {
         e.prefetch_t0(7, 1024 + line * 64); // rdi (dst)
     }
-    for k in 0..16usize {
-        let out_row = 15 - k;
-        let out_disp = (out_row * 16) as i32;
-        let mut m = deps[k];
-        if m == 0 {
-            // output bit is constant zero: mul clears it, muladd keeps dst
-            if !add {
-                // pxor xmm0, xmm0; store
-                e.bytes(&[0x66, 0x0f, 0xef, 0xc0]);
-                e.store_dst(out_disp);
+    // two independent accumulator chains (xmm0/xmm1) interleaved in
+    // program order: in-order dual-issue cores (Bonnell) fill the second
+    // integer pipe, OoO cores don't care either way. Uneven chain lengths
+    // just degenerate to serial emission of the remainder.
+    let mut k = 0usize;
+    while k < 16 {
+        // pair rows k, k+1 when both have non-empty deps
+        if k + 1 < 16 && deps[k] != 0 && deps[k + 1] != 0 {
+            let rows = [(15 - k) as i32 * 16, (15 - k - 1) as i32 * 16];
+            let mut masks = [deps[k], deps[k + 1]];
+            // init accumulators
+            for r in 0..2 {
+                let reg = r as u8;
+                if add {
+                    // movdqu xmmR, [rdi + out]
+                    e.bytes(&[0xf3, 0x0f, 0x6f]);
+                    e.modrm_mem_reg(reg, 7, rows[r]);
+                } else {
+                    let i = masks[r].trailing_zeros() as usize;
+                    e.bytes(&[0xf3, 0x0f, 0x6f]);
+                    e.modrm_mem_reg(reg, 6, (15 - i) as i32 * 16);
+                    masks[r] &= masks[r] - 1;
+                }
             }
-            continue;
-        }
-        if add {
-            e.load_dst(out_disp);
+            // interleave the xor chains round-robin
+            loop {
+                let mut progress = false;
+                for r in 0..2 {
+                    if masks[r] != 0 {
+                        let i = masks[r].trailing_zeros() as usize;
+                        e.xor_src_reg(r as u8, (15 - i) as i32 * 16);
+                        masks[r] &= masks[r] - 1;
+                        progress = true;
+                    }
+                }
+                if !progress {
+                    break;
+                }
+            }
+            for r in 0..2 {
+                // movdqu [rdi + out], xmmR
+                e.bytes(&[0xf3, 0x0f, 0x7f]);
+                e.modrm_mem_reg(r as u8, 7, rows[r]);
+            }
+            k += 2;
         } else {
-            // mul: start acc from the first dependency load
-            let i = m.trailing_zeros() as usize;
-            let d = ((15 - i) * 16) as i32;
-            // movdqu xmm0, [rsi + d] = load_src encoding (f3 0f 6f, rm=rsi)
-            e.bytes(&[0xf3, 0x0f, 0x6f]);
-            e.modrm_mem(0, 6, d);
-            m &= m - 1;
+            let out_row = 15 - k;
+            let out_disp = (out_row * 16) as i32;
+            let mut m = deps[k];
+            if m == 0 {
+                // output bit is constant zero: mul clears it, muladd keeps dst
+                if !add {
+                    e.bytes(&[0x66, 0x0f, 0xef, 0xc0]);
+                    e.store_dst(out_disp);
+                }
+                k += 1;
+                continue;
+            }
+            if add {
+                e.load_dst(out_disp);
+            } else {
+                let i = m.trailing_zeros() as usize;
+                let d = ((15 - i) * 16) as i32;
+                e.bytes(&[0xf3, 0x0f, 0x6f]);
+                e.modrm_mem(0, 6, d);
+                m &= m - 1;
+            }
+            while m != 0 {
+                let i = m.trailing_zeros() as usize;
+                e.xor_src(((15 - i) * 16) as i32);
+                m &= m - 1;
+            }
+            e.store_dst(out_disp);
+            k += 1;
         }
-        while m != 0 {
-            let i = m.trailing_zeros() as usize;
-            e.xor_src(((15 - i) * 16) as i32);
-            m &= m - 1;
-        }
-        e.store_dst(out_disp);
     }
     // add rsi, 256 / add rdi, 256
     e.bytes(&[0x48, 0x81, 0xc6]);
@@ -150,6 +212,7 @@ fn generate(coeff: u16, add: bool) -> Vec<u8> {
     e.patch_rel32(jz_at, end);
     e.buf
 }
+
 
 struct Pool {
     base: *mut u8,
@@ -208,7 +271,10 @@ fn alloc_pool() -> Option<Pool> {
 /// when jit memory is unavailable or the cap is exceeded - callers fall
 /// back to the static kernel.
 pub(crate) fn blob(coeff: u16, add: bool) -> Option<*const u8> {
-    let key = (coeff as u64) << 1 | add as u64;
+    blob_keyed((coeff as u64) << 1 | add as u64, || generate(coeff, add))
+}
+
+fn blob_keyed(key: u64, gen: impl FnOnce() -> Vec<u8>) -> Option<*const u8> {
     let mut c = jit_cache().lock().unwrap();
     if c.broken {
         return None;
@@ -216,7 +282,7 @@ pub(crate) fn blob(coeff: u16, add: bool) -> Option<*const u8> {
     if let Some(&p) = c.map.get(&key) {
         return Some(p);
     }
-    let code = generate(coeff, add);
+    let code = gen();
     loop {
         if c.pools.is_empty() {
             c.pools.push(alloc_pool()?);
@@ -308,33 +374,42 @@ mod tests {
                 let len = unsafe { jit_run(&mut dst, &src, coeff, add) };
                 assert_eq!(len, 512);
 
-                // reference: same loop over rows with scalar bit logic
+                // reference: same loop over rows with scalar bit logic,
+                // per 256-byte block (the plane layout repeats per block)
                 let deps = make_deps(coeff);
-                for k in 0..16usize {
-                    let out_row = 15 - k;
-                    let mut acc = [0u8; 16];
-                    if add {
-                        acc.copy_from_slice(&dst0[out_row * 16..out_row * 16 + 16]);
-                    }
-                    let mut m = deps[k];
-                    while m != 0 {
-                        let i = m.trailing_zeros() as usize;
-                        let row = 15 - i;
-                        for j in 0..16 {
-                            acc[j] ^= src[row * 16 + j];
+                for blk in 0..2usize {
+                    let b = blk * 256;
+                    for k in 0..16usize {
+                        let out_row = 15 - k;
+                        let mut acc = [0u8; 16];
+                        if add {
+                            acc.copy_from_slice(
+                                &dst0[b + out_row * 16..b + out_row * 16 + 16],
+                            );
                         }
-                        m &= m - 1;
+                        let mut m = deps[k];
+                        while m != 0 {
+                            let i = m.trailing_zeros() as usize;
+                            let row = 15 - i;
+                            for j in 0..16 {
+                                acc[j] ^= src[b + row * 16 + j];
+                            }
+                            m &= m - 1;
+                        }
+                        assert_eq!(
+                            &dst[b + out_row * 16..b + out_row * 16 + 16],
+                            &acc[..],
+                            "coeff={:#x} add={} blk {} row {} mismatch",
+                            coeff,
+                            add,
+                            blk,
+                            out_row
+                        );
                     }
-                    assert_eq!(
-                        &dst[out_row * 16..out_row * 16 + 16],
-                        &acc[..],
-                        "coeff={:#x} add={} row {} mismatch",
-                        coeff,
-                        add,
-                        out_row
-                    );
                 }
             }
         }
     }
+
 }
+
