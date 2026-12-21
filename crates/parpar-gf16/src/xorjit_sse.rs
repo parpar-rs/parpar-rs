@@ -79,6 +79,121 @@ impl Emit {
         self.bytes(&[0x0f, 0x18]);
         self.modrm_mem(1, base, disp);
     }
+    /// REX prefix byte for an instruction with xmm reg/rm operands:
+    /// bit2 (R) extends the reg field, bit0 (B) extends the rm field.
+    /// Only needed for xmm8-15.
+    fn rex(reg: u8, rm: u8) -> Option<u8> {
+        let r = (reg >> 3) & 1;
+        let b = (rm >> 3) & 1;
+        if r == 0 && b == 0 {
+            None
+        } else {
+            Some(0x40 | (r << 2) | b)
+        }
+    }
+    /// movdqa xmmR, [rsi + disp] - input rows are 16-aligned by contract
+    fn load_src_reg(&mut self, reg: u8, disp: i32) {
+        self.bytes(&[0x66]);
+        if let Some(rx) = Self::rex(reg, 6) {
+            self.buf.push(rx);
+        }
+        self.bytes(&[0x0f, 0x6f]);
+        self.modrm_mem(reg & 7, 6, disp);
+    }
+    /// movdqa xmmR, [rdi + disp] - dst rows are 16-aligned by construction
+    /// (stride 256), matching the reference jit: on Core 2 the aligned forms
+    /// avoid the unaligned-move penalty even when the address is in fact
+    /// aligned
+    fn load_dst_reg(&mut self, reg: u8, disp: i32) {
+        self.bytes(&[0x66]);
+        if let Some(rx) = Self::rex(reg, 7) {
+            self.buf.push(rx);
+        }
+        self.bytes(&[0x0f, 0x6f]);
+        self.modrm_mem(reg & 7, 7, disp);
+    }
+    /// movdqa [rdi + disp], xmmR
+    fn store_dst_reg(&mut self, reg: u8, disp: i32) {
+        self.bytes(&[0x66]);
+        if let Some(rx) = Self::rex(reg, 7) {
+            self.buf.push(rx);
+        }
+        self.bytes(&[0x0f, 0x7f]);
+        self.modrm_mem(reg & 7, 7, disp);
+    }
+    /// xorps xmmA, xmmB (register-register)
+    fn xor_reg_reg(&mut self, a: u8, b: u8) {
+        if let Some(rx) = Self::rex(a, b) {
+            self.buf.push(rx);
+        }
+        self.bytes(&[0x0f, 0x57, 0xc0 | ((a & 7) << 3) | (b & 7)]);
+    }
+    /// xorps xmmA, xmmB where the move part of an initialisation wants the
+    /// accumulator loaded from a register rather than memory
+    fn mov_reg_reg(&mut self, a: u8, b: u8) {
+        // movdqa xmmA, xmmB: 66 0F 6F /r
+        self.bytes(&[0x66]);
+        if let Some(rx) = Self::rex(a, b) {
+            self.buf.push(rx);
+        }
+        self.bytes(&[0x0f, 0x6f, 0xc0 | ((a & 7) << 3) | (b & 7)]);
+    }
+    /// xorps xmmR, [rsi + disp]
+    fn xor_src_xreg(&mut self, reg: u8, disp: i32) {
+        if let Some(rx) = Self::rex(reg, 6) {
+            self.buf.push(rx);
+        }
+        self.bytes(&[0x0f, 0x57]);
+        self.modrm_mem(reg & 7, 6, disp);
+    }
+    /// pxor xmmA, xmmB (register-register, integer domain)
+    fn pxor_reg_reg(&mut self, a: u8, b: u8) {
+        self.bytes(&[0x66]);
+        if let Some(rx) = Self::rex(a, b) {
+            self.buf.push(rx);
+        }
+        self.bytes(&[0x0f, 0xef, 0xc0 | ((a & 7) << 3) | (b & 7)]);
+    }
+    /// movaps xmmR, [rdi + disp] - fp-domain aligned dst load
+    fn load_dst_reg_aps(&mut self, reg: u8, disp: i32) {
+        if let Some(rx) = Self::rex(reg, 7) {
+            self.buf.push(rx);
+        }
+        self.bytes(&[0x0f, 0x28]);
+        self.modrm_mem(reg & 7, 7, disp);
+    }
+    /// movaps [rdi + disp], xmmR
+    fn store_dst_reg_aps(&mut self, reg: u8, disp: i32) {
+        if let Some(rx) = Self::rex(reg, 7) {
+            self.buf.push(rx);
+        }
+        self.bytes(&[0x0f, 0x29]);
+        self.modrm_mem(reg & 7, 7, disp);
+    }
+    /// movaps xmmR, [rsi + disp] - fp-domain aligned src load
+    fn load_src_reg_aps(&mut self, reg: u8, disp: i32) {
+        if let Some(rx) = Self::rex(reg, 6) {
+            self.buf.push(rx);
+        }
+        self.bytes(&[0x0f, 0x28]);
+        self.modrm_mem(reg & 7, 6, disp);
+    }
+    /// movaps xmmA, xmmB
+    fn mov_reg_reg_aps(&mut self, a: u8, b: u8) {
+        if let Some(rx) = Self::rex(a, b) {
+            self.buf.push(rx);
+        }
+        self.bytes(&[0x0f, 0x28, 0xc0 | ((a & 7) << 3) | (b & 7)]);
+    }
+    /// pxor xmmR, [rsi + disp] (integer domain)
+    fn pxor_src_xreg(&mut self, reg: u8, disp: i32) {
+        self.bytes(&[0x66]);
+        if let Some(rx) = Self::rex(reg, 6) {
+            self.buf.push(rx);
+        }
+        self.bytes(&[0x0f, 0xef]);
+        self.modrm_mem(reg & 7, 6, disp);
+    }
     fn pos(&self) -> usize {
         self.buf.len()
     }
@@ -101,14 +216,40 @@ fn emit_prologue(e: &mut Emit) {
         0x48, 0x89, 0xcf, // mov rdi, rcx
         0x48, 0x89, 0xd6, // mov rsi, rdx
         0x4c, 0x89, 0xc2, // mov rdx, r8
+        // xmm6-15 are callee-saved on Windows x64 and the register-resident
+        // schedule uses all of them: spill to a scratch frame (movdqu - no
+        // alignment assumptions about rsp)
+        0x48, 0x81, 0xec, 0xa8, 0x00, 0x00, 0x00, // sub rsp, 168
     ]);
+    for n in 0..10u8 {
+        let xmm = 6 + n;
+        // movdqu [rsp + n*16], xmm(6+n): F3 REX.R? 0F 7F modrm sib
+        e.bytes(&[0xf3]);
+        if let Some(rx) = Emit::rex(xmm, 4) {
+            e.bytes(&[rx]);
+        }
+        e.bytes(&[0x0f, 0x7f]);
+        // modrm: mod=01 disp8, reg=xmm low3, rm=100 (rsp) + sib 0x24
+        e.bytes(&[0x44 | ((xmm & 7) << 3), 0x24, (n * 16) as u8]);
+    }
 }
 #[cfg(not(windows))]
 fn emit_prologue(_e: &mut Emit) {}
 
 #[cfg(windows)]
 fn emit_epilogue(e: &mut Emit) {
+    for n in 0..10u8 {
+        let xmm = 6 + n;
+        // movdqu xmm(6+n), [rsp + n*16]
+        e.bytes(&[0xf3]);
+        if let Some(rx) = Emit::rex(xmm, 4) {
+            e.bytes(&[rx]);
+        }
+        e.bytes(&[0x0f, 0x6f]);
+        e.bytes(&[0x44 | ((xmm & 7) << 3), 0x24, (n * 16) as u8]);
+    }
     e.bytes(&[
+        0x48, 0x81, 0xc4, 0xa8, 0x00, 0x00, 0x00, // add rsp, 168
         0x5e, // pop rsi
         0x5f, // pop rdi
     ]);
@@ -122,7 +263,24 @@ fn emit_epilogue(_e: &mut Emit) {}
 fn generate(coeff: u16, add: bool) -> Vec<u8> {
     let deps = make_deps(coeff);
 
-
+    // v3 schedule, after disassembling the reference implementation's jit
+    // on the target hardware:
+    // - input memory rows 0-13 live in xmm2-15 for the whole block; rows
+    //   14/15 (dep bits 1/0) stay memory-resident. The naive memory-operand
+    //   schedule re-loads every input row once per use (~8x per block) -
+    //   144+ loads per 256B block made the kernel load-port-bound (Core 2
+    //   E7500 production measurement: 5.96G loads vs turbo's 2.83G for the
+    //   same work)
+    // - two output rows interleave in xmm0/xmm1: the per-row xor chains are
+    //   serially dependent, and dual chains give the OoO core independent
+    //   work without the register cost of full row parallelism
+    // - rsi/rdi are biased by +128 at entry so the 256-byte block window
+    //   [-128,+127] encodes in disp8 - halving the memory-operand
+    //   instruction bytes, exactly the trick the reference documents in its
+    //   jit epilogue comments
+    // Input memory row N corresponds to dep bit (15-N): xmm2 holds row 0
+    // (dep bit 15) ... xmm15 holds row 13 (dep bit 2). Dep bits 1/0 xor
+    // straight from memory rows 14/15.
     let mut e = Emit::new();
     emit_prologue(&mut e);
     // shr rdx, 8  (blocks = len / 256)
@@ -131,6 +289,12 @@ fn generate(coeff: u16, add: bool) -> Vec<u8> {
     e.bytes(&[0x0f, 0x84]);
     let jz_at = e.pos();
     e.bytes(&[0, 0, 0, 0]);
+    // bias src/dst by +128: memory rows sit at displacements -128..+112.
+    // imm32 form required: +128 does not fit a sign-extended imm8 (0x83
+    // with byte 0x80 decodes as -128 - the exact bug this comment now
+    // documents)
+    e.bytes(&[0x48, 0x81, 0xc6, 0x80, 0x00, 0x00, 0x00]); // add rsi, 128
+    e.bytes(&[0x48, 0x81, 0xc7, 0x80, 0x00, 0x00, 0x00]); // add rdi, 128
     // align loop entry to 16: in-order cores fetch in aligned chunks and a
     // straddling entry costs decode slots every iteration
     while e.pos() & 15 != 0 {
@@ -138,94 +302,138 @@ fn generate(coeff: u16, add: bool) -> Vec<u8> {
     }
     let loop_start = e.pos();
     // software prefetch: on in-order cores a streaming miss stalls the whole
-    // pipeline (~60ns per line vs ~32ns of work per line at 2GB/s), and
-    // Bonnell's hardware prefetcher is too weak to cover it. One block
-    // (4 lines) of src + dst, ~1KiB ahead - mirrors the C++ jit prefetcher,
-    // which measured the difference between 0.7 and 2+ GB/s on this class
-    // of hardware.
-    for line in 0..4 {
-        e.prefetch_t0(6, 1024 + line * 64); // rsi (src)
-    }
-    for line in 0..4 {
-        e.prefetch_t0(7, 1024 + line * 64); // rdi (dst)
-    }
-    // two independent accumulator chains (xmm0/xmm1) interleaved in
-    // program order: in-order dual-issue cores (Bonnell) fill the second
-    // integer pipe, OoO cores don't care either way. Uneven chain lengths
-    // just degenerate to serial emission of the remainder.
-    let mut k = 0usize;
-    while k < 16 {
-        // pair rows k, k+1 when both have non-empty deps
-        if k + 1 < 16 && deps[k] != 0 && deps[k + 1] != 0 {
-            let rows = [(15 - k) as i32 * 16, (15 - k - 1) as i32 * 16];
-            let mut masks = [deps[k], deps[k + 1]];
-            // init accumulators
-            for r in 0..2 {
-                let reg = r as u8;
-                if add {
-                    // movdqu xmmR, [rdi + out]
-                    e.bytes(&[0xf3, 0x0f, 0x6f]);
-                    e.modrm_mem_reg(reg, 7, rows[r]);
-                } else {
-                    let i = masks[r].trailing_zeros() as usize;
-                    e.bytes(&[0xf3, 0x0f, 0x6f]);
-                    e.modrm_mem_reg(reg, 6, (15 - i) as i32 * 16);
-                    masks[r] &= masks[r] - 1;
-                }
-            }
-            // interleave the xor chains round-robin
-            loop {
-                let mut progress = false;
-                for r in 0..2 {
-                    if masks[r] != 0 {
-                        let i = masks[r].trailing_zeros() as usize;
-                        e.xor_src_reg(r as u8, (15 - i) as i32 * 16);
-                        masks[r] &= masks[r] - 1;
-                        progress = true;
-                    }
-                }
-                if !progress {
-                    break;
-                }
-            }
-            for r in 0..2 {
-                // movdqu [rdi + out], xmmR
-                e.bytes(&[0xf3, 0x0f, 0x7f]);
-                e.modrm_mem_reg(r as u8, 7, rows[r]);
-            }
-            k += 2;
-        } else {
-            let out_row = 15 - k;
-            let out_disp = (out_row * 16) as i32;
-            let mut m = deps[k];
-            if m == 0 {
-                // output bit is constant zero: mul clears it, muladd keeps dst
-                if !add {
-                    e.bytes(&[0x0f, 0x57, 0xc0]);
-                    e.store_dst(out_disp);
-                }
-                k += 1;
-                continue;
-            }
-            if add {
-                e.load_dst(out_disp);
-            } else {
-                let i = m.trailing_zeros() as usize;
-                let d = ((15 - i) * 16) as i32;
-                e.bytes(&[0xf3, 0x0f, 0x6f]);
-                e.modrm_mem(0, 6, d);
-                m &= m - 1;
-            }
-            while m != 0 {
-                let i = m.trailing_zeros() as usize;
-                e.xor_src(((15 - i) * 16) as i32);
-                m &= m - 1;
-            }
-            e.store_dst(out_disp);
-            k += 1;
+    // pipeline; one block of src + dst ~1KiB ahead (measured optimum on both
+    // Bonnell and Penryn - 4KiB+ measurably hurts, zero is worse)
+    if std::env::var("XORJIT_NO_PF").is_err() {
+        for line in 0..4 {
+            e.prefetch_t0(6, 1024 - 128 + line * 64); // rsi (src)
+        }
+        for line in 0..4 {
+            e.prefetch_t0(7, 1024 - 128 + line * 64); // rdi (dst)
         }
     }
-    // add rsi, 256 / add rdi, 256
+    // input memory rows 0-12 -> xmm3-15 (row n at displacement n*16 - 128,
+    // row N feeds dep bit 15-N). bits 0/1/2 stay memory-resident on rows
+    // 15/14/13. xmm2 is reserved for the shared-term temp of the row-pair
+    // CSE - the reference implementation's register layout exactly
+    for row in 0..13u8 {
+        e.load_src_reg(row + 3, (row as i32) * 16 - 128);
+    }
+    // dep bit i in 3..16 lives in xmm(3 + 15 - i) = xmm(18-i); bits 0/1/2 xor
+    // straight from memory rows 15/14/13
+    let reg_of = |i: usize| (18 - i) as u8;
+    // output rows in pairs interleaved across xmm0/xmm1. Output memory row
+    // for output bit k is (15-k) at displacement (15-k)*16 - 128.
+    let mut k = 0usize;
+    while k < 16 {
+        if deps[k] == 0 {
+            // constant-zero output row: mul clears it, muladd leaves dst
+            if !add {
+                e.xor_reg_reg(0, 0);
+                let out_disp = ((15 - k) * 16) as i32 - 128;
+                e.store_dst_reg(0, out_disp);
+            }
+            k += 1;
+            continue;
+        }
+        let pair = k + 1 < 16 && deps[k + 1] != 0;
+        let rows: Vec<usize> = if pair { vec![k, k + 1] } else { vec![k] };
+        // pair-shared subexpressions (the reference implementation's xmm2
+        // trick): input rows both chains need are xored into xmm2 once and
+        // consumed as a single term per chain. Saves |shared|-2 xors per
+        // pair and, more importantly on a latency-sensitive core, shortens
+        // both serial chains by |shared|-1 steps each
+        let shared = if pair { deps[k] & deps[k + 1] } else { 0 };
+        let use_shared = pair && shared.count_ones() >= 2;
+        let mut masks: Vec<u32> = rows
+            .iter()
+            .map(|&r| if use_shared { deps[r] & !shared } else { deps[r] })
+            .collect();
+        // initialise accumulators
+        for ridx in 0..rows.len() {
+            let acc = ridx as u8;
+            if add {
+                let out_disp = ((15 - rows[ridx]) * 16) as i32 - 128;
+                e.load_dst_reg(acc, out_disp);
+            } else if masks[ridx] != 0 {
+                let i = masks[ridx].trailing_zeros() as usize;
+                if i < 3 {
+                    e.load_src_reg(acc, ((15 - i) * 16) as i32 - 128);
+                } else {
+                    e.mov_reg_reg(acc, reg_of(i));
+                }
+                masks[ridx] &= masks[ridx] - 1;
+            } else {
+                // mul with all deps shared: zero-init, the shared term accumulates
+                e.xor_reg_reg(acc, acc);
+            }
+        }
+        // build the shared term in xmm2 (integer domain, matching the
+        // reference): first shared row moves in, the rest xor
+        if use_shared {
+            let mut sm = shared;
+            let i = sm.trailing_zeros() as usize;
+            if i < 3 {
+                e.load_src_reg(2, ((15 - i) * 16) as i32 - 128);
+            } else {
+                e.mov_reg_reg(2, reg_of(i));
+            }
+            sm &= sm - 1;
+            while sm != 0 {
+                let i = sm.trailing_zeros() as usize;
+                if i < 3 {
+                    e.pxor_src_xreg(2, ((15 - i) * 16) as i32 - 128);
+                } else {
+                    e.pxor_reg_reg(2, reg_of(i));
+                }
+                sm &= sm - 1;
+            }
+        }
+        // interleave the chains round-robin until all drain. Chain 0 xors
+        // in the fp domain (xorps), chain 1 in the integer domain (pxor) -
+        // the reference implementation's disassembly alternates domains per
+        // chain, and on Penryn-class cores the two logic flavors issue on
+        // different ports, so the mix issues wider than either alone
+        loop {
+            let mut progress = false;
+            for ridx in 0..rows.len() {
+                if masks[ridx] != 0 {
+                    let i = masks[ridx].trailing_zeros() as usize;
+                    let acc = ridx as u8;
+                    let int_domain = ridx == 1;
+                    if i < 3 {
+                        let disp = ((15 - i) * 16) as i32 - 128;
+                        if int_domain {
+                            e.pxor_src_xreg(acc, disp);
+                        } else {
+                            e.xor_src_xreg(acc, disp);
+                        }
+                    } else if int_domain {
+                        e.pxor_reg_reg(acc, reg_of(i));
+                    } else {
+                        e.xor_reg_reg(acc, reg_of(i));
+                    }
+                    masks[ridx] &= masks[ridx] - 1;
+                    progress = true;
+                }
+            }
+            if !progress {
+                break;
+            }
+        }
+        if use_shared {
+            e.xor_reg_reg(0, 2);
+            if rows.len() > 1 {
+                e.pxor_reg_reg(1, 2);
+            }
+        }
+        for ridx in 0..rows.len() {
+            let out_disp = ((15 - rows[ridx]) * 16) as i32 - 128;
+            e.store_dst_reg(ridx as u8, out_disp);
+        }
+        k += rows.len();
+    }
+    // -- loop tail: advance to next block (bias included in the 256 step)
     e.bytes(&[0x48, 0x81, 0xc6]);
     e.bytes(&256i32.to_le_bytes());
     e.bytes(&[0x48, 0x81, 0xc7]);
@@ -600,6 +808,59 @@ mod tests {
                 }
                 assert_eq!(dst, dst_ref, "width {} case {}", width, tcase);
             }
+        }
+    }
+
+    #[test]
+    fn blob_stats() {
+        for c in [0xBEEFu16, 0x1234, 0x9ABC] {
+            let code = generate(c, true);
+            let mut xorps = 0usize;
+            let mut pxor = 0usize;
+            let mut movdqa = 0usize;
+            let mut movdqu = 0usize;
+            let mut pf = 0usize;
+            let mut i = 0;
+            while i + 4 < code.len() {
+                let (b0, b1, b2) = (code[i], code[i + 1], code[i + 2]);
+                if b0 == 0x0f && b1 == 0x57 {
+                    xorps += 1;
+                    i += 3;
+                    continue;
+                }
+                if b0 == 0x66 && b1 == 0x0f && b2 == 0xef {
+                    pxor += 1;
+                    i += 4;
+                    continue;
+                }
+                if b0 == 0x66 && b1 == 0x0f && b2 == 0x6f {
+                    movdqa += 1;
+                    i += 4;
+                    continue;
+                }
+                if b0 == 0xf3 && b1 == 0x0f && (b2 == 0x6f || b2 == 0x7f) {
+                    movdqu += 1;
+                    i += 4;
+                    continue;
+                }
+                if b0 == 0x0f && b1 == 0x18 {
+                    pf += 1;
+                    i += 3;
+                    continue;
+                }
+                i += 1;
+            }
+            eprintln!(
+                "coeff {:#x}: blob={}B xorps={} pxor={} movdqa={} movdqu={} pf={} sum={}",
+                c,
+                code.len(),
+                xorps,
+                pxor,
+                movdqa,
+                movdqu,
+                pf,
+                xorps + pxor + movdqa + movdqu + pf
+            );
         }
     }
 
