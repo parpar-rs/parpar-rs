@@ -13,7 +13,12 @@ fn bench(k: &dyn GfKernel, name: &str) {
         seed as u8
     };
     let srcs: Vec<Vec<u8>> = (0..nsrc).map(|_| (0..len).map(|_| rnd()).collect()).collect();
-    let coeffs: Vec<u16> = (0..nsrc).map(|i| 2u16 + i as u16 * 31).collect();
+    let coeffs: Vec<u16> = if std::env::var("KBENCH_DENSE").is_ok() {
+        // realistic gf16-density coefficients (production matrices average 8 deps/row)
+        (0..nsrc).map(|i| (0x1234u16).wrapping_add(i as u16 * 0x31CD)).collect()
+    } else {
+        (0..nsrc).map(|i| 2u16 + i as u16 * 31).collect()
+    };
     let mut dst = vec![0u8; len];
     for _ in 0..3 {
         for (s, c) in srcs.iter().zip(&coeffs) {
