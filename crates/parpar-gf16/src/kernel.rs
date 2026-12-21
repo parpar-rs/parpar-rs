@@ -407,7 +407,7 @@ pub fn pick(method_id: i32) -> Box<dyn GfKernel> {
         // and cpu (measured on 2x E5-2670: 4.6 vs 14.4 s create-multi).
         // Exception: cores with a slow pshufb (Bonnell/Silvermont Atoms,
         // cat cores) - the runtime-compiled XOR kernel is ~3x there.
-        if f!("ssse3") && !x86_slow_pshufb() {
+        if f!("ssse3") && !x86_slow_pshufb() && f!("avx") {
             return match method_id {
                 m if m == method::LOOKUP => Box::new(Lookup),
                 2 => renamed(Lookup, 2, "Lookup (SSE2)"),
@@ -416,10 +416,24 @@ pub fn pick(method_id: i32) -> Box<dyn GfKernel> {
                 m if m == method::XORJIT_SSE => {
                     Box::new(crate::xor_sse::XorJitSse(crate::xor_sse::XorSse))
                 }
-                11 if f!("avx") => {
-                    renamed(crate::shuffle_sse::ShuffleSse, 11, "Shuffle (AVX)")
-                }
+                11 => renamed(crate::shuffle_sse::ShuffleSse, 11, "Shuffle (AVX)"),
                 _ => Box::new(crate::shuffle_sse::ShuffleSse),
+            };
+        }
+        // SSSE3-without-AVX (Penryn/Nehalem-class): the register-resident
+        // xorjit with pair-shared subexpressions outruns shuffle in
+        // production despite the fast pshufb - measured on a Core 2 Duo
+        // E7500 (create-single 256MiB r10: 1.45s vs 1.94s). The jit exploits
+        // the deep OoO window with dual accumulator chains, which the
+        // shuffle kernel's serial nibble-pipeline cannot
+        if f!("ssse3") && !x86_slow_pshufb() {
+            return match method_id {
+                m if m == method::LOOKUP => Box::new(Lookup),
+                2 => renamed(Lookup, 2, "Lookup (SSE2)"),
+                3 => renamed(Lookup, 3, "3-part Lookup"),
+                m if m == method::XOR_SSE => Box::new(crate::xor_sse::XorSse),
+                m if m == method::SHUFFLE_SSE => Box::new(crate::shuffle_sse::ShuffleSse),
+                _ => Box::new(crate::xor_sse::XorJitSse(crate::xor_sse::XorSse)),
             };
         }
         // slow-shuffle or pre-SSSE3 x86: SSE2 is baseline on x86_64, so the
