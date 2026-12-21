@@ -75,6 +75,8 @@ python3 scripts/perf_regress.py --base HEAD^ --candidate HEAD
 | Apple M3 | aarch64 | Apple M3 | 11 CPU | NEON, PMULL, SHA3 | CLMul (SHA3) | 0.6.0 |
 | Cortex-A72 | aarch64 | Broadcom BCM2711 Cortex-A72, 1.50GHz (Pi 4) | 4C/4T | NEON, CRC32 | CLMul (NEON) | 0.6.0 |
 | Atom N2800 | x86-64 | Intel Atom N2800, 1.86GHz (Bonnell) | 2C/4T | SSSE3 (no SSE4/AVX) | XOR-Jit (SSE2) | n/a |
+| Core 2 Duo | x86-64 | Intel Core 2 Duo E7500, 2.93GHz (Wolfdale) | 2C/2T | SSSE3 (no SSE4.2/AVX) | Shuffle (SSSE3) | n/a |
+| Athlon II X4 | x86-64 | AMD Athlon II X4 630, 2.80GHz (K10/Propus) | 4C/4T | SSE3+SSE4a (no SSSE3!) | XOR-Jit (SSE2) | n/a |
 | Kirkwood | armv5te | Marvell Feroceon 88FR131, 1.20GHz | 1 | (none: no NEON/SIMD) | Lookup | n/a |
 
 Comparability notes:
@@ -162,6 +164,10 @@ Wall clock (cpu time in parentheses). Lower is better.
 | **Atom N2800** (200 MiB) | | | |
 | multi | **2.75 s** | - | 2.78 s (7.6 cpu-s) |
 | single | **2.78 s** | - | 2.84 s (7.7 cpu-s) |
+| **Core 2 Duo E7500** (256 MiB) | | | |
+| single | 1.94 s (3.8 cpu-s) | - | **1.43 s** (2.6 cpu-s) |
+| **Athlon II X4 630** (256 MiB) | | | |
+| single | **1.57 s** (4.8 cpu-s) | - | 1.56 s (4.5 cpu-s) |
 | **Kirkwood** (16 MiB) | | | |
 | multi | 4.06 s (3.5 cpu-s) | - | - |
 | single | 4.05 s (3.4 cpu-s) | - | - |
@@ -249,6 +255,35 @@ Wall clock (cpu time in parentheses). Lower is better.
   turbo 2.726/2.733/2.776/2.798/3.142 - medians 2.787 vs 2.776 (0.4%
   apart), means 2.78 vs 2.84 in parpar-rs's favor. Statistical parity
   on creation, wins of 1.3-2.6x on everything else.
+- **Core 2 Duo (Wolfdale/Penryn): verify wins big, create loses on
+  multiply cache-residency.** The out-of-order Core 2 is the inverse of
+  the Atom in almost every respect. Kernel choice is irrelevant
+  end-to-end: xorjit beats shuffle 5.5 vs 3.6 GB/s in cache-hot isolation
+  and wins streaming too (1.84 vs 1.74), yet both produce identical wall
+  times because production is contention-bound, not kernel-bound. What
+  mattered instead was crew sizing: the auto rule reserved a core for
+  the side lanes on all small hosts, halving the multiply crew on 2-core
+  machines - fixing that took create from 2.45 to 1.94 s. The residual
+  gap to turbo (1.94 vs 1.43) is fully decomposed: our feed is cheaper
+  (0.89 vs 1.21 cpu-s), but turbo's multiply slope is 0.113 cpu-s per %
+  redundancy against our 0.253. The box's memory system saturates at
+  ~2 GB/s aggregate even with two concurrent kernel streams, while
+  turbo's implied multiply rate is ~5.9 GB/s - by elimination turbo's
+  iteration structure reuses input windows across outputs inside the 3
+  MiB L2, and ours re-streams them. Closing that is structural pipeline
+  work, not a knob: tile sizes 16-64 KiB, output grouping 1-8 and input
+  batch sizes 3-12 are all within noise of each other.
+- **Athlon II X4 (K10, pre-SSSE3 AMD): full parity on create, big
+  wins elsewhere.** K10 has SSE3+SSE4a but no SSSE3 at all, so the
+  shuffle kernel cannot exist and both implementations must live on
+  SSE2-class multiply - the one hardware class where the comparison is
+  kernel-symmetric. The dispatch correctly auto-selects xorjit (no
+  SSSE3 means no slow-pshufb question arises), the jit measures 8.7
+  GB/s cache-hot isolated on K10's wide out-of-order pipeline (vs 5.5
+  on Penryn, 1.9 on Bonnell), and create-single lands at noise-level
+  parity (1.57 vs 1.56 s). Verify and repair dominate: 3.8x and 2.4x.
+  Thread count beyond the n-1 crew is insensitive (memory-bound), so
+  the 4-core sizing rule stands unchanged.
 - **aarch64 without crypto extensions (Cortex-A72): parity after a
   staging fix.** turbo's CLMul NEON reached 5.2 s while our CLMul and
   Shuffle both sat at ~7.6-7.9 s - and the gap was not the multiply.
@@ -318,6 +353,10 @@ baseline is turbo.
 | **Atom N2800** (200 MiB) | | | |
 | single | **0.71 s** | 1.87 s | **2.6x** |
 | multi | **0.80 s** | 1.02 s | **1.3x** |
+| **Core 2 Duo E7500** (256 MiB) | | | |
+| single | **0.50 s** | 1.16 s | **2.3x** |
+| **Athlon II X4 630** (256 MiB) | | | |
+| single | **0.31 s** | 1.18 s | **3.8x** |
 | **Kirkwood** (16 MiB) | | | |
 | single | **0.65 s** (0.5 cpu-s) | - | - |
 
@@ -361,6 +400,8 @@ byte-identically.
 | Cortex-A72 | **4.29 s** (12 cpu-s) | 4.75 s (11 cpu-s) | **1.1x** |
 | Kirkwood (1 block, 16 MiB set) | **3.03 s** (1.9 cpu-s) | - |
 | **Atom N2800** (200 MiB, 10 MiB damage) | **1.47 s** | 2.44 s | **1.7x** |
+| **Core 2 Duo E7500** (256 MiB, 8 MiB damage) | **1.66 s** | - | |
+| **Athlon II X4 630** (256 MiB, 8 MiB damage) | **1.51 s** | 3.58 s | **2.4x** |
 
 Structure of the win: verification contributes only ~0.6 s of the
 aarch64 wall clock. Reconstruction feeds all 2000 input slices (2 GiB)
@@ -705,6 +746,16 @@ not re-investigated:
   spans 2.84-2.97 s post-tail-fix - batch geometry is noise-level
   because neither the dst-sweep traffic nor the cache-window effects
   are the binding constraint.
+- **Kernel selection on out-of-order pre-AVX x86 (Core 2 Duo E7500)**:
+  xorjit-sse vs shuffle-sse end-to-end is noise-level identical (1.93
+  vs 1.95 s) despite the jit being 55% faster cache-hot isolated -
+  production multiply is contention/memory-bound at ~2 GB/s aggregate,
+  far below either kernel's ceiling. Dispatch stays on shuffle there.
+- **Cache-geometry knobs against the Core 2 multiply gap**: neither
+  PARPAR_TASK_OGROUP (4/8), PARPAR_TILE_KB (16/32) nor input batch
+  sizes 3-12 move create cpu more than ~5% - the cache-resident reuse
+  turbo gets comes from iteration structure, not geometry parameters
+  exposed by the current pipeline.
 - **Write-tail depth knobs**: --recovery-buffers 20, --md5-batch-size
   4/16 all noise-level once the untranspose is vectorized and the
   output batching parallel.
