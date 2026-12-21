@@ -165,7 +165,7 @@ Wall clock (cpu time in parentheses). Lower is better.
 | multi | **2.75 s** | - | 2.78 s (7.6 cpu-s) |
 | single | **2.78 s** | - | 2.84 s (7.7 cpu-s) |
 | **Core 2 Duo E7500** (256 MiB) | | | |
-| single | 1.94 s (3.8 cpu-s) | - | **1.43 s** (2.6 cpu-s) |
+| single | **1.47 s** (2.5 cpu-s) | - | 1.49 s (2.4 cpu-s) |
 | **Athlon II X4 630** (256 MiB) | | | |
 | single | **1.57 s** (4.8 cpu-s) | - | 1.56 s (4.5 cpu-s) |
 | **Kirkwood** (16 MiB) | | | |
@@ -255,24 +255,36 @@ Wall clock (cpu time in parentheses). Lower is better.
   turbo 2.726/2.733/2.776/2.798/3.142 - medians 2.787 vs 2.776 (0.4%
   apart), means 2.78 vs 2.84 in parpar-rs's favor. Statistical parity
   on creation, wins of 1.3-2.6x on everything else.
-- **Core 2 Duo (Wolfdale/Penryn): verify wins big, create loses on
-  multiply cache-residency.** The out-of-order Core 2 is the inverse of
-  the Atom in almost every respect. Kernel choice is irrelevant
-  end-to-end: xorjit beats shuffle 5.5 vs 3.6 GB/s in cache-hot isolation
-  and wins streaming too (1.84 vs 1.74), yet both produce identical wall
-  times because production is contention-bound, not kernel-bound. What
-  mattered instead was crew sizing: the auto rule reserved a core for
-  the side lanes on all small hosts, halving the multiply crew on 2-core
-  machines - fixing that took create from 2.45 to 1.94 s. The residual
-  gap to turbo (1.94 vs 1.43) is fully decomposed: our feed is cheaper
-  (0.89 vs 1.21 cpu-s), but turbo's multiply slope is 0.113 cpu-s per %
-  redundancy against our 0.253. The box's memory system saturates at
-  ~2 GB/s aggregate even with two concurrent kernel streams, while
-  turbo's implied multiply rate is ~5.9 GB/s - by elimination turbo's
-  iteration structure reuses input windows across outputs inside the 3
-  MiB L2, and ours re-streams them. Closing that is structural pipeline
-  work, not a knob: tile sizes 16-64 KiB, output grouping 1-8 and input
-  batch sizes 3-12 are all within noise of each other.
+- **Core 2 Duo (Wolfdale/Penryn): full parity on create after a
+  kernel-level rewrite, big wins elsewhere.** The investigation is a
+  cautionary tale in measurement methodology. The first round of analysis
+  (cache-miss counts, load counts, marginal cpu slopes) pointed at memory
+  behaviour: turbo's implied production multiply rate exceeded the box's
+  measured memory bandwidth, input reuse had to be cache-resident, and
+  every cache-geometry knob (tile 16-64 KiB, output grouping, batch
+  3-96, iteration order, prefetch distance, packed interleave) was
+  neutral. All of it was a dead end, because the isolated benches used
+  sparse coefficients: small gf16 polynomials like 2 or 100 have 1-4
+  dependency rows per output row, while real production coefficients
+  average 8 - the benches measured a memory-bound kernel that production
+  never runs. With dense coefficients the truth inverted: the multiply
+  is compute-bound, memory-layout changes are worthless, and the kernel
+  itself decides. Turbo's production kernel, extracted and benchmarked
+  head-to-head in true tile geometry, ran 6.3 GB/s where ours managed
+  3.3-3.5 - not because of xor count (nearly identical per block) but
+  execution quality. Three fixes closed it: movdqa/movaps in place of
+  movdqu for the aligned accumulator rows (Core 2 penalises the
+  unaligned encodings even when aligned - +30% alone), dual interleaved
+  accumulator chains for OoO parallelism, and the reference's central
+  trick, pair-shared subexpressions: input rows needed by both rows of
+  an output pair are xored once into a scratch register and consumed as
+  one term per chain. Production create went 1.94 -> 1.45-1.49 s against
+  turbo's 1.43-1.54, medians slightly in parpar-rs's favour. The same
+  rewrite flipped the dispatch calculus: xorjit now beats shuffle even
+  on fast-pshufb out-of-order cores, so SSSE3-without-AVX hardware
+  (Penryn, Nehalem) auto-selects xorjit where it once took shuffle
+  (1.45 vs 1.94 s auto). Crew sizing mattered first (2.45 -> 1.94), the
+  kernel second - both fixes compose.
 - **Athlon II X4 (K10, pre-SSSE3 AMD): full parity on create, big
   wins elsewhere.** K10 has SSE3+SSE4a but no SSSE3 at all, so the
   shuffle kernel cannot exist and both implementations must live on
@@ -746,16 +758,35 @@ not re-investigated:
   spans 2.84-2.97 s post-tail-fix - batch geometry is noise-level
   because neither the dst-sweep traffic nor the cache-window effects
   are the binding constraint.
-- **Kernel selection on out-of-order pre-AVX x86 (Core 2 Duo E7500)**:
-  xorjit-sse vs shuffle-sse end-to-end is noise-level identical (1.93
-  vs 1.95 s) despite the jit being 55% faster cache-hot isolated -
-  production multiply is contention/memory-bound at ~2 GB/s aggregate,
-  far below either kernel's ceiling. Dispatch stays on shuffle there.
-- **Cache-geometry knobs against the Core 2 multiply gap**: neither
-  PARPAR_TASK_OGROUP (4/8), PARPAR_TILE_KB (16/32) nor input batch
-  sizes 3-12 move create cpu more than ~5% - the cache-resident reuse
-  turbo gets comes from iteration structure, not geometry parameters
-  exposed by the current pipeline.
+- **Sparse-coefficient bench methodology (the Core 2 root-cause
+  trap)**: small gf16 coefficients (2, 100, low polynomials in general)
+  are sparse in the bitplane matrix - 1-4 dependency rows per output
+  row - while real production coefficients average 8. Every conclusion
+  drawn from sparse-coefficient benches inverted under dense ones: the
+  production multiply is compute-bound, not memory-bound; input-layout
+  contiguity, iteration ordering and cache-window sizing are all
+  worthless; xor-count reduction and execution quality are everything.
+  Any future kernel bench must use dense coefficients (kbench has
+  KBENCH_DENSE, pbench is dense by default).
+- **Memory-layout theories against the Core 2 multiply gap** (all
+  neutral, measured under dense coefficients after the sparse-coefficient
+  trap was understood): input-arena contiguity vs scattered allocations,
+  tile sizes 16-64 KiB, output grouping 1-8, input batch sizes 3-96,
+  input-inner vs output-inner ordering, pairwise output ordering,
+  prefetch distances 0-4 KiB, controller prefetch knobs, packed
+  interleave (1.9 vs 1.7 s - worse). The cache-residency theory itself
+  was disproven by counterfactual measurement: turbo executes *more*
+  cache misses than we do for the same work, not fewer.
+- **Domain-split logic xors in the xorjit codegen** (xorps for one
+  accumulator chain, pxor for the other, replicating the reference's
+  disassembly): neutral on Penryn - both flavors issue equivalently.
+  Kept since it documents the reference design at zero cost.
+- **Kernel selection on out-of-order pre-AVX x86 - superseded**: an
+  early measurement had xorjit-sse vs shuffle-sse end-to-end noise-level
+  identical (1.93 vs 1.95 s) and dispatch stayed on shuffle. That was
+  the pre-rewrite kernel measured under sparse-coefficient assumptions;
+  after the register-resident rewrite xorjit wins decisively (1.45 vs
+  1.94 s) and the dispatch now prefers xorjit on SSSE3-without-AVX.
 - **Write-tail depth knobs**: --recovery-buffers 20, --md5-batch-size
   4/16 all noise-level once the untranspose is vectorized and the
   output batching parallel.
