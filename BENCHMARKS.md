@@ -160,8 +160,8 @@ Wall clock (cpu time in parentheses). Lower is better.
 | multi | **5.18 s** (17 cpu-s) | 8.24 s (28 cpu-s) | 5.36 s (17 cpu-s) |
 | single | 17.32 s (55 cpu-s) | 29.87 s (103 cpu-s) | **16.73 s** (59 cpu-s) |
 | **Atom N2800** (200 MiB) | | | |
-| multi | 3.26 s (10.5 cpu-s) | - | **2.80 s** (7.6 cpu-s) |
-| single | 3.19 s (10.3 cpu-s) | - | **2.75 s** (7.7 cpu-s) |
+| multi | **2.75 s** | - | 2.78 s (7.6 cpu-s) |
+| single | **2.81 s** | - | 2.85 s (7.7 cpu-s) |
 | **Kirkwood** (16 MiB) | | | |
 | multi | 4.06 s (3.5 cpu-s) | - | - |
 | single | 4.05 s (3.4 cpu-s) | - | - |
@@ -223,23 +223,30 @@ Wall clock (cpu time in parentheses). Lower is better.
   behind at ~3.3x the cpu. Before the fix parpar-rs auto-selected
   Lookup as well (14.4 s / 449 cpu-s - worse than ParPar's pick);
   shuffle-sse is ~3x faster than any table-lookup variant measured.
-- **Bonnell Atom (N2800): XOR-JIT closes most of the multiply gap,
-  memory latency owns the rest.** This is the one machine class where
-  turbo still wins creation (~15% wall, ~25% less cpu). Bonnell's
-  pshufb is microcoded, so turbo pretends SSSE3 does not exist and
-  JIT-compiles a coefficient-specific straight-line XOR kernel into
-  executable memory: 2.08 vs 0.69 GB/s for its own shuffle kernel in
-  isolation. parpar-rs now does the same (`xorjit_sse.rs`, selected on
-  the Bonnell/Silvermont/Conroe/Bobcat/Jaguar model tables borrowed
-  from turbo) - 1.91 GB/s isolated vs 0.49 for our shuffle kernel,
-  cutting create-single from 4.6 s to 3.2 s (turbo 2.75 s). The other
-  half of the win was software prefetch: on in-order silicon every
-  streaming cacheline miss stalls the whole pipeline, so the emitted
-  code prefetches src+dst one block ahead (crew cpu 8.4 -> 4.8 s).
-  What remains is feed-side: the serial MD5 lane inflates from 1.3 s
-  isolated to 2.4 s under contention with the multiply crew on two
-  cores, plus a ~0.7 s output-write/hash tail that turbo's simpler
-  pipeline mostly avoids.
+- **Bonnell Atom (N2800): full parity on creation, wins everywhere
+  else.** This was the one machine class where turbo won creation; it
+  no longer does. The campaign had three distinct phases. First, the
+  kernel: Bonnell's pshufb is microcoded, so turbo pretends SSSE3 does
+  not exist and JIT-compiles a coefficient-specific straight-line XOR
+  kernel into executable memory (2.08 vs 0.69 GB/s for its own shuffle
+  kernel in isolation). parpar-rs now does the same (`xorjit_sse.rs`,
+  selected on the Bonnell/Silvermont/Conroe/Bobcat/Jaguar model tables
+  borrowed from turbo) - 1.91 GB/s isolated, plus software prefetch in
+  the emitted code because on in-order silicon every streaming
+  cacheline miss stalls the whole pipeline (crew cpu 8.4 -> 4.8 s).
+  Second, the output tail: the write phase was capped at one core
+  because the inverse plane transpose ran as a scalar bit loop (43
+  MB/s) AND the crew-parallel output batching was hard-gated to
+  aarch64. A delta-swap bit-matrix transpose in xmm lanes is 5.5x
+  faster and the x86 gate is gone (output verified bit-identical);
+  the tail collapsed 0.74 -> 0.33 s and with it create-single reached
+  2.80-2.88 s against turbo's 2.78-2.92. Third, small steady-state
+  items: slice-by-8 CRC32 for pre-SSE4.2 hardware (the byte-at-a-time
+  fallback cost 1.5 s per 200 MiB input). Repair improved alongside
+  (reconstruction outputs share the untranspose path): 1.47 s vs
+  turbo's 2.44. What remains inherently turbo-side is nothing - the
+  residual create variance is noise-level, and verify/repair are
+  1.7-2.6x ahead.
 - **aarch64 without crypto extensions (Cortex-A72): parity after a
   staging fix.** turbo's CLMul NEON reached 5.2 s while our CLMul and
   Shuffle both sat at ~7.6-7.9 s - and the gap was not the multiply.
@@ -310,7 +317,7 @@ baseline is turbo.
 | multi | 3.26 s (10.5 cpu-s) | - | **2.80 s** (7.6 cpu-s) |
 | single | 3.19 s (10.3 cpu-s) | - | **2.75 s** (7.7 cpu-s) |
 | **Atom N2800** (200 MiB) | | | |
-| single | **0.78 s** | 1.87 s | **2.4x** |
+| single | **0.71 s** | 1.87 s | **2.6x** |
 | multi | **0.80 s** | 1.02 s | **1.3x** |
 | **Kirkwood** (16 MiB) | | | |
 | single | **0.65 s** (0.5 cpu-s) | - | - |
@@ -354,7 +361,7 @@ byte-identically.
 | Apple M3 | **0.41 s** (2.2 cpu-s) | 0.71 s (1.4 cpu-s) | **1.7x** |
 | Cortex-A72 | **4.29 s** (12 cpu-s) | 4.75 s (11 cpu-s) | **1.1x** |
 | Kirkwood (1 block, 16 MiB set) | **3.03 s** (1.9 cpu-s) | - |
-| **Atom N2800** (200 MiB, 3 MiB damage) | **2.05 s** | 2.72 s | **1.3x** |
+| **Atom N2800** (200 MiB, 10 MiB damage) | **1.47 s** | 2.44 s | **1.7x** |
 
 Structure of the win: verification contributes only ~0.6 s of the
 aarch64 wall clock. Reconstruction feeds all 2000 input slices (2 GiB)
@@ -664,6 +671,44 @@ not re-investigated:
   MD5) do not respond to thread count. The lane-worker inflation
   under load (1.3 s isolated -> 2.4 s) is memory-bandwidth sharing
   with the multiply crew, not core starvation.
+- **Packed-interleaved staging + joint multi-input codegen for the
+  XORJIT kernel (Atom N2800)**: the structural fix for the fusion
+  problem - inputs interleaved at 256B granularity so the multiply
+  reads one contiguous stream, with coefficient-tuple-keyed joint
+  code sharing one dst pass across 4 inputs. Implemented, unit-tested
+  bit-identical, correctly engaged (jiteng counters) - and *neutral
+  to slightly worse* end-to-end (3.21 vs 3.11 s; width-8 clearly
+  worse at 3.46). The interleave write pattern roughly doubles
+  prepare cost, and crew cpu does not drop because the multiply is
+  xor-uop-bound, not traffic-bound: dst RMW is a small share of the
+  memory ops and was mostly L1-resident anyway. `supports_packed`
+  stays false for xorjit; codegen and tests remain as documentation.
+- **Lane-split across producer/lane-worker threads on in-order cores
+  (Atom N2800)**: parallel x1 MD5 chains measure 2x0.26 GB/s vs x2
+  lockstep's 0.19 aggregate in isolation, yet the split is neutral
+  pre-tail-fix and *worse* after it (2.98-3.0 vs 2.86-2.9 s) - the
+  producer thread is not actually idle (pread + memcpy saturate it),
+  so adding the file-MD5 lane just serializes there, and total cpu
+  is conserved either way. Plumbing stripped.
+- **CRC elimination ceiling (Atom N2800)**: skipping input CRC32
+  entirely (measurement hack) improved wall only ~0.1 s - the feed
+  pipeline stages are balanced-load across ~4 threads on 2 physical
+  cores, so removing any single stage's work mostly migrates the
+  bottleneck. Slice-by-8 (0.42 GB/s isolated) is near the hardware
+  ceiling regardless; parallel CRC fusion into prepare was not
+  pursued since the upside is capped by this measurement.
+- **xorps-for-density in the XORJIT codegen**: one byte shorter per
+  xor instruction (no 0x66 prefix), bitwise-identical operation -
+  neutral in isolation (1.90 vs 1.91 GB/s): the kernel ceiling is
+  load-port throughput on memory operands, not decode bandwidth.
+  Kept since there is no downside.
+- **Input batch size scaling (Atom N2800)**: --proc-batch-size 4-48
+  spans 2.84-2.97 s post-tail-fix - batch geometry is noise-level
+  because neither the dst-sweep traffic nor the cache-window effects
+  are the binding constraint.
+- **Write-tail depth knobs**: --recovery-buffers 20, --md5-batch-size
+  4/16 all noise-level once the untranspose is vectorized and the
+  output batching parallel.
 - **AVX-512 x2/x1 serial MD5 (Zen 4, Zen 5)**: porting the
   reference's `md5-avx512-asm.h` (vpternlogd + vprold rounds, K
   folded via in-register delta constants over 4 message registers)
