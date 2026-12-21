@@ -52,31 +52,9 @@ jobs:
           # both comparison endpoints must be present; on pull requests the
           # head can be in a fork, while the base is in this repository
           fetch-depth: 0
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-
-      - name: identify CPU
-        shell: bash
-        run: |
-          set -x
-          uname -a
-          case "$RUNNER_OS" in
-            Linux)
-              lscpu | grep -i 'model name' || true
-              lscpu | grep -i flags | tr ' ' '\n' | \
-                grep -xE 'avx2|avx512f|avx512bw|avx512vl|avx512vbmi|gfni|sse4_2|pmull|sha3' | sort -u || true ;;
-            macOS)
-              sysctl -n machdep.cpu.brand_string || true
-              sysctl hw 2>/dev/null | grep -i 'optional' | head -20 || true ;;
-          esac
-
-      - name: mount tmpfs workdir (linux)
-        if: runner.os == 'Linux'
-        run: |
-          sudo mkdir -p /tmp/perf-regression-tmpfs
-          sudo mount -t tmpfs -o size=3G tmpfs /tmp/perf-regression-tmpfs
 
       - name: resolve comparison revisions
+        id: revisions
         shell: bash
         run: |
           base="$PR_BASE"
@@ -99,21 +77,78 @@ jobs:
           echo "BASE_REV=$base" >> "$GITHUB_ENV"
           echo "HEAD_REV=$head" >> "$GITHUB_ENV"
 
+          relevant=$(git diff --name-only "$base" "$head" -- \
+            Cargo.toml Cargo.lock rust-toolchain.toml .cargo crates)
+          if [ -n "$relevant" ]; then
+            echo "performance-relevant changes:"
+            printf '%s\n' "$relevant"
+            echo "perf_relevant=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "no performance-relevant build inputs changed"
+            echo "perf_relevant=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.revisions.outputs.perf_relevant == 'true'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.revisions.outputs.perf_relevant == 'true'
+
+      - name: identify CPU
+        if: steps.revisions.outputs.perf_relevant == 'true'
+        shell: bash
+        run: |
+          set -x
+          uname -a
+          case "$RUNNER_OS" in
+            Linux)
+              lscpu | grep -i 'model name' || true
+              lscpu | grep -i flags | tr ' ' '\n' | \
+                grep -xE 'avx2|avx512f|avx512bw|avx512vl|avx512vbmi|gfni|sse4_2|pmull|sha3' | sort -u || true ;;
+            macOS)
+              sysctl -n machdep.cpu.brand_string || true
+              sysctl hw 2>/dev/null | grep -i 'optional' | head -20 || true ;;
+          esac
+
+      - name: mount tmpfs workdir (linux)
+        if: runner.os == 'Linux' && steps.revisions.outputs.perf_relevant == 'true'
+        run: |
+          sudo mkdir -p /tmp/perf-regression-tmpfs
+          sudo mount -t tmpfs -o size=3G tmpfs /tmp/perf-regression-tmpfs
+
+      - name: record skipped benchmark
+        if: steps.revisions.outputs.perf_relevant == 'false'
+        shell: bash
+        run: |
+          echo "skipping benchmark: no performance-relevant build inputs changed"
+          cat > perf-regression-results.json <<EOF
+          {
+            "base": { "revision": "$BASE_REV" },
+            "candidate": { "revision": "$HEAD_REV" },
+            "skipped": true,
+            "reason": "no performance-relevant build inputs changed",
+            "regressed": [],
+            "results": []
+          }
+          EOF
+
       - name: paired baseline/candidate benchmark
+        if: steps.revisions.outputs.perf_relevant == 'true'
         shell: bash
         run: |
           PY=$(command -v python3 || command -v python)
-          WD=""
+          args=(
+            --base "$BASE_REV"
+            --candidate "$HEAD_REV"
+            --json-out perf-regression-results.json
+          )
           if [ "$RUNNER_OS" = "Linux" ]; then
-            WD="--workdir /tmp/perf-regression-tmpfs"
+            args+=(--workdir /tmp/perf-regression-tmpfs)
           fi
           # rust-cache restores target/ from the previous run, including a
           # possibly-butchered copy of the harness worktree; it is recreated
           # in seconds, so never let a cache artifact reach the harness
           rm -rf target/perf-regression-worktree
-          "$PY" scripts/perf_regress.py \
-            --base "$BASE_REV" --candidate "$HEAD_REV" \
-            --json-out perf-regression-results.json $WD
+          "$PY" scripts/perf_regress.py "${args[@]}"
 
       - uses: actions/upload-artifact@v7
         if: always()

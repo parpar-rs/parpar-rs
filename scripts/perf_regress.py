@@ -25,6 +25,7 @@ and par2):
 """
 
 import argparse
+import hashlib
 import json
 import os
 import platform
@@ -173,6 +174,40 @@ def find_bins(label, directory, revision):
     if not parpar.is_file() or not par2.is_file():
         raise BenchFailure(f"{label}: expected {parpar} and {par2} to exist")
     return Impl(label, str(parpar), str(par2), revision)
+
+
+def sha256_file(path):
+    digest = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(MIB), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def binary_sha256(impl):
+    return {
+        "parpar": sha256_file(impl.parpar),
+        "par2": sha256_file(impl.par2),
+    }
+
+
+def impl_payload(impl):
+    return {"revision": impl.revision, "parpar": impl.parpar, "par2": impl.par2}
+
+
+def platform_payload():
+    return {
+        "system": platform.system(),
+        "release": platform.release(),
+        "machine": platform.machine(),
+        "processor": platform.processor(),
+        "cpu_count": os.cpu_count(),
+    }
+
+
+def write_payload(path, payload):
+    if path:
+        Path(path).write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
 
 
 def prepare_build_worktree(repo):
@@ -843,6 +878,27 @@ def main(argv=None):
         else:
             base, candidate = build_revisions(repo, args.base, args.candidate)
 
+        base_hashes = binary_sha256(base)
+        candidate_hashes = binary_sha256(candidate)
+        if base_hashes == candidate_hashes:
+            base_info = impl_payload(base)
+            candidate_info = impl_payload(candidate)
+            base_info["sha256"] = base_hashes
+            candidate_info["sha256"] = candidate_hashes
+            payload = {
+                "base": base_info,
+                "candidate": candidate_info,
+                "platform": platform_payload(),
+                "threshold": args.threshold,
+                "skipped": True,
+                "reason": "baseline and candidate binaries are identical",
+                "regressed": [],
+                "results": [],
+            }
+            write_payload(args.json_out, payload)
+            print("performance regression check SKIPPED (identical binaries)")
+            return 0
+
         workroot, ramdev = make_workspace(args)
         try:
             fixture = Fixture(
@@ -886,25 +942,14 @@ def main(argv=None):
             print_summary(summaries, args.threshold)
             regressed = [s["scenario"] for s in summaries if s["regressed"]]
             payload = {
-                "base": {"revision": base.revision, "parpar": base.parpar, "par2": base.par2},
-                "candidate": {
-                    "revision": candidate.revision,
-                    "parpar": candidate.parpar,
-                    "par2": candidate.par2,
-                },
-                "platform": {
-                    "system": platform.system(),
-                    "release": platform.release(),
-                    "machine": platform.machine(),
-                    "processor": platform.processor(),
-                    "cpu_count": os.cpu_count(),
-                },
+                "base": impl_payload(base),
+                "candidate": impl_payload(candidate),
+                "platform": platform_payload(),
                 "threshold": args.threshold,
                 "regressed": regressed,
                 "results": summaries,
             }
-            if args.json_out:
-                Path(args.json_out).write_text(json.dumps(payload, indent=2, sort_keys=True) + "\n")
+            write_payload(args.json_out, payload)
 
             if regressed:
                 msg = "performance regression check FAILED: " + ", ".join(regressed)
