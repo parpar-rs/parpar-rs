@@ -1,8 +1,11 @@
 // streaming kernel throughput: large buffers, everything comes from RAM -
 // the production memory regime, unlike cache-hot kbench
+#[cfg(target_arch = "x86_64")]
 use parpar_gf16::kernel::GfKernel;
+#[cfg(target_arch = "x86_64")]
 use std::time::Instant;
 
+#[cfg(target_arch = "x86_64")]
 fn bench_stream(k: &dyn GfKernel, name: &str, len: usize) {
     let nsrc = 4usize;
     let mut seed = 0xabcdefu64;
@@ -37,6 +40,7 @@ fn bench_stream(k: &dyn GfKernel, name: &str, len: usize) {
     println!("  dst0={}", dst[0]);
 }
 
+#[cfg(target_arch = "x86_64")]
 fn main() {
     let len = 16usize << 20; // 16MB per src - far beyond L2
     if std::arch::is_x86_feature_detected!("ssse3") {
@@ -47,4 +51,9 @@ fn main() {
         "xorjit_sse",
         len,
     );
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn main() {
+    eprintln!("kstream measures x86 kernel variants - nothing to bench on this target");
 }

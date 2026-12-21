@@ -342,6 +342,7 @@ const POOL_SIZE: usize = 1 << 20;
 // and pool memory is never reclaimed, so bound the pathology
 const POOL_MAX_TOTAL: usize = 32 << 20;
 
+#[cfg(unix)]
 fn alloc_pool() -> Option<Pool> {
     let p = unsafe {
         libc::mmap(
@@ -354,6 +355,29 @@ fn alloc_pool() -> Option<Pool> {
         )
     };
     if p == libc::MAP_FAILED {
+        return None;
+    }
+    Some(Pool {
+        base: p as *mut u8,
+        len: POOL_SIZE,
+        used: 0,
+    })
+}
+
+#[cfg(windows)]
+fn alloc_pool() -> Option<Pool> {
+    use windows_sys::Win32::System::Memory::{
+        VirtualAlloc, MEM_COMMIT, MEM_RESERVE, PAGE_EXECUTE_READWRITE,
+    };
+    let p = unsafe {
+        VirtualAlloc(
+            std::ptr::null_mut(),
+            POOL_SIZE,
+            MEM_COMMIT | MEM_RESERVE,
+            PAGE_EXECUTE_READWRITE,
+        )
+    };
+    if p.is_null() {
         return None;
     }
     Some(Pool {

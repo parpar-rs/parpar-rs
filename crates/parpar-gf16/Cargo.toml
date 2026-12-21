@@ -13,6 +13,9 @@ parpar-backend = { version = "0.8.4", path = "../parpar-backend" }
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.59", features = ["Win32_System_Memory"] }
+
 # FFI oracle only builds/links on x86_64-gnu targets (musl cross-tests
 # run the native-only unit tests).
 [target.'cfg(all(target_env = "gnu", target_arch = "x86_64"))'.dev-dependencies]

@@ -1,6 +1,7 @@
 // isolated finish (untranspose) throughput for the xor kernel
-use std::time::Instant;
+#[cfg(target_arch = "x86_64")]
 fn main() {
+    use std::time::Instant;
     let len = 1024 * 1024usize;
     let mut plane = vec![0x33u8; len];
     let mut out = vec![0u8; len];
@@ -16,4 +17,9 @@ fn main() {
         let dt = t.elapsed().as_secs_f64();
         eprintln!("finish: {:.1} ms ({:.0} MB/s)", dt * 1e3, len as f64 / dt / 1e9);
     }
+}
+
+#[cfg(not(target_arch = "x86_64"))]
+fn main() {
+    eprintln!("fbench measures the x86 xor kernel - nothing to bench on this target");
 }

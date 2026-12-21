@@ -34,10 +34,16 @@ fn bench(k: &dyn GfKernel, name: &str) {
 }
 
 fn main() {
-    if std::arch::is_x86_feature_detected!("ssse3") {
-        bench(&parpar_gf16::shuffle_sse::ShuffleSse, "shuffle_sse");
+    #[cfg(target_arch = "x86_64")]
+    {
+        if std::arch::is_x86_feature_detected!("ssse3") {
+            bench(&parpar_gf16::shuffle_sse::ShuffleSse, "shuffle_sse");
+        }
+        bench(&parpar_gf16::xor_sse::XorSse, "xor_sse");
+        bench(
+            &parpar_gf16::xor_sse::XorJitSse(parpar_gf16::xor_sse::XorSse),
+            "xorjit_sse",
+        );
     }
-    bench(&parpar_gf16::xor_sse::XorSse, "xor_sse");
-    bench(&parpar_gf16::xor_sse::XorJitSse(parpar_gf16::xor_sse::XorSse), "xorjit_sse");
     bench(&parpar_gf16::kernel::Lookup, "lookup");
 }
