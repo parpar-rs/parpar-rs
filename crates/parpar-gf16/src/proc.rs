@@ -52,6 +52,24 @@ struct StagedInput {
 /// GF(2^16) lane checksum (gf16_checksum_generic equivalent): each u16 lane
 /// of a u64 word evolves as c = c*2 ^ data.
 #[inline(always)]
+
+#[cfg(target_arch = "x86_64")]
+fn jit_engaged() -> u64 {
+    crate::xorjit_sse::JIT_ENGAGED.load(Ordering::Relaxed)
+}
+#[cfg(not(target_arch = "x86_64"))]
+fn jit_engaged() -> u64 {
+    0
+}
+#[cfg(target_arch = "x86_64")]
+fn jit_fallbacks() -> u64 {
+    crate::xorjit_sse::JIT_FALLBACK.load(Ordering::Relaxed)
+}
+#[cfg(not(target_arch = "x86_64"))]
+fn jit_fallbacks() -> u64 {
+    0
+}
+
 fn mul2x4(v: u64) -> u64 {
     const MASK: u64 = 0x0001_0001_0001_0001;
     (v.wrapping_mul(2) & !MASK) ^ ((v >> 15) & MASK).wrapping_mul(0x100B)
@@ -2210,7 +2228,8 @@ impl NativeGfProc {
                 let nflush = w_shared.perf_flush_count.load(Ordering::Relaxed);
                 let crew = CREW_CPU_NS.load(Ordering::Relaxed) as f64 / 1e9;
                 eprintln!(
-                    "[perf] proc{proc_id}: prepare={prep:.2}s direct_inputs={direct} full_events={full} flush={flush:.2}s/{nflush} recv_idle={idle:.2}s crew_cpu={crew:.2}s"
+                    "[perf] proc{proc_id}: prepare={prep:.2}s direct_inputs={direct} full_events={full} flush={flush:.2}s/{nflush} recv_idle={idle:.2}s crew_cpu={crew:.2}s jiteng={} jitfb={}",
+                    jit_engaged(), jit_fallbacks(),
                 );
                 if std::env::var_os("PARPAR_PERF").is_some() {
                     let g = OUT_GATHER_NS.load(Ordering::Relaxed) as f64 / 1e9;

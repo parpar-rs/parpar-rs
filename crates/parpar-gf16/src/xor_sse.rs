@@ -74,7 +74,7 @@ fn finish_group(dst: &mut [u8], src: &[u8], j: usize, words: usize) {
 }
 
 /// deps[k] = bitmask of input bits contributing to output bit k for coeff.
-fn make_deps(coeff: u16) -> [u32; 16] {
+pub(crate) fn make_deps(coeff: u16) -> [u32; 16] {
     // coeff*2^i = xtime^i(coeff) - a mul2 chain replaces bit-serial muls
     let mut deps = [0u32; 16];
     let mut v = coeff;
@@ -236,9 +236,27 @@ impl GfKernel for XorJitSse {
         self.0.finish(dst, src)
     }
     fn muladd(&self, dst: &mut [u8], src: &[u8], coeff: u16) {
-        self.0.muladd(dst, src, coeff)
+        jit_or_static(dst, src, coeff, true)
     }
     fn mul(&self, dst: &mut [u8], src: &[u8], coeff: u16) {
-        self.0.mul(dst, src, coeff)
+        jit_or_static(dst, src, coeff, false)
+    }
+}
+
+/// jit the block-aligned prefix, static kernel for tail/misaligned/jitless.
+fn jit_or_static(dst: &mut [u8], src: &[u8], coeff: u16, add: bool) {
+    if coeff == 0 {
+        if !add {
+            for b in dst.iter_mut() {
+                *b = 0;
+            }
+        }
+        return;
+    }
+    let done = unsafe { crate::xorjit_sse::jit_run(dst, src, coeff, add) };
+    if done < src.len() {
+        // tail (or zero-progress fallback): static kernel covers the rest
+        let deps = make_deps(coeff);
+        unsafe { muladd_run(&mut dst[done..], &src[done..], &deps, add) };
     }
 }
