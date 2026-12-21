@@ -24,6 +24,50 @@ const fn make_table() -> [u32; 256] {
 }
 static TABLE: [u32; 256] = make_table();
 
+/// slice-by-8 tables: entry n is the standard table cycled n extra bytes.
+/// Byte-at-a-time table CRC is a fully serial 5-op chain per byte; the
+/// slice variant does 8 bytes per step with four of the lookups independent
+/// of the running crc - on in-order cores (Bonnell) that is the difference
+/// between ~14 and ~4 cycles per byte.
+const fn make_tables8() -> [[u32; 256]; 8] {
+    let mut t = [[0u32; 256]; 8];
+    let mut i = 0;
+    while i < 256 {
+        t[0][i] = TABLE[i];
+        let mut n = 1;
+        while n < 8 {
+            let c = t[n - 1][i];
+            t[n][i] = TABLE[(c & 0xff) as usize] ^ (c >> 8);
+            n += 1;
+        }
+        i += 1;
+    }
+    t
+}
+static TABLES8: [[u32; 256]; 8] = make_tables8();
+
+/// slice-by-8 little-endian update; len need not be a multiple of 8, tail is
+/// handled byte-wise. Result identical to the byte-at-a-time table loop.
+fn crc32_slice8(mut crc: u32, data: &[u8]) -> u32 {
+    let mut chunks = data.chunks_exact(8);
+    for ch in &mut chunks {
+        // low 4 bytes fold into the running crc; high 4 bytes are independent
+        let lo = u32::from_le_bytes([ch[0], ch[1], ch[2], ch[3]]) ^ crc;
+        crc = TABLES8[3][ch[4] as usize]
+            ^ TABLES8[2][ch[5] as usize]
+            ^ TABLES8[1][ch[6] as usize]
+            ^ TABLES8[0][ch[7] as usize]
+            ^ TABLES8[7][(lo & 0xff) as usize]
+            ^ TABLES8[6][((lo >> 8) & 0xff) as usize]
+            ^ TABLES8[5][((lo >> 16) & 0xff) as usize]
+            ^ TABLES8[4][(lo >> 24) as usize];
+    }
+    for &b in chunks.remainder() {
+        crc = TABLE[((crc ^ b as u32) & 0xff) as usize] ^ (crc >> 8);
+    }
+    crc
+}
+
 /// PCLMULQDQ CRC32 - port of crc_clmul.h (Intel/zlib-ng folding method).
 /// State is 4 x 16-byte lanes; update() consumes 64-byte blocks, finish()
 /// folds a <64 byte tail and produces the same value as the table CRC.
@@ -236,11 +280,7 @@ impl Crc32 {
     pub fn update(&mut self, data: &[u8]) {
         match self {
             Crc32::Table(st) => {
-                let mut c = *st;
-                for &b in data {
-                    c = TABLE[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8);
-                }
-                *st = c;
+                *st = crc32_slice8(*st, data);
             }
             #[cfg(target_arch = "x86_64")]
             Crc32::Clmul(st) => {
@@ -347,6 +387,28 @@ mod tests {
             c = TABLE[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8);
         }
         !c
+    }
+
+    #[test]
+    fn slice8_vs_byte_loop() {
+        let mut rng = 0x9e3779u64;
+        let mut next = move || {
+            rng = rng
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (rng >> 33) as u8
+        };
+        for len in [0usize, 1, 7, 8, 9, 63, 64, 100, 1000] {
+            let data: Vec<u8> = (0..len).map(|_| next()).collect();
+            // byte-at-a-time reference
+            let mut c = 0xFFFF_FFFFu32;
+            for &b in &data {
+                c = TABLE[((c ^ b as u32) & 0xFF) as usize] ^ (c >> 8);
+            }
+            let want = c;
+            let got = crc32_slice8(0xFFFF_FFFF, &data);
+            assert_eq!(got, want, "len {} mismatch", len);
+        }
     }
 
     #[cfg(target_arch = "x86_64")]

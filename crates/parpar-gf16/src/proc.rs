@@ -566,7 +566,15 @@ fn resolve_tile_len(
     configured_threads: usize,
 ) -> usize {
     let block = kernel.block_len().max(1);
-    let t = if chunk_size > 0 {
+    // env override for cache-blocking experiments: small tiles x output
+    // grouping is the only shape that can keep a round's input window
+    // cache-resident on L3-less cores (Bonnell) - see BENCHMARKS.md
+    let env_tile = std::env::var_os("PARPAR_TILE_KB")
+        .and_then(|v| v.to_str().unwrap_or("").parse::<usize>().ok())
+        .map(|kb| kb * 1024);
+    let t = if let Some(tb) = env_tile {
+        tb
+    } else if chunk_size > 0 {
         chunk_size as usize
     } else if cfg!(target_arch = "aarch64") {
         // Match the reference controller's chunk calculation for
@@ -927,8 +935,7 @@ impl Worker {
         // particularly on many-core machines where the barrier synchronises
         // dozens of idle threads. process them inline on the worker thread;
         // the worker is never the write-phase bottleneck at this size.
-        let parout_enabled = cfg!(target_arch = "aarch64")
-            && std::env::var_os("PARPAR_NO_PAROUT").is_none();
+        let parout_enabled = std::env::var_os("PARPAR_NO_PAROUT").is_none();
         if !parout_enabled || items.len() * 4 < nthreads * 3 {
             for (index, mut out, token, configured) in items.drain(..) {
                 let live = live && configured;

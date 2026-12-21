@@ -64,14 +64,14 @@ impl Emit {
     fn modrm_mem_reg(&mut self, reg: u8, base: u8, disp: i32) {
         self.modrm_mem(reg, base, disp);
     }
-    /// pxor xmmR, [rsi + disp]
+    /// xorps xmmR, [rsi + disp]
     fn xor_src_reg(&mut self, reg: u8, disp: i32) {
-        self.bytes(&[0x66, 0x0f, 0xef]);
+        self.bytes(&[0x0f, 0x57]);
         self.modrm_mem(reg, 6, disp);
     }
-    /// pxor xmm0, [rsi + disp] - REQUIRES 16-byte alignment of the operand
+    /// xorps xmm0, [rsi + disp]
     fn xor_src(&mut self, disp: i32) {
-        self.bytes(&[0x66, 0x0f, 0xef]);
+        self.bytes(&[0x0f, 0x57]);
         self.modrm_mem(0, 6, disp);
     }
     /// prefetcht0 [base + disp] - 0F 18 /1
@@ -172,7 +172,7 @@ fn generate(coeff: u16, add: bool) -> Vec<u8> {
             if m == 0 {
                 // output bit is constant zero: mul clears it, muladd keeps dst
                 if !add {
-                    e.bytes(&[0x66, 0x0f, 0xef, 0xc0]);
+                    e.bytes(&[0x0f, 0x57, 0xc0]);
                     e.store_dst(out_disp);
                 }
                 k += 1;
@@ -214,6 +214,100 @@ fn generate(coeff: u16, add: bool) -> Vec<u8> {
 }
 
 
+/// Generate the joint packed multiply-accumulate for one interleave group:
+/// `extern "C" fn(dst, region, len)` processes floor(len/256) output blocks,
+/// each block accumulating `width` interleaved inputs in a single dst pass.
+/// Input k's block-j bytes sit at region[256*(k + width*j)..+256] - within
+/// one loop iteration input k row r is the fixed displacement 256*k + 16*r
+/// off rsi, so all addressing is immediate and the source walk is a single
+/// contiguous stream (the prefetcher-friendly layout the whole packed
+/// design exists for). dst is always accumulated (packed mode pre-zeroes
+/// the first pass) and must be 16-aligned, as must region.
+fn generate_joint(coeffs: &[u16]) -> Vec<u8> {
+    let width = coeffs.len();
+    let deps: Vec<[u32; 16]> = coeffs.iter().map(|&c| make_deps(c)).collect();
+    let stride = 256 * width;
+
+    let mut e = Emit::new();
+    // shr rdx, 8  (blocks = len / 256)
+    e.bytes(&[0x48, 0xc1, 0xea, 0x08]);
+    e.bytes(&[0x0f, 0x84]);
+    let jz_at = e.pos();
+    e.bytes(&[0, 0, 0, 0]);
+    while e.pos() & 15 != 0 {
+        e.bytes(&[0x90]);
+    }
+    let loop_start = e.pos();
+    // contiguous source stream: prefetch two iterations ahead line-by-line;
+    // dst is a sequential RMW stream like the single-input jit
+    let pf_lines = (stride / 64).min(16);
+    for line in 0..pf_lines {
+        e.prefetch_t0(6, (2 * stride + line * 64) as i32);
+    }
+    for line in 0..4 {
+        e.prefetch_t0(7, 1024 + line * 64);
+    }
+    let mut k = 0usize;
+    while k < 16 {
+        // per output bit k: xor list of (input, displacement) contributions
+        let build = |bit: usize| -> Vec<i32> {
+            let mut v = Vec::new();
+            for inp in 0..width {
+                let mut m = deps[inp][bit];
+                while m != 0 {
+                    let i = m.trailing_zeros() as usize;
+                    v.push((256 * inp + (15 - i) * 16) as i32);
+                    m &= m - 1;
+                }
+            }
+            v
+        };
+        let pair = k + 1 < 16;
+        let mut lists = [build(k), if pair { build(k + 1) } else { Vec::new() }];
+        let rows = [(15 - k) as i32 * 16, (15 - k - 1) as i32 * 16];
+        let chains = if pair { 2 } else { 1 };
+        // init accumulators from dst (packed mode is always accumulate)
+        for c in 0..chains {
+            e.bytes(&[0xf3, 0x0f, 0x6f]);
+            e.modrm_mem_reg(c as u8, 7, rows[c]);
+        }
+        // round-robin the two chains: independent dependency streams fill
+        // Bonnell's second pipe
+        loop {
+            let mut progress = false;
+            for c in 0..chains {
+                if !lists[c].is_empty() {
+                    let d = lists[c].remove(0);
+                    e.xor_src_reg(c as u8, d);
+                    progress = true;
+                }
+            }
+            if !progress {
+                break;
+            }
+        }
+        for c in 0..chains {
+            e.bytes(&[0xf3, 0x0f, 0x7f]);
+            e.modrm_mem_reg(c as u8, 7, rows[c]);
+        }
+        k += chains;
+    }
+    // add rsi, stride / add rdi, 256
+    e.bytes(&[0x48, 0x81, 0xc6]);
+    e.bytes(&(stride as i32).to_le_bytes());
+    e.bytes(&[0x48, 0x81, 0xc7]);
+    e.bytes(&256i32.to_le_bytes());
+    e.bytes(&[0x48, 0xff, 0xca]);
+    e.bytes(&[0x0f, 0x85]);
+    let jnz_at = e.pos();
+    e.bytes(&[0, 0, 0, 0]);
+    e.patch_rel32(jnz_at, loop_start);
+    let end = e.pos();
+    e.buf.push(0xc3);
+    e.patch_rel32(jz_at, end);
+    e.buf
+}
+
 struct Pool {
     base: *mut u8,
     len: usize,
@@ -225,6 +319,7 @@ unsafe impl Send for Pool {}
 struct JitCache {
     pools: Vec<Pool>,
     map: HashMap<u64, *const u8>,
+    joint_map: HashMap<Box<[u16]>, *const u8>,
     broken: bool,
 }
 
@@ -236,6 +331,7 @@ fn jit_cache() -> &'static Mutex<JitCache> {
         Mutex::new(JitCache {
             pools: Vec::new(),
             map: HashMap::new(),
+            joint_map: HashMap::new(),
             broken: false,
         })
     })
@@ -306,6 +402,46 @@ fn blob_keyed(key: u64, gen: impl FnOnce() -> Vec<u8>) -> Option<*const u8> {
     }
 }
 
+/// Look up (or compile-and-cache) the joint packed blob for a coefficient
+/// tuple. Same pool/mmap lifecycle as the per-coefficient cache.
+pub(crate) fn blob_joint(coeffs: &[u16]) -> Option<*const u8> {
+    {
+        let c = jit_cache().lock().unwrap();
+        if c.broken {
+            return None;
+        }
+        if let Some(&p) = c.joint_map.get(coeffs) {
+            return Some(p);
+        }
+    }
+    let code = generate_joint(coeffs);
+    let mut c = jit_cache().lock().unwrap();
+    if let Some(&p) = c.joint_map.get(coeffs) {
+        return Some(p);
+    }
+    loop {
+        if c.pools.is_empty() {
+            c.pools.push(alloc_pool()?);
+        }
+        let pool = c.pools.last_mut().unwrap();
+        if pool.used + code.len() <= pool.len {
+            let p = unsafe { pool.base.add(pool.used) };
+            unsafe {
+                std::ptr::copy_nonoverlapping(code.as_ptr(), p, code.len());
+            }
+            pool.used += code.len();
+            c.joint_map.insert(coeffs.into(), p);
+            return Some(p);
+        }
+        let total: usize = c.pools.iter().map(|p| p.len).sum();
+        if total >= POOL_MAX_TOTAL {
+            c.broken = true;
+            return None;
+        }
+        c.pools.push(alloc_pool()?);
+    }
+}
+
 pub(crate) type JitFn = unsafe extern "C" fn(*mut u8, *const u8, usize);
 
 /// Execute the jit multiply-accumulate over the block-aligned prefix of
@@ -340,6 +476,76 @@ pub(crate) unsafe fn jit_run(dst: &mut [u8], src: &[u8], coeff: u16, add: bool) 
 mod tests {
     use super::*;
     use crate::gf::gf16_mul;
+
+    /// Joint packed kernel: interleave width inputs at 256B granularity,
+    /// run the joint blob, compare against per-input scalar gf references
+    /// accumulated into the same planar dst.
+    #[test]
+    fn joint_matches_scalar() {
+        if !std::arch::is_x86_feature_detected!("sse2") {
+            return;
+        }
+        let mut seed = 0x9923u64;
+        let mut rnd = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed as u8
+        };
+        for width in [1usize, 2, 3, 4] {
+            for tcase in 0..4 {
+                let coeffs: Vec<u16> = (0..width)
+                    .map(|i| [2u16, 3, 0x8001, 0xffff, 7, 0x100][(tcase + i) % 6])
+                    .collect();
+                let blocks = 3usize;
+                let len = blocks * 256;
+                // build interleaved region: input k block j at 256*(k+width*j)
+                let mut region = vec![0u8; len * width];
+                let mut inputs: Vec<Vec<u8>> = Vec::new();
+                for k in 0..width {
+                    let mut inp = vec![0u8; len];
+                    for b in inp.iter_mut() {
+                        *b = rnd();
+                    }
+                    for j in 0..blocks {
+                        region[256 * (k + width * j)..256 * (k + width * j) + 256]
+                            .copy_from_slice(&inp[256 * j..256 * j + 256]);
+                    }
+                    inputs.push(inp);
+                }
+                let mut dst = vec![0u8; len];
+                for b in dst.iter_mut() {
+                    *b = rnd();
+                }
+                let mut dst_ref = dst.clone();
+                let p = blob_joint(&coeffs).expect("joint blob");
+                let f: JitFn = unsafe { std::mem::transmute(p) };
+                unsafe {
+                    f(dst.as_mut_ptr(), region.as_ptr(), len);
+                }
+                // reference: per output block, per row bit logic per input
+                for (k, &coeff) in coeffs.iter().enumerate() {
+                    let deps = make_deps(coeff);
+                    for blk in 0..blocks {
+                        for bit in 0..16 {
+                            let row = 15 - bit;
+                            let off = blk * 256 + row * 16;
+                            let mut m = deps[bit];
+                            while m != 0 {
+                                let i = m.trailing_zeros() as usize;
+                                let soff = blk * 256 + (15 - i) * 16;
+                                for x in 0..16 {
+                                    dst_ref[off + x] ^= inputs[k][soff + x];
+                                }
+                                m &= m - 1;
+                            }
+                        }
+                    }
+                }
+                assert_eq!(dst, dst_ref, "width {} case {}", width, tcase);
+            }
+        }
+    }
 
     /// End-to-end through the bit-plane layout: pack random words into the
     /// plane layout like prepare would, run jit, compare against scalar gf.
