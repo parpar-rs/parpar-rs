@@ -316,9 +316,6 @@ baseline is turbo.
 | single | **1.86 s** (7 cpu-s) | 7.22 s (7 cpu-s) | **3.9x** |
 | multi | **0.97 s** (3 cpu-s) | 1.92 s (4 cpu-s) | **2.0x** |
 | **Atom N2800** (200 MiB) | | | |
-| multi | 3.26 s (10.5 cpu-s) | - | **2.80 s** (7.6 cpu-s) |
-| single | 3.19 s (10.3 cpu-s) | - | **2.75 s** (7.7 cpu-s) |
-| **Atom N2800** (200 MiB) | | | |
 | single | **0.71 s** | 1.87 s | **2.6x** |
 | multi | **0.80 s** | 1.02 s | **1.3x** |
 | **Kirkwood** (16 MiB) | | | |
