@@ -107,7 +107,11 @@ fn auto_thread_count() -> i32 {
     let n = std::thread::available_parallelism()
         .map(|n| n.get() as i32)
         .unwrap_or(1);
-    if n <= 8 { (n - 1).max(1) } else { n }
+    // 2-core hosts: reserving a core for the side lanes halves the multiply
+    // throughput, and the feed lane is not continuously saturated anyway -
+    // measured on Core 2 Duo E7500 (2C): crew of 2 creates in 1.93s vs 2.45s
+    // with a crew of 1. Oversubscription beats serialization there.
+    if n <= 2 { n } else if n <= 8 { (n - 1).max(1) } else { n }
 }
 
 /// Caller/worker shared configuration: caller methods validate against
