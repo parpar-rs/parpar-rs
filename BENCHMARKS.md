@@ -231,7 +231,7 @@ Wall clock (cpu time in parentheses). Lower is better.
   executable memory: 2.08 vs 0.69 GB/s for its own shuffle kernel in
   isolation. parpar-rs now does the same (`xorjit_sse.rs`, selected on
   the Bonnell/Silvermont/Conroe/Bobcat/Jaguar model tables borrowed
-  from turbo) - 1.73 GB/s isolated vs 0.49 for our shuffle kernel,
+  from turbo) - 1.91 GB/s isolated vs 0.49 for our shuffle kernel,
   cutting create-single from 4.6 s to 3.2 s (turbo 2.75 s). The other
   half of the win was software prefetch: on in-order silicon every
   streaming cacheline miss stalls the whole pipeline, so the emitted
@@ -642,6 +642,26 @@ not re-investigated:
   same machine: output grouping (`PARPAR_TASK_OGROUP`) and tile
   sizes 16/32/64KiB are all neutral-to-harmful because neither
   addresses the real bottleneck.
+- **Register-resident input rows in the XORJIT codegen (Atom
+  N2800)**: keeping the hottest input bit-planes in xmm2-15 across a
+  block iteration should cut memory-operand pressure, but measured
+  1.60 GB/s (14 slots) / 1.71 (6 slots) vs 1.89 for plain memory
+  operands - the per-iteration reload cost plus rex-prefix bytes on
+  xmm8-15 outweigh the saved loads. In-order cores pipeline
+  memory-operand xors better than the uop-count model suggests.
+- **Joint two-input muladd2 in the XORJIT codegen (Atom N2800)**:
+  emitting one pass that accumulates two inputs into a shared dst
+  (halving dst RMW traffic, correct and unit-tested) regressed crew
+  cpu 4.95 -> 5.3 s end-to-end - two concurrent src streams cost more
+  in cache/prefetch interference than the dst savings return, the same
+  failure mode as the shuffle-kernel fusion experiment. Single-stream
+  sequential passes remain the fastest shape on Bonnell.
+- **Multiply crew thread count on in-order cores**: -t2/-t3/-t4 all
+  measure 3.19-3.33 s on the N2800 create-single - the pipeline
+  self-balances and the binding constraints (memory latency, serial
+  MD5) do not respond to thread count. The lane-worker inflation
+  under load (1.3 s isolated -> 2.4 s) is memory-bandwidth sharing
+  with the multiply crew, not core starvation.
 - **AVX-512 x2/x1 serial MD5 (Zen 4, Zen 5)**: porting the
   reference's `md5-avx512-asm.h` (vpternlogd + vprold rounds, K
   folded via in-register delta constants over 4 message registers)
