@@ -88,6 +88,34 @@ impl Emit {
     }
 }
 
+// Windows x64 passes integer args in rcx/rdx/r8 and treats rdi/rsi as
+// callee-saved, where SysV passes them in rdi/rsi/rdx with no preservation
+// duty. The kernel body is written against the SysV register assignment,
+// so on Windows a prologue shim moves the args over and preserves rdi/rsi,
+// with matching pops before ret. xmm0/1 are scratch on both ABIs.
+#[cfg(windows)]
+fn emit_prologue(e: &mut Emit) {
+    e.bytes(&[
+        0x57, // push rdi
+        0x56, // push rsi
+        0x48, 0x89, 0xcf, // mov rdi, rcx
+        0x48, 0x89, 0xd6, // mov rsi, rdx
+        0x4c, 0x89, 0xc2, // mov rdx, r8
+    ]);
+}
+#[cfg(not(windows))]
+fn emit_prologue(_e: &mut Emit) {}
+
+#[cfg(windows)]
+fn emit_epilogue(e: &mut Emit) {
+    e.bytes(&[
+        0x5e, // pop rsi
+        0x5f, // pop rdi
+    ]);
+}
+#[cfg(not(windows))]
+fn emit_epilogue(_e: &mut Emit) {}
+
 /// Generate the per-coefficient block loop. Signature matches
 /// `extern "C" fn(dst: *mut u8, src: *const u8, len: usize)`:
 /// processes floor(len/256) packed blocks, src must be 16-aligned.
@@ -96,6 +124,7 @@ fn generate(coeff: u16, add: bool) -> Vec<u8> {
 
 
     let mut e = Emit::new();
+    emit_prologue(&mut e);
     // shr rdx, 8  (blocks = len / 256)
     e.bytes(&[0x48, 0xc1, 0xea, 0x08]);
     // jz end (near) - placeholder rel32
@@ -208,6 +237,7 @@ fn generate(coeff: u16, add: bool) -> Vec<u8> {
     e.bytes(&[0, 0, 0, 0]);
     e.patch_rel32(jnz_at, loop_start);
     let end = e.pos();
+    emit_epilogue(&mut e);
     e.buf.push(0xc3); // ret
     e.patch_rel32(jz_at, end);
     e.buf
@@ -229,6 +259,7 @@ fn generate_joint(coeffs: &[u16]) -> Vec<u8> {
     let stride = 256 * width;
 
     let mut e = Emit::new();
+    emit_prologue(&mut e);
     // shr rdx, 8  (blocks = len / 256)
     e.bytes(&[0x48, 0xc1, 0xea, 0x08]);
     e.bytes(&[0x0f, 0x84]);
@@ -303,6 +334,7 @@ fn generate_joint(coeffs: &[u16]) -> Vec<u8> {
     e.bytes(&[0, 0, 0, 0]);
     e.patch_rel32(jnz_at, loop_start);
     let end = e.pos();
+    emit_epilogue(&mut e);
     e.buf.push(0xc3);
     e.patch_rel32(jz_at, end);
     e.buf
