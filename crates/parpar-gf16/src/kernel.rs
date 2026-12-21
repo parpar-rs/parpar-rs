@@ -19,6 +19,51 @@ pub mod method {
     pub const AFFINE2X_AVX512: i32 = 26;
 }
 
+/// x86 cores with a microcoded/slow pshufb: Bonnell+Silvermont Atoms,
+/// Conroe-era Core, AMD cat cores (Bobcat/Jaguar/Puma). par2cmdline-turbo
+/// pretends SSSE3 doesn't exist on these because its XOR-JIT is ~3x the
+/// shuffle kernel; our jit measures the same (Atom N2800: 1.73 vs 0.49
+/// GB/s single-thread cache-hot).
+#[cfg(target_arch = "x86_64")]
+pub(crate) fn x86_slow_pshufb() -> bool {
+    use std::sync::atomic::{AtomicU8, Ordering};
+    static CACHE: AtomicU8 = AtomicU8::new(0);
+    match CACHE.load(Ordering::Relaxed) {
+        1 => return false,
+        2 => return true,
+        _ => {}
+    }
+    let slow = {
+        let cpuid = std::arch::x86_64::__cpuid(1);
+        let base_family = (cpuid.eax >> 8) & 0xf;
+        let family = base_family
+            + if base_family == 0xf {
+                (cpuid.eax >> 20) & 0xff
+            } else {
+                0
+            };
+        let model = ((cpuid.eax >> 4) & 0xf)
+            | if family == 6 || family == 0xf {
+                (cpuid.eax >> 12) & 0xf0
+            } else {
+                0
+            };
+        let intel = family == 6
+            && matches!(
+                model,
+                // Bonnell/Saltwell in-order + Silvermont/Airmont (slow shuffle)
+                0x1c | 0x26 | 0x27 | 0x35 | 0x36 | 0x37 | 0x4a | 0x4c | 0x4d | 0x5a | 0x5d
+                // Conroe/Merom: relatively slow pshufb
+                | 0x0f | 0x16
+            );
+        // AMD family 0x14 Bobcat, 0x16 Jaguar/Puma - cat cores
+        let amd = family == 0x14 || family == 0x16;
+        intel || amd
+    };
+    CACHE.store(if slow { 2 } else { 1 }, Ordering::Relaxed);
+    slow
+}
+
 pub trait GfKernel: Send + Sync {
     fn id(&self) -> i32;
     fn name(&self) -> &'static str;
@@ -360,7 +405,9 @@ pub fn pick(method_id: i32) -> Box<dyn GfKernel> {
         // Pre-AVX2 x86 (Sandy Bridge, Core 2, ...): the SSSE3
         // nibble-shuffle kernel beats the byte-table lookup ~3x on wall
         // and cpu (measured on 2x E5-2670: 4.6 vs 14.4 s create-multi).
-        if f!("ssse3") {
+        // Exception: cores with a slow pshufb (Bonnell/Silvermont Atoms,
+        // cat cores) - the runtime-compiled XOR kernel is ~3x there.
+        if f!("ssse3") && !x86_slow_pshufb() {
             return match method_id {
                 m if m == method::LOOKUP => Box::new(Lookup),
                 2 => renamed(Lookup, 2, "Lookup (SSE2)"),
@@ -373,6 +420,21 @@ pub fn pick(method_id: i32) -> Box<dyn GfKernel> {
                     renamed(crate::shuffle_sse::ShuffleSse, 11, "Shuffle (AVX)")
                 }
                 _ => Box::new(crate::shuffle_sse::ShuffleSse),
+            };
+        }
+        // slow-shuffle or pre-SSSE3 x86: SSE2 is baseline on x86_64, so the
+        // jit multiply is always available and beats Lookup by ~5x even on
+        // cores where shuffle would have won (1.7 vs 0.33 GB/s on the Atom)
+        if f!("sse2") {
+            return match method_id {
+                m if m == method::LOOKUP => Box::new(Lookup),
+                2 => renamed(Lookup, 2, "Lookup (SSE2)"),
+                3 => renamed(Lookup, 3, "3-part Lookup"),
+                m if m == method::XOR_SSE => Box::new(crate::xor_sse::XorSse),
+                m if m == method::SHUFFLE_SSE && f!("ssse3") => {
+                    Box::new(crate::shuffle_sse::ShuffleSse)
+                }
+                _ => Box::new(crate::xor_sse::XorJitSse(crate::xor_sse::XorSse)),
             };
         }
         let _ = method_id;

@@ -52,6 +52,24 @@ struct StagedInput {
 /// GF(2^16) lane checksum (gf16_checksum_generic equivalent): each u16 lane
 /// of a u64 word evolves as c = c*2 ^ data.
 #[inline(always)]
+
+#[cfg(target_arch = "x86_64")]
+fn jit_engaged() -> u64 {
+    crate::xorjit_sse::JIT_ENGAGED.load(Ordering::Relaxed)
+}
+#[cfg(not(target_arch = "x86_64"))]
+fn jit_engaged() -> u64 {
+    0
+}
+#[cfg(target_arch = "x86_64")]
+fn jit_fallbacks() -> u64 {
+    crate::xorjit_sse::JIT_FALLBACK.load(Ordering::Relaxed)
+}
+#[cfg(not(target_arch = "x86_64"))]
+fn jit_fallbacks() -> u64 {
+    0
+}
+
 fn mul2x4(v: u64) -> u64 {
     const MASK: u64 = 0x0001_0001_0001_0001;
     (v.wrapping_mul(2) & !MASK) ^ ((v >> 15) & MASK).wrapping_mul(0x100B)
@@ -548,7 +566,15 @@ fn resolve_tile_len(
     configured_threads: usize,
 ) -> usize {
     let block = kernel.block_len().max(1);
-    let t = if chunk_size > 0 {
+    // env override for cache-blocking experiments: small tiles x output
+    // grouping is the only shape that can keep a round's input window
+    // cache-resident on L3-less cores (Bonnell) - see BENCHMARKS.md
+    let env_tile = std::env::var_os("PARPAR_TILE_KB")
+        .and_then(|v| v.to_str().unwrap_or("").parse::<usize>().ok())
+        .map(|kb| kb * 1024);
+    let t = if let Some(tb) = env_tile {
+        tb
+    } else if chunk_size > 0 {
         chunk_size as usize
     } else if cfg!(target_arch = "aarch64") {
         // Match the reference controller's chunk calculation for
@@ -909,8 +935,7 @@ impl Worker {
         // particularly on many-core machines where the barrier synchronises
         // dozens of idle threads. process them inline on the worker thread;
         // the worker is never the write-phase bottleneck at this size.
-        let parout_enabled = cfg!(target_arch = "aarch64")
-            && std::env::var_os("PARPAR_NO_PAROUT").is_none();
+        let parout_enabled = std::env::var_os("PARPAR_NO_PAROUT").is_none();
         if !parout_enabled || items.len() * 4 < nthreads * 3 {
             for (index, mut out, token, configured) in items.drain(..) {
                 let live = live && configured;
@@ -2210,7 +2235,8 @@ impl NativeGfProc {
                 let nflush = w_shared.perf_flush_count.load(Ordering::Relaxed);
                 let crew = CREW_CPU_NS.load(Ordering::Relaxed) as f64 / 1e9;
                 eprintln!(
-                    "[perf] proc{proc_id}: prepare={prep:.2}s direct_inputs={direct} full_events={full} flush={flush:.2}s/{nflush} recv_idle={idle:.2}s crew_cpu={crew:.2}s"
+                    "[perf] proc{proc_id}: prepare={prep:.2}s direct_inputs={direct} full_events={full} flush={flush:.2}s/{nflush} recv_idle={idle:.2}s crew_cpu={crew:.2}s jiteng={} jitfb={}",
+                    jit_engaged(), jit_fallbacks(),
                 );
                 if std::env::var_os("PARPAR_PERF").is_some() {
                     let g = OUT_GATHER_NS.load(Ordering::Relaxed) as f64 / 1e9;

@@ -27,6 +27,8 @@ pub mod xor_avx2;
 pub mod xor_avx512;
 #[cfg(target_arch = "x86_64")]
 pub mod xor_sse;
+#[cfg(target_arch = "x86_64")]
+pub mod xorjit_sse;
 
 pub use gf::{
     calc_table, gf16_exp, gf16_mul, gf16_mul2, gfmat_coeff, gfmat_coeff_from_log, gfmat_coeff_log,

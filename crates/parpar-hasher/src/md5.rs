@@ -1453,6 +1453,10 @@ impl Md5X2 {
             // AVX-512VL kernels were measured SLOWER here (Zen4: 77ns vs
             // 57ns/block): the vector round chain is 4c/step while the
             // GPR side interleaves two independent ~3.5c chains.
+            // The interleave wins even on in-order dual-issue cores
+            // (measured Atom N2800: lane-worker 1.32s lockstep vs 1.54s for
+            // two sequential x1 passes) - the second lane's independent work
+            // fills the second integer pipe.
             if x86_use_bmi1() {
                 return md5_block_x2_asm_bmi1(
                     self.state.as_mut_ptr(),
