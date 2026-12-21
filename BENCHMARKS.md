@@ -352,7 +352,8 @@ byte-identically.
 | Apple M4 | **0.47 s** (2.0 cpu-s) | 0.74 s (1.4 cpu-s) | **1.6x** |
 | Apple M3 | **0.41 s** (2.2 cpu-s) | 0.71 s (1.4 cpu-s) | **1.7x** |
 | Cortex-A72 | **4.29 s** (12 cpu-s) | 4.75 s (11 cpu-s) | **1.1x** |
-| Kirkwood (1 block, 16 MiB set) | **3.03 s** (1.9 cpu-s) | - | - |
+| Kirkwood (1 block, 16 MiB set) | **3.03 s** (1.9 cpu-s) | - |
+| **Atom N2800** (200 MiB, 3 MiB damage) | **2.05 s** | 2.72 s | **1.3x** |
 
 Structure of the win: verification contributes only ~0.6 s of the
 aarch64 wall clock. Reconstruction feeds all 2000 input slices (2 GiB)
