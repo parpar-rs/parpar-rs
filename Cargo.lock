@@ -153,7 +153,7 @@ dependencies = [
 
 [[package]]
 name = "parpar"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "libc",
  "md-5",
@@ -169,7 +169,7 @@ dependencies = [
 
 [[package]]
 name = "parpar-backend"
-version = "0.8.4"
+version = "0.8.5"
 
 [[package]]
 name = "parpar-e2e-native"
@@ -190,7 +190,7 @@ dependencies = [
 
 [[package]]
 name = "parpar-gf16"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "libc",
  "parpar-backend",
@@ -200,14 +200,14 @@ dependencies = [
 
 [[package]]
 name = "parpar-hasher"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "parpar-backend",
 ]
 
 [[package]]
 name = "parpar-ocl"
-version = "0.8.4"
+version = "0.8.5"
 dependencies = [
  "parpar-backend",
  "parpar-ffi",
