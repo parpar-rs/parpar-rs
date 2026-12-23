@@ -82,8 +82,9 @@ Documented deliberate deviations:
 - `-O` follows the current upstream spec (rename-only repair of files
   fully present under wrong names); older par2cmdline releases reject
   the flag entirely
-- `-T`/`-m` are accepted for script compatibility but advisory-only;
-  threading and memory are managed automatically
+- `-T` is accepted for script compatibility but advisory-only. `-m` is
+  honored during creation as a memory/performance trade-off; automatic
+  memory use remains conservative by default
 - recovery volume filenames use two digit groups (`vol00+01`) where
   par2cmdline uses minimal width (`vol0+1`); both are valid per the
   PAR2 spec and parse interoperably
@@ -239,6 +240,19 @@ tile-major scheduling so input tiles stay cache-hot across recovery
 outputs. Input hashing uses a port of the reference x86 MD5x2
 assembly. On non-x86 targets the NEON GF16 kernels and scalar hasher
 fallbacks are used.
+
+Large-slice archival creation avoids repeated input reads adaptively.
+When `--seq-read-size` is not explicit, parpar-rs chooses the coarsest
+strip layout that fits a conservative process-memory estimate. Automatic
+selection is capped at 1/8 of effective memory and half of available
+memory, so the same binary remains safe on small machines; memory-limited
+systems automatically use finer partial passes or the original upstream
+layout. An explicit `-m` opts into larger layouts (for example full-slice
+single-pass creation on a large host), while `--seq-read-size` preserves
+the upstream behavior exactly. The estimator includes solver, read-buffer
+and in-flight write memory but is still not a hard RSS cap. Measured
+memory/pass trade-offs are documented in
+[BENCHMARKS.md](BENCHMARKS.md#large-slice-archival-creation-skylake-sp).
 
 ## Layout
 
