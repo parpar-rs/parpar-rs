@@ -250,6 +250,89 @@ fn cli_large_slice_adaptive_partial_pass() {
     }
 }
 
+fn main_packet_slice_size(path: &std::path::Path) -> u64 {
+    let data = std::fs::read(path).unwrap();
+    let mut pos = 0usize;
+    while pos + 64 <= data.len() {
+        assert_eq!(&data[pos..pos + 8], b"PAR2\0PKT");
+        let len = u64::from_le_bytes(data[pos + 8..pos + 16].try_into().unwrap()) as usize;
+        if data[pos + 48..pos + 64].starts_with(b"PAR 2.0\0Main") {
+            return u64::from_le_bytes(data[pos + 64..pos + 72].try_into().unwrap());
+        }
+        assert!(len >= 64, "invalid packet length {len}");
+        pos += len;
+    }
+    panic!("no main packet found in {path:?}");
+}
+
+#[test]
+fn par2_compat_recursive_inputs_size_blocks_from_contents() {
+    let _guard = CLI_TEST_MUTEX.lock().unwrap();
+    let par2_bin = PathBuf::from(env!("CARGO_BIN_EXE_par2"));
+    let dir = std::env::temp_dir().join("e2e_par2_recursive_sizing");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("in/sub")).unwrap();
+    std::fs::write(dir.join("in/sub/data.bin"), vec![0x33u8; 256 * 1024]).unwrap();
+
+    let out = std::process::Command::new(&par2_bin)
+        .args(["c", "-q", "-q", "-R", "-r1", "out.par2", "in"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "recursive compat creation failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(main_packet_slice_size(&dir.join("out.par2")), 132);
+}
+
+#[test]
+fn par2_compat_auto_slice_size_extension() {
+    let _guard = CLI_TEST_MUTEX.lock().unwrap();
+    let par2_bin = PathBuf::from(env!("CARGO_BIN_EXE_par2"));
+    let dir = std::env::temp_dir().join("e2e_par2_auto_slice");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("data.bin"), vec![0x44u8; 256 * 1024]).unwrap();
+
+    let no_auto = std::process::Command::new(&par2_bin)
+        .args(["c", "-q", "-q", "-s4", "-r1", "small.par2", "data.bin"])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        !no_auto.status.success(),
+        "an explicit 4-byte block size unexpectedly fitted the slice ceiling"
+    );
+    assert!(
+        String::from_utf8_lossy(&no_auto.stderr).contains("--auto-slice-size"),
+        "slice-ceiling error lost its remediation hint: {}",
+        String::from_utf8_lossy(&no_auto.stderr)
+    );
+
+    let auto = std::process::Command::new(&par2_bin)
+        .args([
+            "c",
+            "-q",
+            "-q",
+            "--auto-slice-size",
+            "-s4",
+            "-r1",
+            "auto.par2",
+            "data.bin",
+        ])
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        auto.status.success(),
+        "--auto-slice-size creation failed: {}",
+        String::from_utf8_lossy(&auto.stderr)
+    );
+    assert_eq!(main_packet_slice_size(&dir.join("auto.par2")), 8);
+}
+
 /// num_threads changes scheduling, never bytes: 1 vs 8 workers must
 /// produce identical output. Covers the multi-threaded staging paths
 /// (packed staging buffers, write queue ordering) for byte-identity.

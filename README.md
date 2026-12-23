@@ -63,6 +63,9 @@ Validated against par2cmdline-turbo on a scenario matrix, byte-for-byte:
   trimming, `*`/`?` wildcard expansion in positional inputs
 - `-p` purges recovery files after a successful repair exactly like the
   original
+- as an additive extension, creation accepts `--auto-slice-size`: an
+  explicitly small `-s` block size is then scaled up automatically if it
+  would exceed the 32768 source-block ceiling
 - hostile or corrupt `.par2` input is rejected with the same classes of
   validation errors instead of hanging or crashing; malicious stored
   paths (absolute, `..` traversal) are sanitized, with `..` replaced by

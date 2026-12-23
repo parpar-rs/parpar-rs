@@ -87,6 +87,39 @@ fn run(args: CompatArgs) -> ExitCode {
 
 // ---------------- creation ----------------
 
+/// Sizes of the actual input files par2cmdline would use for block sizing.
+/// Directory arguments contribute the sizes of their recursive file contents,
+/// not the filesystem-dependent size of the directory entries themselves.
+/// This is a metadata-only pre-scan; generation performs the authoritative
+/// scan later and still reports any permission/type errors itself.
+fn creation_input_sizes(inputs: &[String], recurse: bool) -> Vec<u64> {
+    let mut sizes = Vec::new();
+    let mut stack: Vec<PathBuf> = inputs.iter().map(PathBuf::from).collect();
+    while let Some(path) = stack.pop() {
+        let meta = match std::fs::metadata(&path) {
+            Ok(m) => m,
+            Err(_) => continue,
+        };
+        if meta.is_file() {
+            if meta.len() > 0 {
+                sizes.push(meta.len());
+            }
+            continue;
+        }
+        if !recurse || !meta.is_dir() {
+            continue;
+        }
+        let rd = match std::fs::read_dir(&path) {
+            Ok(rd) => rd,
+            Err(_) => continue,
+        };
+        for ent in rd.flatten() {
+            stack.push(ent.path());
+        }
+    }
+    sizes
+}
+
 fn run_create(args: &CompatArgs) -> ExitCode {
     // translate par2cmdline creation semantics into a parpar argv vector and
     // drive the shared generation pipeline through its own CLI parser. Using
@@ -124,6 +157,9 @@ fn run_create(args: &CompatArgs) -> ExitCode {
 
     if args.recurse {
         pargv.push("-R".into());
+    }
+    if args.auto_slice_size {
+        pargv.push("--auto-slice-size".into());
     }
     if let Some(t) = args.threads {
         pargv.push("-t".into());
@@ -195,10 +231,7 @@ fn run_create(args: &CompatArgs) -> ExitCode {
     // binary-searches the size best approximating the count. parpar's own
     // exact-count mode is never used here: it hard-errors on small inputs
     // where par2cmdline simply degrades toward its 4-byte minimum.
-    let sizes: Vec<u64> = files
-        .iter()
-        .filter_map(|f| std::fs::metadata(f).ok().map(|m| m.len()))
-        .collect();
+    let sizes: Vec<u64> = creation_input_sizes(&files, args.recurse);
     let blocksize = if args.blocksize > 0 {
         args.blocksize
     } else if !args.blockcount_set {

@@ -59,6 +59,9 @@ pub struct CompatArgs {
     pub scheme: RecoveryScheme,
     pub recoveryfilecount: u32,
     pub recurse: bool,
+    /// parpar-rs extension: allow the slice size to scale up automatically
+    /// when an explicitly small block size would exceed the 32768-block ceiling.
+    pub auto_slice_size: bool,
 }
 
 /// Determine the operation from the invocation program name
@@ -152,6 +155,7 @@ pub fn parse(argv0_op: Option<Operation>, args: &[String]) -> ParseOutcome {
         scheme: RecoveryScheme::Variable,
         recoveryfilecount: 0,
         recurse: false,
+        auto_slice_size: false,
     };
 
     let mut blockcount_set = false;
@@ -177,6 +181,16 @@ pub fn parse(argv0_op: Option<Operation>, args: &[String]) -> ParseOutcome {
         let a = args[idx].clone();
         if options && a == "--" {
             options = false;
+            idx += 1;
+            continue;
+        }
+        if options && a == "--auto-slice-size" {
+            if operation != Operation::Create {
+                return ParseOutcome::Error(
+                    "Cannot specify auto slice sizing unless creating.".into(),
+                );
+            }
+            out.auto_slice_size = true;
             idx += 1;
             continue;
         }
@@ -593,6 +607,8 @@ pub fn usage_text() -> String {
      \x20 -l       : Limit size of recovery files (don't use both -u and -l)\n\
      \x20 -n<n>    : Number of recovery files (max 31) (don't use both -n and -l)\n\
      \x20 -R       : Recurse into subdirectories\n\
+     \x20 --auto-slice-size\n\
+     \x20            : Automatically scale up a too-small block size (extension)\n\
      \x20  @       : Process a listing of files specified in text (file) input\n\
      \n\
      Example:\n\
