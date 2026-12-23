@@ -219,6 +219,64 @@ pub fn run(mut cfg: args::CliConfig) -> std::result::Result<(), String> {
     run_generate(&cfg, &mut files, slice_def, o, env, shared)
 }
 
+fn adaptive_single_pass_opts<B: ComputeBackend>(
+    cfg: &args::CliConfig,
+    base: &crate::generate::GenOpts,
+    gen: &crate::generate::Par2Gen<par2::SharedBackend<B>>,
+    host: &mut dyn crate::generate::SolverInfo,
+) -> Option<crate::generate::GenOpts>
+where
+    B::Proc: 'static,
+    B::InputHasher: 'static,
+    B::OutputHasher: 'static,
+{
+    if cfg.ppo.seq_read_size.is_some()
+        || gen.opts.recovery_slices_res < 1.0
+        || gen.opts.slice_size <= gen.opts.seq_read_size
+        || gen.chunks * gen.passes <= 1.0
+        || !gen.opencl_devices.is_empty()
+    {
+        return None;
+    }
+
+    let mut tuned = base.clone();
+    tuned.seq_read_size = gen.opts.slice_size;
+    let ml = gen.min_memory_limit;
+    if ml == 0.0 {
+        return Some(tuned);
+    }
+    if !ml.is_finite() || ml < 0.0 {
+        return None;
+    }
+
+    let slice_size = gen.opts.slice_size;
+    let spare = ml - gen.opts.recovery_slices_res * slice_size;
+    let budget = (spare / slice_size).floor();
+    if budget < 2.0 {
+        return None;
+    }
+
+    if cfg.ppo.process_batch_size.is_none() {
+        let grouping = gen
+            .proc_cpu
+            .as_ref()
+            .and_then(|cpu| host.gf_info(cpu.method).ok())
+            .map(|info| info.target_grouping.max(1) as f64)
+            .unwrap_or(1.0);
+        let mut max_pb = (budget / gen.staging_count as f64).floor().max(1.0);
+        let grouped_pb = (max_pb / grouping).floor() * grouping;
+        if grouped_pb >= grouping {
+            max_pb = grouped_pb;
+        }
+        tuned.process_batch_size = Some(gen.process_batch_size.min(max_pb).max(1.0));
+    }
+    if cfg.ppo.hash_batch_size.is_none() {
+        let max_hb = (budget / 1.5).floor().max(1.0);
+        tuned.hash_batch_size = gen.opts.hash_batch_size.min(max_hb).max(1.0);
+    }
+    Some(tuned)
+}
+
 pub fn run_generate<B: ComputeBackend>(
     cfg: &args::CliConfig,
     files: &mut Vec<crate::fileinfo::FileInfo>,
@@ -246,15 +304,31 @@ where
     let quiet = cfg.quiet;
     let progress_sink = cfg.progress.clone();
     let mut shared = shared;
+    let base_opts = o;
     let mut gen = crate::generate::Par2Gen::new(
         files,
         &slice_def,
-        o,
+        base_opts.clone(),
         shared.clone(),
         &cfg.ascii_charset,
         &mut shared,
         &env,
     )?;
+    if let Some(tuned) = adaptive_single_pass_opts(cfg, &base_opts, &gen, &mut shared) {
+        if let Ok(tuned_gen) = crate::generate::Par2Gen::new(
+            files,
+            &slice_def,
+            tuned,
+            shared.clone(),
+            &cfg.ascii_charset,
+            &mut shared,
+            &env,
+        ) {
+            if tuned_gen.chunks * tuned_gen.passes == 1.0 {
+                gen = tuned_gen;
+            }
+        }
+    }
 
     // processing info
     let (hash_in, hash_out) = if shared.native_hashers() {

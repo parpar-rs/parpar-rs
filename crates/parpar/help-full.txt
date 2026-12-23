@@ -216,7 +216,9 @@ I/O Tuning Options:
        --seq-read-size       Maximum read buffer size for sequential reading.
                              This option also limits the amount of recovery
                              that can be processed per slice on each read pass.
-                             Default `4M`
+                             When unspecified, parpar-rs may increase it
+                             automatically if memory permits single-pass
+                             creation. Default `4M`
        --chunk-read-threads  Maximum number of concurrent read requests during
                              chunking. Note that this may be limited by 4 [see
                              https://nodejs.org/api/cli.html#uv_threadpool_sizesize]

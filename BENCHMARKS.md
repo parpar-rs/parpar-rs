@@ -318,6 +318,79 @@ Wall clock (cpu time in parentheses). Lower is better.
   deadlocks under libatomic's emulated ops - the global allocator is
   gated off on `target_has_atomic = "64"` targets.
 
+### Large-slice archival creation (Skylake-SP)
+
+The standard creation matrix uses 1 MiB slices, so `seq-read-size` never
+subdivides a slice. Archival par2cmdline use is different: its default
+block-count target makes the slice size grow with the input. The production
+shape measured on a Xeon Silver 4108 (Skylake-SP, 16C/32T, 64 GiB RAM) had
+319.23 GiB in 15 files, 2009 input slices of 163.44 MiB, and 41 recovery
+slices at 2% redundancy. The upstream solver's default 4 MiB read/chunk
+size therefore split every slice into 41 strip positions. The first strip
+pass still reads the whole input once for ordered file/slice hashing but
+multiplies only one strip; the other 40 strips are read again by later
+passes. Total logical input traffic is `(2 - 1/41) * input`, or 1.976x.
+That matched the production process exactly: about 635 GiB read for a
+319 GiB input. Since the input was much larger than the machine's page
+cache, this was physical rotational-disk traffic, not a bookkeeping
+artifact.
+
+parpar-rs now detects this shape when `--seq-read-size` is not explicit.
+If memory can hold the recovery slices plus the necessary staging and
+recovery-hash buffers, creation automatically uses full-slice reads and
+one input pass. Input batching is reduced only as much as the memory
+budget requires, and rounded down to the multiply kernel's input grouping
+(3 for Shuffle AVX512 on this host). Explicit `--seq-read-size` preserves
+the upstream layout. The mathematical output is geometry-independent:
+adaptive one-pass output and explicit multi-pass output were byte-identical
+on multi-file nonzero test data. A full-size sparse-file solver probe of
+the production layout (about 319 GiB apparent input, 2010 slices of
+163.28 MiB, 41 recovery slices) selects one pass, 3x2 input batching and
+8164.21 MiB solver memory under the automatic 8 GiB budget.
+
+Measured validation used a production-proportional 20 GiB tmpfs dataset
+(15 files, 2000 slices, 10.29 MiB slice size, 40 recovery slices, `-r2%
+-t32 -m512M`). To preserve the production strip ratio at 1/16 scale, the
+multi-pass rows used `--seq-read-size 256K` (42 passes). Input data was
+real nonzero tmpfs content, not sparse holes. These are single same-hour
+runs, so small differences are noise, but the structural differences are
+large:
+
+| implementation | input passes | wall | cpu | sys | solver memory | peak RSS |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| ParPar v0.6.0 reference binary | 42 | 48.11 s | 213 cpu-s | 30.4 s | 15.7 MiB | 24 MiB |
+| animetosho/parpar git master `f4fe1ce`, node/native addon | 42 | 31.75 s | 239 cpu-s | 29.0 s | 15.7 MiB | 66 MiB |
+| parpar-rs before adaptive creation | 42 | 36.46 s | 251 cpu-s | 37.1 s | 19.6 MiB | 140 MiB |
+| parpar-rs adaptive single-pass | 1 | 25.04 s | 269 cpu-s | 15.2 s | 504.3 MiB | 1.11 GiB |
+
+The tmpfs measurement deliberately removes the disk, so it does **not**
+include the main expected production win: eliminating the second physical
+read of an uncacheable input. Even with that advantage removed, adaptive
+creation is 1.46x faster in wall time than pre-adaptive parpar-rs, 1.27x
+faster than the upstream-node measurement, and 1.92x faster than the
+pinned ParPar v0.6.0 reference binary. System time drops by about 2x
+because the input is read once rather than strip-wise.
+
+This is a deliberate memory-for-IO trade. Single-pass low-redundancy
+creation must keep all recovery slices resident; at production scale that
+is already 6.7 GiB before pipeline buffering. On the 1/16-scale model the
+solver memory print rises from ~16-20 MiB to 504 MiB, and measured peak
+RSS to about 1.1 GiB. Full production scale is approximately 16x those
+figures, with the automatic 8 GiB solver budget almost fully used and
+actual RSS higher than the solver print because read buffers, staging,
+recovery-hash buffers and allocator overhead coexist. On the 64 GiB
+production machine this is the right trade; on memory-constrained machines
+the adaptive path simply does not engage unless the solver budget can hold
+the single-pass layout.
+
+Two knobs were measured and deliberately not changed:
+
+- reducing the eight read buffers to four/two slowed the one-pass tmpfs
+  pipeline from 22.2 s to 30.3/54.1 s on the sparse control shape while
+  saving comparatively little RSS, so the default remains eight;
+- multiply thread counts 8/16/32 were flat (about 21.8-22.4 s there), so
+  the automatic thread count also remains unchanged.
+
 ## Results: verification
 
 Intact sets, wall clock. Verification is pure reading + hashing - the

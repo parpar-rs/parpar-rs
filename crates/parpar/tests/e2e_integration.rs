@@ -91,6 +91,76 @@ fn determinism() {
     assert_eq!(runs[0], runs[1], "identical runs produced different bytes");
 }
 
+#[test]
+fn cli_large_slice_adaptive_single_pass() {
+    let _guard = CLI_TEST_MUTEX.lock().unwrap();
+    let rust_bin = PathBuf::from(env!("CARGO_BIN_EXE_parpar"));
+    let dir = std::env::temp_dir().join("e2e_adaptive_single_pass");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let names = [
+        "f0.bin", "f1.bin", "f2.bin", "f3.bin", "f4.bin", "f5.bin", "f6.bin", "f7.bin",
+    ];
+    for (i, name) in names.iter().enumerate() {
+        let input = vec![0x5au8 + i as u8; 4 * 1024 * 1024 + 512 * 1024];
+        std::fs::write(dir.join(name), input).unwrap();
+    }
+    let input_batch = |text: &str| -> f64 {
+        text.lines()
+            .find(|line| line.contains("Input batching"))
+            .unwrap()
+            .split(':')
+            .nth(1)
+            .unwrap()
+            .split_whitespace()
+            .next()
+            .unwrap()
+            .parse()
+            .unwrap()
+    };
+
+    let run = |extra: &[&str]| {
+        let mut args = vec!["-O", "-s8", "-r25%", "-m50M", "-t4", "-o", "out"];
+        args.extend_from_slice(extra);
+        args.extend_from_slice(&names);
+        let out = std::process::Command::new(&rust_bin)
+            .args(&args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "generation failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+
+    let adaptive = run(&[]);
+    assert!(
+        adaptive.contains("Input pass(es)    : 1"),
+        "adaptive run did not select one input pass: {adaptive}"
+    );
+    let grouping = parpar_gf16::method_info(parpar_gf16::kernel::auto_id())
+        .target_grouping
+        .max(1) as f64;
+    let mut expected_batch = 4.0;
+    let grouped_batch = (expected_batch / grouping).floor() * grouping;
+    if grouped_batch >= grouping {
+        expected_batch = grouped_batch;
+    }
+    assert_eq!(
+        input_batch(&adaptive),
+        expected_batch,
+        "adaptive input batching did not follow kernel grouping: {adaptive}"
+    );
+    let explicit = run(&["--seq-read-size", "4M"]);
+    assert!(
+        explicit.contains("Input pass(es)    : 2"),
+        "explicit read size should disable adaptation: {explicit}"
+    );
+}
+
 /// num_threads changes scheduling, never bytes: 1 vs 8 workers must
 /// produce identical output. Covers the multi-threaded staging paths
 /// (packed staging buffers, write queue ordering) for byte-identity.
