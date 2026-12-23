@@ -219,62 +219,197 @@ pub fn run(mut cfg: args::CliConfig) -> std::result::Result<(), String> {
     run_generate(&cfg, &mut files, slice_def, o, env, shared)
 }
 
-fn adaptive_single_pass_opts<B: ComputeBackend>(
+// Conservative memory model for adaptive read-layout selection. The solver's
+// memory print covers recovery output chunks plus the larger of input staging
+// and recovery-fetch buffers. It does not cover read buffers or write jobs
+// still carrying copied recovery chunks. The write queue holds four jobs plus
+// the active write; recovery jobs are chunk-sized in this layout. Add those
+// five chunks, then apply 15% allocator/layout slack. The remaining fixed
+// reserve is thread-dependent: reader/lane/crew control structures and
+// allocator arenas cost roughly 24MiB plus 5MiB per configured worker. This
+// model reproduces the 319GiB high-memory probe (11.81GiB peak), the
+// conservative two-position probe (5.71GiB peak), and the 1/16-scale p2/p4
+// memory measurements within a few percent.
+const ADAPTIVE_WRITE_INFLIGHT: f64 = 5.0;
+const ADAPTIVE_MEMORY_SLACK: f64 = 1.15;
+
+fn adaptive_fixed_memory(num_threads: Option<i32>) -> f64 {
+    let threads = num_threads
+        .map(|t| t.max(1) as usize)
+        .unwrap_or_else(crate::sysinfo::num_cpus) as f64;
+    (24.0 + 5.0 * threads) * 1048576.0
+}
+
+fn adaptive_memory_estimate(
+    output_slices: f64,
+    chunk_size: f64,
+    transfer_slots: f64,
+    read_buffers: f64,
+    num_threads: Option<i32>,
+) -> f64 {
+    let solver = (output_slices + transfer_slots) * chunk_size;
+    let write_inflight = ADAPTIVE_WRITE_INFLIGHT.min(output_slices.max(1.0));
+    let outside_solver = (read_buffers + write_inflight) * chunk_size;
+    (solver + outside_solver) * ADAPTIVE_MEMORY_SLACK + adaptive_fixed_memory(num_threads)
+}
+
+fn adaptive_gen_memory_estimate<C: par2::GfCtx>(gen: &crate::generate::Par2Gen<C>) -> f64 {
+    adaptive_memory_estimate(
+        gen.slices_per_pass,
+        gen.chunk_size,
+        gen.rec_data_size.max(gen.proc_in_staging_buffer_count),
+        gen.opts.read_buffers,
+        gen.opts.num_threads,
+    )
+}
+
+fn adaptive_memory_budget(
+    cfg: &args::CliConfig,
+    gen: &crate::generate::Par2Gen<impl par2::GfCtx>,
+    env: &crate::generate::SysEnv,
+) -> f64 {
+    let ml = gen.min_memory_limit;
+    if ml == 0.0 {
+        // An explicit zero memory limit means unlimited. Treat that as opt-in
+        // to the largest layout rather than inventing another limit.
+        return f64::INFINITY;
+    }
+    if !ml.is_finite() || ml < 0.0 {
+        return f64::NAN;
+    }
+    if cfg.ppo.memory_limit.is_some() {
+        return ml;
+    }
+    adaptive_automatic_memory_budget(ml, env.total_mem, env.free_mem, env.constrained_mem)
+}
+
+// The automatic solver memory limit is not a conservative process-RSS
+// budget: on large machines it can sit at its 8GiB cap even when 8GiB is
+// a large fraction of total or currently available memory. For automatic
+// operation follow the par2cmdline-turbo convention of at most 1/8 of
+// physical memory, and additionally stay below half of MemAvailable. An
+// explicit -m remains the opt-in for a larger memory-for-IO trade.
+fn adaptive_automatic_memory_budget(
+    solver_limit: f64,
+    total_mem: u64,
+    free_mem: u64,
+    constrained_mem: u64,
+) -> f64 {
+    let mut total = total_mem;
+    let mut available = free_mem;
+    if constrained_mem != 0 && constrained_mem != u64::MAX {
+        total = total.min(constrained_mem);
+        available = available.min(constrained_mem);
+    }
+    let mut budget = solver_limit;
+    if total > 0 {
+        budget = budget.min(total as f64 / 8.0);
+    }
+    if available > 0 {
+        budget = budget.min(available as f64 / 2.0);
+    }
+    budget
+}
+
+fn adaptive_layout_opts<B: ComputeBackend>(
     cfg: &args::CliConfig,
     base: &crate::generate::GenOpts,
     gen: &crate::generate::Par2Gen<par2::SharedBackend<B>>,
     host: &mut dyn crate::generate::SolverInfo,
-) -> Option<crate::generate::GenOpts>
+    env: &crate::generate::SysEnv,
+) -> Vec<crate::generate::GenOpts>
 where
     B::Proc: 'static,
     B::InputHasher: 'static,
     B::OutputHasher: 'static,
 {
+    let base_positions = gen.chunks * gen.passes;
     if cfg.ppo.seq_read_size.is_some()
         || gen.opts.recovery_slices_res < 1.0
         || gen.opts.slice_size <= gen.opts.seq_read_size
-        || gen.chunks * gen.passes <= 1.0
+        || base_positions <= 1.0
         || !gen.opencl_devices.is_empty()
     {
-        return None;
+        return Vec::new();
+    }
+    let budget = adaptive_memory_budget(cfg, gen, env);
+    if budget.is_nan() {
+        return Vec::new();
     }
 
-    let mut tuned = base.clone();
-    tuned.seq_read_size = gen.opts.slice_size;
-    let ml = gen.min_memory_limit;
-    if ml == 0.0 {
-        return Some(tuned);
-    }
-    if !ml.is_finite() || ml < 0.0 {
-        return None;
-    }
-
+    let grouping = gen
+        .proc_cpu
+        .as_ref()
+        .and_then(|cpu| host.gf_info(cpu.method).ok())
+        .map(|info| info.target_grouping.max(1) as f64)
+        .unwrap_or(1.0);
+    let recovery_slices = gen.opts.recovery_slices_res;
     let slice_size = gen.opts.slice_size;
-    let spare = ml - gen.opts.recovery_slices_res * slice_size;
-    let budget = (spare / slice_size).floor();
-    if budget < 2.0 {
-        return None;
-    }
+    let mut out = Vec::new();
 
-    if cfg.ppo.process_batch_size.is_none() {
-        let grouping = gen
-            .proc_cpu
-            .as_ref()
-            .and_then(|cpu| host.gf_info(cpu.method).ok())
-            .map(|info| info.target_grouping.max(1) as f64)
-            .unwrap_or(1.0);
-        let mut max_pb = (budget / gen.staging_count as f64).floor().max(1.0);
-        let grouped_pb = (max_pb / grouping).floor() * grouping;
-        if grouped_pb >= grouping {
-            max_pb = grouped_pb;
+    // Prefer large chunks, but examine fine enough steps to make use of
+    // middle-memory machines. Every integer up to eight covers the steep
+    // part of the traffic curve (2 - 1/p); beyond that only powers of two
+    // are worth the solver-probe cost because the incremental IO win is small.
+    let mut target = 1.0f64;
+    while target < base_positions {
+        let mut chunk = (slice_size / target).ceil();
+        chunk = (chunk / 4.0).ceil() * 4.0;
+        if chunk <= gen.opts.seq_read_size {
+            break;
         }
-        tuned.process_batch_size = Some(gen.process_batch_size.min(max_pb).max(1.0));
+
+        let mut tuned = base.clone();
+        tuned.seq_read_size = chunk;
+        if cfg.ppo.process_batch_size.is_none() {
+            // One kernel grouping is the smallest efficient input batch.
+            // Larger batches mostly buy tmpfs throughput while costing memory
+            // the rotational-disk workload cannot use.
+            tuned.process_batch_size = Some(grouping.min(gen.process_batch_size).max(1.0));
+        }
+        if cfg.ppo.hash_batch_size.is_none() {
+            tuned.hash_batch_size = gen
+                .opts
+                .hash_batch_size
+                .min(6.0)
+                .min(recovery_slices)
+                .max(1.0);
+        }
+        if cfg.ppo.read_buffers.is_none() {
+            tuned.read_buffers = gen.opts.read_buffers.min(4.0).max(1.0);
+        }
+        if cfg.ppo.read_hash_queue.is_none() {
+            tuned.read_hash_queue = gen.opts.read_hash_queue.min(tuned.read_buffers).max(1.0);
+        }
+
+        let pb = tuned
+            .process_batch_size
+            .unwrap_or(gen.process_batch_size)
+            .max(1.0);
+        let rec_slots = tuned
+            .rec_data_size
+            .unwrap_or((tuned.hash_batch_size * 1.5).ceil())
+            .min(recovery_slices)
+            .max(1.0);
+        let transfer_slots = (pb * gen.staging_count as f64).max(rec_slots);
+        let estimate = adaptive_memory_estimate(
+            recovery_slices,
+            chunk,
+            transfer_slots,
+            tuned.read_buffers,
+            tuned.num_threads,
+        );
+        if budget.is_infinite() || estimate <= budget {
+            out.push(tuned);
+        }
+
+        target = if target < 8.0 {
+            target + 1.0
+        } else {
+            target * 2.0
+        };
     }
-    if cfg.ppo.hash_batch_size.is_none() {
-        let max_hb = (budget / 1.5).floor().max(1.0);
-        tuned.hash_batch_size = gen.opts.hash_batch_size.min(max_hb).max(1.0);
-    }
-    Some(tuned)
+    out
 }
 
 pub fn run_generate<B: ComputeBackend>(
@@ -314,7 +449,9 @@ where
         &mut shared,
         &env,
     )?;
-    if let Some(tuned) = adaptive_single_pass_opts(cfg, &base_opts, &gen, &mut shared) {
+    let base_positions = gen.chunks * gen.passes;
+    let memory_budget = adaptive_memory_budget(cfg, &gen, &env);
+    for tuned in adaptive_layout_opts(cfg, &base_opts, &gen, &mut shared, &env) {
         if let Ok(tuned_gen) = crate::generate::Par2Gen::new(
             files,
             &slice_def,
@@ -324,8 +461,13 @@ where
             &mut shared,
             &env,
         ) {
-            if tuned_gen.chunks * tuned_gen.passes == 1.0 {
+            let positions = tuned_gen.chunks * tuned_gen.passes;
+            if positions < base_positions
+                && (memory_budget.is_infinite()
+                    || adaptive_gen_memory_estimate(&tuned_gen) <= memory_budget)
+            {
                 gen = tuned_gen;
+                break;
             }
         }
     }
@@ -531,4 +673,53 @@ where
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::adaptive_automatic_memory_budget;
+
+    const MIB: f64 = 1048576.0;
+    const GIB: f64 = 1024.0 * MIB;
+
+    #[test]
+    fn adaptive_automatic_budget_is_conservative() {
+        let solver = 8.0 * GIB;
+        assert_eq!(
+            adaptive_automatic_memory_budget(
+                solver,
+                (2.0 * GIB) as u64,
+                (1.8 * GIB) as u64,
+                u64::MAX
+            ),
+            256.0 * MIB
+        );
+        assert_eq!(
+            adaptive_automatic_memory_budget(
+                solver,
+                (64.0 * GIB) as u64,
+                (60.0 * GIB) as u64,
+                u64::MAX
+            ),
+            solver
+        );
+        assert_eq!(
+            adaptive_automatic_memory_budget(
+                solver,
+                (64.0 * GIB) as u64,
+                (4.0 * GIB) as u64,
+                u64::MAX
+            ),
+            2.0 * GIB
+        );
+        assert_eq!(
+            adaptive_automatic_memory_budget(
+                solver,
+                (64.0 * GIB) as u64,
+                (60.0 * GIB) as u64,
+                (2.0 * GIB) as u64
+            ),
+            256.0 * MIB
+        );
+    }
 }

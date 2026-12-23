@@ -217,8 +217,10 @@ I/O Tuning Options:
                              This option also limits the amount of recovery
                              that can be processed per slice on each read pass.
                              When unspecified, parpar-rs may increase it
-                             automatically if memory permits single-pass
-                             creation. Default `4M`
+                             automatically. Automatic selection uses a
+                             conservative process-memory estimate, capped at
+                             1/8 of RAM and half of available memory unless
+                             -m is given explicitly. Default `4M`
        --chunk-read-threads  Maximum number of concurrent read requests during
                              chunking. Note that this may be limited by 4 [see
                              https://nodejs.org/api/cli.html#uv_threadpool_sizesize]
@@ -283,7 +285,10 @@ CPU Tuning Options:
                              total/free RAM, typically 75% of free RAM up to
                              8192MB.
                              Note that this does not include read buffers.
-                             Set to 0 to disable memory limit.
+                             Automatic read-layout adaptation treats an
+                             explicit value as a budget for estimated total
+                             process memory instead, but even that is not a
+                             hard RSS cap. Set to 0 to disable memory limit.
   -t,  --threads             Limit number of threads to use. Default equals
                              number of CPU cores/threads.
        --proc-batch-size     Number of slices to submit as a batch for GF

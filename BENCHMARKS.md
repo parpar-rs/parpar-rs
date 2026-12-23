@@ -335,18 +335,65 @@ That matched the production process exactly: about 635 GiB read for a
 cache, this was physical rotational-disk traffic, not a bookkeeping
 artifact.
 
-parpar-rs now detects this shape when `--seq-read-size` is not explicit.
-If memory can hold the recovery slices plus the necessary staging and
-recovery-hash buffers, creation automatically uses full-slice reads and
-one input pass. Input batching is reduced only as much as the memory
-budget requires, and rounded down to the multiply kernel's input grouping
-(3 for Shuffle AVX512 on this host). Explicit `--seq-read-size` preserves
-the upstream layout. The mathematical output is geometry-independent:
-adaptive one-pass output and explicit multi-pass output were byte-identical
-on multi-file nonzero test data. A full-size sparse-file solver probe of
-the production layout (about 319 GiB apparent input, 2010 slices of
-163.28 MiB, 41 recovery slices) selects one pass, 3x2 input batching and
-8164.21 MiB solver memory under the automatic 8 GiB budget.
+#### Memory-conservative adaptive layout
+
+parpar-rs detects this shape when `--seq-read-size` is not explicit. Instead
+of choosing between only the original layout and a memory-heavy one-pass
+layout, it probes progressively finer strip counts: every count from 1
+through 8, then powers of two. It accepts the first solver layout whose total
+pass count improves and whose estimated process memory fits the adaptive
+budget. If nothing fits, the original 4 MiB-strip layout is unchanged.
+Explicit `--seq-read-size` and OpenCL creation keep the upstream behavior.
+
+For `p` strip positions the approximate logical input traffic is
+`(2 - 1/p) * input`. Thus two positions already reduce traffic from 1.976x
+to 1.5x for the production shape, while one position reaches 1.0x but needs
+much more memory.
+
+The memory estimate is deliberately more conservative than the solver's
+`Memory Usage` print. It includes recovery output chunks, input staging or
+recovery-fetch transfer chunks, read buffers, up to five chunk-sized write
+jobs in flight, a thread-dependent pipeline/allocator reserve, and 15%
+slack. In automatic mode the budget is at most one eighth of effective
+memory (including cgroup memory limits) and at most half of MemAvailable.
+An explicit `-m` is the opt-in for a larger memory-for-IO trade; adaptive
+selection treats it as a budget for estimated total process memory, not just
+solver memory, although it still is not a hard RSS cap. `-m0` means
+unlimited. Explicit batching, read-buffer and hash options are respected.
+When they are left at defaults, adaptive mode uses one multiply-kernel input
+grouping, at most six recovery-hash batches, four read buffers and a matching
+read-hash queue.
+
+Cgroup layout probes of the production geometry show the graduated behavior.
+The lowest-memory row did not adapt because even the finest useful enlarged
+layout did not fit the conservative budget; it keeps the original layout.
+The process-memory column is the model estimate, except where noted:
+
+| effective memory | strip positions | logical input traffic | solver memory print | estimated process peak |
+| --- | ---: | ---: | ---: | ---: |
+| 2-4 GiB | 41 (original) | 1.976x | 327.48 MiB | not adaptive |
+| 8 GiB | 16 | 1.938x | 511.68 MiB | 0.87 GiB |
+| 16 GiB | 6 | 1.833x | 1364.48 MiB | 2.00 GiB |
+| 24 GiB | 4 | 1.750x | 2046.72 MiB | 2.90 GiB |
+| 32 GiB | 3 | 1.667x | 2728.96 MiB | 3.81 GiB |
+| 64 GiB automatic | 2 | 1.500x | 4093.44 MiB | 5.62 GiB (5.71 GiB measured) |
+| 64 GiB, explicit `-m12G` | 1 | 1.000x | 8186.87 MiB | 11.04 GiB |
+
+A complete full-scale sparse tmpfs run of the current automatic layout
+(319.00 GiB apparent input, 2010 slices, 41 recovery slices) completed
+successfully with two strip positions. Its exact peak RSS was 5,986,996 KiB
+(5.71 GiB), within 2% of the 5.62 GiB model estimate and far below the
+11.81 GiB measured for the earlier all-or-nothing one-pass implementation.
+A simulated 2 GiB cgroup selected the original 41-position, 327.48 MiB
+solver layout. The same binary therefore remains memory-conservative by
+default while using substantially more memory only when the host size and
+current availability justify it.
+
+The mathematical output is geometry-independent. Adaptive one-pass and
+explicit multi-pass output were byte-identical, and the partial-pass case is
+covered by an automated byte-identity test.
+
+#### High-memory one-pass performance ceiling
 
 Measured validation used a production-proportional 20 GiB tmpfs dataset
 (15 files, 2000 slices, 10.29 MiB slice size, 40 recovery slices, `-r2%
@@ -354,55 +401,55 @@ Measured validation used a production-proportional 20 GiB tmpfs dataset
 multi-pass rows used `--seq-read-size 256K` (42 passes). Input data was
 real nonzero tmpfs content, not sparse holes. These are single same-hour
 runs, so small differences are noise, but the structural differences are
-large:
+large. This table measured the earlier all-or-nothing one-pass tuning. It
+is best interpreted as the high-memory ceiling; the current automatic
+layout is more memory-conservative and normally uses four read buffers:
 
 | implementation | input passes | wall | cpu | sys | solver memory | peak RSS |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | ParPar v0.6.0 reference binary | 42 | 48.11 s | 213 cpu-s | 30.4 s | 15.7 MiB | 24 MiB |
 | animetosho/parpar git master `f4fe1ce`, node/native addon | 42 | 31.75 s | 239 cpu-s | 29.0 s | 15.7 MiB | 66 MiB |
 | parpar-rs before adaptive creation | 42 | 36.46 s | 251 cpu-s | 37.1 s | 19.6 MiB | 140 MiB |
-| parpar-rs adaptive single-pass | 1 | 25.04 s | 269 cpu-s | 15.2 s | 504.3 MiB | 1.11 GiB |
+| parpar-rs one-pass, high-memory tuning | 1 | 25.04 s | 269 cpu-s | 15.2 s | 504.3 MiB | 1.11 GiB |
 
 The tmpfs measurement deliberately removes the disk, so it does **not**
-include the main expected production win: eliminating the second physical
-read of an uncacheable input. Even with that advantage removed, adaptive
-creation is 1.46x faster in wall time than pre-adaptive parpar-rs, 1.27x
-faster than the upstream-node measurement, and 1.92x faster than the
-pinned ParPar v0.6.0 reference binary. System time drops by about 2x
-because the input is read once rather than strip-wise.
+include the main expected production win: eliminating repeated physical
+reads of an uncacheable input. Even with that advantage removed, one-pass
+creation was 1.46x faster in wall time than pre-adaptive parpar-rs, 1.27x
+faster than the upstream-node measurement, and 1.92x faster than the pinned
+ParPar v0.6.0 reference binary. System time drops by about 2x because the
+input is read once rather than strip-wise.
 
-A complete full-scale synthetic validation was also run on the same host
-using sparse tmpfs inputs (319.00 GiB apparent input, 2010 slices of
-163.33 MiB, 41 recovery slices). Sparse holes remove input-page and
-disk-read costs, so its wall time is a pipeline/memory measurement rather
-than a production wall-time prediction. Both repetitions completed in
-520-522 s. The first run's final input-read counter was 342,524,122,273
-bytes versus 342,523,642,350 bytes of logical input (about 0.5 MB of
-metadata/startup reads above the input), confirming the single-pass read
-geometry end to end. In the exactly memory-instrumented second run, peak
-RSS was 11.81 GiB while the solver memory print was 8166.4 MiB.
+A complete full-scale synthetic validation of that earlier high-memory
+one-pass implementation also ran on the same host using sparse tmpfs inputs.
+Sparse holes remove input-page and disk-read costs, so its wall time is a
+pipeline/memory measurement rather than a production wall-time prediction.
+Both repetitions completed in 520-522 s. The first run's final input-read
+counter was 342,524,122,273 bytes versus 342,523,642,350 bytes of logical
+input (about 0.5 MB of metadata/startup reads above the input), confirming
+the single-pass read geometry end to end. In the exactly memory-instrumented
+second run, peak RSS was 11.81 GiB while the solver memory print was
+8166.4 MiB.
 
-This is a deliberate memory-for-IO trade. Single-pass low-redundancy
-creation must keep all recovery slices resident; at production scale that
-is 6.54 GiB before transfer and pipeline buffering. Peak memory occurs in
-the write phase, when recovery data is fetched/copied into write buffers.
-The measured full-scale excess over the solver print was about 3.84 GiB,
-covering read buffers, recovery-fetch/write buffering, pipeline
-allocations and allocator behavior. The tmpfs output write was fast; slow
-output media can keep the bounded write queue occupied for longer, so
-11.81 GiB is a measurement for this synthetic run rather than a guaranteed
-upper bound. Treat `-m` as solver budget control, not a strict process-RSS
-cap. On the 64 GiB production machine this is still the right trade; on
-memory-constrained machines the adaptive path does not engage unless the
-solver budget can hold the single-pass layout.
+Single-pass low-redundancy creation must keep all recovery slices resident;
+at production scale that is 6.54 GiB before transfer and pipeline buffering.
+Peak memory occurs in the write phase, when recovery data is fetched/copied
+into write buffers. The measured full-scale excess over the solver print was
+about 3.84 GiB in the old tuning, covering read buffers, recovery-fetch/write
+buffering, pipeline allocations and allocator behavior. The tmpfs output
+write was fast; slow output media can keep the bounded write queue occupied
+for longer. Memory figures here are measurements and model estimates, not
+guaranteed upper bounds.
 
-Two knobs were measured and deliberately not changed:
+Two pipeline choices were measured deliberately:
 
-- reducing the eight read buffers to four/two slowed the one-pass tmpfs
-  pipeline from 22.2 s to 30.3/54.1 s on the sparse control shape while
-  saving comparatively little RSS, so the default remains eight;
-- multiply thread counts 8/16/32 were flat (about 21.8-22.4 s there), so
-  the automatic thread count also remains unchanged.
+- adaptive layouts use four read buffers rather than eight. In scaled
+  two-position probes, eight buffers were only about 12% faster than four,
+  while two buffers were much slower. Four is the efficiency floor, and the
+  saved memory can be the difference between selecting a coarser or finer
+  strip layout on borderline machines;
+- multiply thread counts 8/16/32 were flat (about 21.8-22.4 s on the sparse
+  control shape), so the automatic thread count remains unchanged.
 
 ## Results: verification
 

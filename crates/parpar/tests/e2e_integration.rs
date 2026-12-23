@@ -92,7 +92,7 @@ fn determinism() {
 }
 
 #[test]
-fn cli_large_slice_adaptive_single_pass() {
+fn cli_large_slice_adaptive_read_layout() {
     let _guard = CLI_TEST_MUTEX.lock().unwrap();
     let rust_bin = PathBuf::from(env!("CARGO_BIN_EXE_parpar"));
     let dir = std::env::temp_dir().join("e2e_adaptive_single_pass");
@@ -119,8 +119,8 @@ fn cli_large_slice_adaptive_single_pass() {
             .unwrap()
     };
 
-    let run = |extra: &[&str]| {
-        let mut args = vec!["-O", "-s8", "-r25%", "-m50M", "-t4", "-o", "out"];
+    let run = |memory: &str, extra: &[&str]| {
+        let mut args = vec!["-O", "-s8", "-r25%", memory, "-t4", "-o", "out"];
         args.extend_from_slice(extra);
         args.extend_from_slice(&names);
         let out = std::process::Command::new(&rust_bin)
@@ -136,32 +136,38 @@ fn cli_large_slice_adaptive_single_pass() {
         String::from_utf8_lossy(&out.stderr).into_owned()
     };
 
-    let adaptive = run(&[]);
+    let constrained = run("-m50M", &[]);
+    assert!(
+        constrained.contains("Input pass(es)    : 2"),
+        "tight memory budget should keep the multi-pass layout: {constrained}"
+    );
+
+    let adaptive = run("-m160M", &[]);
     assert!(
         adaptive.contains("Input pass(es)    : 1"),
         "adaptive run did not select one input pass: {adaptive}"
     );
+    assert!(
+        adaptive.contains(" * max 4 buffers"),
+        "adaptive run did not reduce read buffers: {adaptive}"
+    );
     let grouping = parpar_gf16::method_info(parpar_gf16::kernel::auto_id())
         .target_grouping
         .max(1) as f64;
-    let mut expected_batch = 4.0;
-    let grouped_batch = (expected_batch / grouping).floor() * grouping;
-    if grouped_batch >= grouping {
-        expected_batch = grouped_batch;
-    }
+    let expected_batch = grouping.min(4.0).max(1.0);
     assert_eq!(
         input_batch(&adaptive),
         expected_batch,
         "adaptive input batching did not follow kernel grouping: {adaptive}"
     );
-    let explicit = run(&["--seq-read-size", "4M"]);
+    let explicit = run("-m160M", &["--seq-read-size", "4M"]);
     assert!(
         explicit.contains("Input pass(es)    : 2"),
         "explicit read size should disable adaptation: {explicit}"
     );
 
     let par2_bin = PathBuf::from(env!("CARGO_BIN_EXE_par2"));
-    let mut compat_args = vec!["c", "-b8", "-r25", "-m50", "-t4", "tc.par2"];
+    let mut compat_args = vec!["c", "-b8", "-r25", "-m160", "-t4", "tc.par2"];
     compat_args.extend_from_slice(&names);
     let compat_out = std::process::Command::new(&par2_bin)
         .args(&compat_args)
@@ -183,6 +189,65 @@ fn cli_large_slice_adaptive_single_pass() {
         expected_batch,
         "compat memory limit was not applied to adaptive batching: {compat}"
     );
+}
+
+#[test]
+fn cli_large_slice_adaptive_partial_pass() {
+    let _guard = CLI_TEST_MUTEX.lock().unwrap();
+    let rust_bin = PathBuf::from(env!("CARGO_BIN_EXE_parpar"));
+    let dir = std::env::temp_dir().join("e2e_adaptive_partial_pass");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("ad")).unwrap();
+    std::fs::create_dir_all(dir.join("mp")).unwrap();
+    let names = ["p0.bin", "p1.bin", "p2.bin", "p3.bin"];
+    for (i, name) in names.iter().enumerate() {
+        let input = vec![0x41u8 + i as u8; 10 * 1024 * 1024];
+        std::fs::write(dir.join(name), input).unwrap();
+    }
+
+    let run = |output: &str, extra: &[&str]| {
+        let mut args = vec!["-O", "-s4", "-r50%", "-t4", "-o", output];
+        args.extend_from_slice(extra);
+        args.extend_from_slice(&names);
+        let out = std::process::Command::new(&rust_bin)
+            .args(&args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "generation failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+
+    let adaptive = run("ad/out", &["-m150M"]);
+    assert!(
+        adaptive.contains("Input pass(es)    : 2"),
+        "medium memory budget did not select a partial-pass layout: {adaptive}"
+    );
+    assert!(
+        adaptive.contains(" * max 4 buffers"),
+        "partial-pass run did not reduce read buffers: {adaptive}"
+    );
+    let explicit = run("mp/out", &["-m256M", "--seq-read-size", "4M"]);
+    assert!(
+        explicit.contains("Input pass(es)    : 3"),
+        "explicit small read size did not keep the original layout: {explicit}"
+    );
+
+    for entry in std::fs::read_dir(dir.join("ad")).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name();
+        let equivalent = std::fs::read(dir.join("mp").join(&name))
+            .unwrap_or_else(|_| panic!("missing multipass output {name:?}"));
+        assert_eq!(
+            std::fs::read(entry.path()).unwrap(),
+            equivalent,
+            "adaptive partial-pass output differs for {name:?}"
+        );
+    }
 }
 
 /// num_threads changes scheduling, never bytes: 1 vs 8 workers must
