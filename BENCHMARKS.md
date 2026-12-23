@@ -371,17 +371,30 @@ faster than the upstream-node measurement, and 1.92x faster than the
 pinned ParPar v0.6.0 reference binary. System time drops by about 2x
 because the input is read once rather than strip-wise.
 
+A complete full-scale synthetic validation was also run on the same host
+using sparse tmpfs inputs (319.00 GiB apparent input, 2010 slices of
+163.33 MiB, 41 recovery slices). Sparse holes remove input-page and
+disk-read costs, so its wall time is a pipeline/memory measurement rather
+than a production wall-time prediction. Both repetitions completed in
+520-522 s. The first run's final input-read counter was 342,524,122,273
+bytes versus 342,523,642,350 bytes of logical input (about 0.5 MB of
+metadata/startup reads above the input), confirming the single-pass read
+geometry end to end. In the exactly memory-instrumented second run, peak
+RSS was 11.81 GiB while the solver memory print was 8166.4 MiB.
+
 This is a deliberate memory-for-IO trade. Single-pass low-redundancy
 creation must keep all recovery slices resident; at production scale that
-is already 6.7 GiB before pipeline buffering. On the 1/16-scale model the
-solver memory print rises from ~16-20 MiB to 504 MiB, and measured peak
-RSS to about 1.1 GiB. Full production scale is approximately 16x those
-figures, with the automatic 8 GiB solver budget almost fully used and
-actual RSS higher than the solver print because read buffers, staging,
-recovery-hash buffers and allocator overhead coexist. On the 64 GiB
-production machine this is the right trade; on memory-constrained machines
-the adaptive path simply does not engage unless the solver budget can hold
-the single-pass layout.
+is 6.54 GiB before transfer and pipeline buffering. Peak memory occurs in
+the write phase, when recovery data is fetched/copied into write buffers.
+The measured full-scale excess over the solver print was about 3.84 GiB,
+covering read buffers, recovery-fetch/write buffering, pipeline
+allocations and allocator behavior. The tmpfs output write was fast; slow
+output media can keep the bounded write queue occupied for longer, so
+11.81 GiB is a measurement for this synthetic run rather than a guaranteed
+upper bound. Treat `-m` as solver budget control, not a strict process-RSS
+cap. On the 64 GiB production machine this is still the right trade; on
+memory-constrained machines the adaptive path does not engage unless the
+solver budget can hold the single-pass layout.
 
 Two knobs were measured and deliberately not changed:
 
