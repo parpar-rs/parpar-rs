@@ -53,28 +53,111 @@ pub fn free_mem() -> u64 {
     total_mem() / 4
 }
 
+fn parse_cgroup_memory_limit(text: &str) -> Option<u64> {
+    let v = text.trim().parse::<u64>().ok()?;
+    // cgroup v1 uses a huge PAGE_COUNTER_MAX-style value for "unlimited".
+    // Real constraints are far below 1 EiB.
+    if v > 0 && v < (1u64 << 60) {
+        Some(v)
+    } else {
+        None
+    }
+}
+
+fn cgroup_nested_limit(root: &str, file: &str, cgroup_path: &str) -> Option<u64> {
+    let root = std::path::PathBuf::from(root);
+    let mut cur = root.join(cgroup_path.trim_start_matches('/'));
+    let mut best = None;
+    loop {
+        if let Ok(buf) = std::fs::read_to_string(cur.join(file)) {
+            if let Some(v) = parse_cgroup_memory_limit(&buf) {
+                best = Some(best.map_or(v, |old: u64| old.min(v)));
+            }
+        }
+        if cur == root || !cur.pop() {
+            break;
+        }
+    }
+    best
+}
+
+#[cfg(unix)]
+fn rlimit_max_memory() -> u64 {
+    let mut best = 0u64;
+    for resource in [libc::RLIMIT_AS, libc::RLIMIT_DATA] {
+        let mut rl: libc::rlimit = unsafe { std::mem::zeroed() };
+        if unsafe { libc::getrlimit(resource, &mut rl) } == 0 && rl.rlim_cur != libc::RLIM_INFINITY
+        {
+            let v = rl.rlim_cur as u64;
+            if best == 0 || v < best {
+                best = v;
+            }
+        }
+    }
+    best
+}
+
+#[cfg(not(unix))]
+fn rlimit_max_memory() -> u64 {
+    0
+}
+
 /// `process.constrainedMemory()` - libuv's uv_get_constrained_memory:
-/// cgroup v2 `memory.max`, then v1 `memory/memory.limit_in_bytes`;
-/// returns `(uint64_t)-1` when no constraint is readable. Node passes the
+/// cgroup v2 `memory.max`/`memory.high`, then v1
+/// `memory/memory.limit_in_bytes`, combined with RLIMIT_AS/RLIMIT_DATA.
+/// Returns `(uint64_t)-1` when no constraint is readable. Node passes the
 /// sentinel through as a number (verified on Node 24), so we return it
 /// verbatim - the solver treats any truthy value as constrained.
+///
+/// The cgroup constraint applies to the process' own cgroup and its ancestors,
+/// not the cgroup root. systemd scopes, containers and systemd-run memory
+/// limits otherwise look unconstrained on cgroup-v2 hosts.
 pub fn constrained_memory() -> u64 {
-    for path in [
-        "/sys/fs/cgroup/memory.max",
-        "/sys/fs/cgroup/memory/memory.limit_in_bytes",
-    ] {
-        if let Ok(buf) = std::fs::read_to_string(path) {
-            let t = buf.trim();
-            // strtoull semantics: unparseable text ("max") -> 0 which JS
-            // treats as unconstrained; keep the first parseable value
-            if let Ok(v) = t.parse::<u64>() {
-                if v > 0 {
-                    return v;
+    let mut cgroup_limit = 0;
+    if let Ok(cgroups) = std::fs::read_to_string("/proc/self/cgroup") {
+        for line in cgroups.lines() {
+            if let Some(path) = line.strip_prefix("0::") {
+                let max = cgroup_nested_limit("/sys/fs/cgroup", "memory.max", path);
+                let high = cgroup_nested_limit("/sys/fs/cgroup", "memory.high", path);
+                cgroup_limit = match (max, high) {
+                    (Some(a), Some(b)) => a.min(b),
+                    (Some(a), None) => a,
+                    (None, Some(b)) => b,
+                    (None, None) => 0,
+                };
+                break;
+            }
+        }
+        if cgroup_limit == 0 {
+            for line in cgroups.lines() {
+                let mut parts = line.splitn(3, ':');
+                let Some(_hierarchy) = parts.next() else {
+                    continue;
+                };
+                let Some(controllers) = parts.next() else {
+                    continue;
+                };
+                let Some(path) = parts.next() else {
+                    continue;
+                };
+                if controllers.split(',').any(|c| c == "memory") {
+                    if let Some(v) =
+                        cgroup_nested_limit("/sys/fs/cgroup/memory", "memory.limit_in_bytes", path)
+                    {
+                        cgroup_limit = v;
+                        break;
+                    }
                 }
             }
         }
     }
-    u64::MAX
+    let rlimit_limit = rlimit_max_memory();
+    match (cgroup_limit, rlimit_limit) {
+        (0, 0) => u64::MAX,
+        (c, 0) => c,
+        (0, r) => r,
+        (c, r) => c.min(r),
+    }
 }
 
 /// `os.cpus().length`.
@@ -161,5 +244,37 @@ pub fn path_sep() -> char {
         '\\'
     } else {
         '/'
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cgroup_nested_limit_uses_minimum_ancestor_limit() {
+        let root = std::env::temp_dir().join(format!("parpar-cgroup-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("parent/child")).unwrap();
+        std::fs::write(root.join("memory.max"), "max\n").unwrap();
+        std::fs::write(root.join("parent/memory.max"), "4294967296\n").unwrap();
+        std::fs::write(root.join("parent/child/memory.max"), "max\n").unwrap();
+        assert_eq!(
+            cgroup_nested_limit(root.to_str().unwrap(), "memory.max", "/parent/child"),
+            Some(4294967296)
+        );
+        std::fs::write(root.join("parent/child/memory.max"), "2147483648\n").unwrap();
+        assert_eq!(
+            cgroup_nested_limit(root.to_str().unwrap(), "memory.max", "/parent/child"),
+            Some(2147483648)
+        );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn cgroup_unlimited_sentinels_are_not_limits() {
+        assert_eq!(parse_cgroup_memory_limit("max"), None);
+        assert_eq!(parse_cgroup_memory_limit("9223372036854771712"), None);
+        assert_eq!(parse_cgroup_memory_limit("18446744073709551615"), None);
     }
 }
