@@ -129,6 +129,10 @@ fn run_create(args: &CompatArgs) -> ExitCode {
         pargv.push("-t".into());
         pargv.push(format!("{}", t));
     }
+    if args.memory_mb > 0 {
+        pargv.push("-m".into());
+        pargv.push(format!("{}M", args.memory_mb));
+    }
     if args.noise <= Noise::Quiet {
         pargv.push("-q".into());
         pargv.push("--progress".into());

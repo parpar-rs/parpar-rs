@@ -159,6 +159,30 @@ fn cli_large_slice_adaptive_single_pass() {
         explicit.contains("Input pass(es)    : 2"),
         "explicit read size should disable adaptation: {explicit}"
     );
+
+    let par2_bin = PathBuf::from(env!("CARGO_BIN_EXE_par2"));
+    let mut compat_args = vec!["c", "-b8", "-r25", "-m50", "-t4", "tc.par2"];
+    compat_args.extend_from_slice(&names);
+    let compat_out = std::process::Command::new(&par2_bin)
+        .args(&compat_args)
+        .current_dir(&dir)
+        .output()
+        .unwrap();
+    assert!(
+        compat_out.status.success(),
+        "compat generation failed: {}",
+        String::from_utf8_lossy(&compat_out.stderr)
+    );
+    let compat = String::from_utf8_lossy(&compat_out.stderr);
+    assert!(
+        compat.contains("Input pass(es)    : 1"),
+        "compat adaptive run did not select one input pass: {compat}"
+    );
+    assert_eq!(
+        input_batch(&compat),
+        expected_batch,
+        "compat memory limit was not applied to adaptive batching: {compat}"
+    );
 }
 
 /// num_threads changes scheduling, never bytes: 1 vs 8 workers must
