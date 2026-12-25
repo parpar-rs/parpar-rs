@@ -1766,14 +1766,22 @@ impl Worker {
             // this is what makes controller-driven next-round input prefetch
             // useful at all: under round-by-round stealing, round r+1 almost
             // always lands on a different worker from round r. Use the
-            // reference shape on aarch64; x86 keeps atomic stealing because
-            // its tile-major output tasks are much smaller and more numerous.
-            // PARPAR_STATIC_ROUNDS=0 remains the scheduling A/B escape hatch.
+            // reference shape on non-Apple aarch64; Apple and x86 keep atomic
+            // stealing because preemption costs more there than the lost
+            // next-round prefetch locality. PARPAR_STATIC_ROUNDS=0 remains
+            // the scheduling A/B escape hatch.
             static STATIC_ROUNDS: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
             let static_rounds = *STATIC_ROUNDS.get_or_init(|| {
                 std::env::var("PARPAR_STATIC_ROUNDS")
                     .map(|v| v != "0")
-                    .unwrap_or(cfg!(target_arch = "aarch64"))
+                    // Apple core heterogeneity and feed-thread preemption make
+                    // the flush finish time the slowest static partition. The
+                    // atomic round cursor recovered a consistent double-digit
+                    // create win on M3/M4; other aarch64 cores keep the
+                    // reference-style contiguous rounds.
+                    .unwrap_or(
+                        cfg!(target_arch = "aarch64") && !crate::is_apple_arm(),
+                    )
             });
             let shared_tasks = ShareCell::new(tasks);
             let st = &shared_tasks;

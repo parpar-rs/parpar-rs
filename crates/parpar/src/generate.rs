@@ -1133,7 +1133,28 @@ impl<C: GfCtx> Par2Gen<C> {
                 // staging and preparation penalty observed at batch64+.
                 pbs *= 2.0;
             }
-            if input_slices > 0.0 {
+            let mut keep_kernel_width = false;
+            if cfg!(target_arch = "aarch64") && gf_info.id == 29 && parpar_gf16::is_apple_arm() {
+                // Apple SHA3/CLMUL scales well to wide fused batches, but a
+                // serial single-file MD5 feed cannot fill them without paying
+                // pipeline latency. Scale the default with independent input
+                // hash chains: one or two files keep the reference-sized
+                // batch, medium fan-in uses 32, and highly parallel inputs
+                // use 64 to halve output sweep traffic.
+                let chains = files.iter().filter(|f| f.size > 0).count();
+                keep_kernel_width = true;
+                pbs = if chains >= 8 {
+                    64.0
+                } else if chains >= 3 {
+                    32.0
+                } else {
+                    16.0
+                };
+            }
+            // Even redistribution does not reduce the number of flushes, but
+            // rounding fused work down to odd sizes (for example 63) splits
+            // the kernel pass and costs far more than the tail it avoids.
+            if input_slices > 0.0 && !keep_kernel_width {
                 let batches = (input_slices / pbs).ceil();
                 pbs = (input_slices / batches).ceil();
             }
