@@ -152,6 +152,41 @@ pub fn inhash_method_name() -> &'static str {
     "Scalar+Generic"
 }
 
+/// Scan-time single-lane MD5 + CRC32 method name. This differs from the
+/// input hasher on x86: verification hashes one MD5 chain per slice, so it
+/// cannot use the SSE2-style two-lane kernel when BMI1 is unavailable.
+pub fn scanhash_method_name() -> &'static str {
+    #[cfg(target_arch = "x86_64")]
+    {
+        let md5 = if std::arch::is_x86_feature_detected!("bmi1") {
+            "BMI1"
+        } else {
+            "Scalar"
+        };
+        let crc = if crc32::clmul::available() {
+            "PCLMUL"
+        } else {
+            "Generic"
+        };
+        return match (md5, crc) {
+            ("BMI1", "PCLMUL") => "BMI1+PCLMUL",
+            ("BMI1", _) => "BMI1+Generic",
+            (_, "PCLMUL") => "Scalar+PCLMUL",
+            _ => "Scalar+Generic",
+        };
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        return if crc32::arm_crc_available() {
+            "Scalar+ARMCRC"
+        } else {
+            "Scalar+Generic"
+        };
+    }
+    #[allow(unreachable_code)]
+    "Scalar+Generic"
+}
+
 /// Recovery-output hasher (MD5Multi) method name.
 pub fn outhash_method_name() -> &'static str {
     #[cfg(target_arch = "x86_64")]

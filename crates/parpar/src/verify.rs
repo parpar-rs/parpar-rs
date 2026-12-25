@@ -46,10 +46,26 @@ pub struct FileVerification {
     pub file_id: [u8; 16],
     pub name: String,
     pub status: FileStatus,
+    /// A file exists at the recovery-set target path (regardless of whether
+    /// its content matched).
+    pub target_exists: bool,
     /// One entry per slice, in slice order.
     pub slices: Vec<SliceLocation>,
     /// Global slice offset of this file's first slice in the recovery set.
     pub first_slice: u64,
+}
+
+impl FileVerification {
+    pub fn missing_count(&self) -> usize {
+        self.slices
+            .iter()
+            .filter(|s| s.state == SliceState::Missing)
+            .count()
+    }
+
+    pub fn found_count(&self) -> usize {
+        self.slices.len().saturating_sub(self.missing_count())
+    }
 }
 
 #[derive(Debug)]
@@ -123,6 +139,7 @@ fn verify_jobs_aligned(
     jobs: &[AlignedJob],
     set: &Par2Set,
     max_workers: Option<usize>,
+    progress: Option<&(dyn Fn(u64) + Sync)>,
 ) -> Vec<([u8; 16], PathBuf, Option<AlignedVerify>)> {
     use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 
@@ -151,7 +168,9 @@ fn verify_jobs_aligned(
         let empty = Vec::new();
         let ifsc = set.ifsc.get(&job.id).map(|e| &e.entries).unwrap_or(&empty);
         let n_slices = ifsc.len() as u64;
-        let on_disk = std::fs::metadata(&job.path).map(|m| m.len()).unwrap_or(u64::MAX);
+        let on_disk = std::fs::metadata(&job.path)
+            .map(|m| m.len())
+            .unwrap_or(u64::MAX);
         // slice_size 0 is possible in a malformed set and would divide by
         // zero below; such files fall back to the scan path
         if on_disk != desc.size || set.slice_size == 0 {
@@ -202,6 +221,8 @@ fn verify_jobs_aligned(
                 // amortizes the syscall cost of the chunked queue
                 let mut cache: Option<(PathBuf, std::fs::File)> = None;
                 let mut buf: Vec<u8> = Vec::new();
+                const PROGRESS_BATCH: u64 = 1 << 20;
+                let mut pending_progress = 0u64;
                 loop {
                     let u = next.fetch_add(1, Ordering::Relaxed) as u64;
                     if u >= *units_total {
@@ -221,7 +242,9 @@ fn verify_jobs_aligned(
                         }
                     }
                     let (job_idx, units_before) = dense[lo];
-                    let Some(st) = states[job_idx].as_ref() else { continue };
+                    let Some(st) = states[job_idx].as_ref() else {
+                        continue;
+                    };
                     if st.io_error.load(Ordering::Relaxed) != 0 {
                         continue;
                     }
@@ -260,7 +283,12 @@ fn verify_jobs_aligned(
                         continue;
                     }
                     let empty = Vec::new();
-                    let ifsc = set.ifsc.get(&jobs[job_idx].id).map(|e| &e.entries).unwrap_or(&empty);
+                    let ifsc = set
+                        .ifsc
+                        .get(&jobs[job_idx].id)
+                        .map(|e| &e.entries)
+                        .unwrap_or(&empty);
+                    let mut processed_bytes = 0u64;
                     for idx in first..last {
                         let off = (idx * set.slice_size).saturating_sub(start_byte) as usize;
                         let slice_off = idx * set.slice_size;
@@ -288,8 +316,23 @@ fn verify_jobs_aligned(
                         }
                         let got_md5 = h.finish();
                         let got_crc = crate::scan::crc32_zero_padded(data, set.slice_size as usize);
+                        processed_bytes += avail as u64;
                         let ok = got_md5 == want_md5 && got_crc == want_crc;
                         st.per_slice[idx as usize].store(if ok { 1 } else { 2 }, Ordering::Relaxed);
+                    }
+                    if processed_bytes > 0 {
+                        pending_progress += processed_bytes;
+                        if pending_progress >= PROGRESS_BATCH {
+                            if let Some(cb) = progress {
+                                cb(pending_progress);
+                            }
+                            pending_progress = 0;
+                        }
+                    }
+                }
+                if pending_progress > 0 {
+                    if let Some(cb) = progress {
+                        cb(pending_progress);
                     }
                 }
             });
@@ -316,6 +359,17 @@ fn verify_jobs_aligned(
         .collect()
 }
 
+/// Progress notifications emitted by `verify_set_with_progress`. Byte
+/// counts are units of input-file coverage. Verification can make two real
+/// passes over a damaged file - fast aligned verification followed by the
+/// sliding search - so `Start` is emitted again when the second pass begins:
+/// the amount of sliding-scan work is only known after aligned verification.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerifyProgress {
+    Start { total_bytes: u64 },
+    Bytes(u64),
+}
+
 /// Scan everything and build the verification result. `scan_extra` files
 /// are additional paths to search for displaced blocks (par2cmdline scans
 /// all files in the directory; callers pass the directory listing here).
@@ -329,6 +383,18 @@ pub fn verify_set(
     base_dir: &Path,
     scan_extra: &[PathBuf],
     max_workers: Option<usize>,
+) -> std::io::Result<VerificationResult> {
+    verify_set_with_progress(set, base_dir, scan_extra, max_workers, None)
+}
+
+/// Progress-reporting form of `verify_set`. The callback is shared across
+/// worker threads, so it must be synchronization-safe.
+pub fn verify_set_with_progress(
+    set: &Par2Set,
+    base_dir: &Path,
+    scan_extra: &[PathBuf],
+    max_workers: Option<usize>,
+    progress: Option<&(dyn Fn(VerifyProgress) + Sync)>,
 ) -> std::io::Result<VerificationResult> {
     let timing = std::env::var("PAR2_TIME").is_ok();
     let t0 = std::time::Instant::now();
@@ -367,10 +433,40 @@ pub fn verify_set(
         }
     }
 
+    let report_bytes = |n: u64| {
+        if let Some(cb) = progress {
+            cb(VerifyProgress::Bytes(n));
+        }
+    };
+    let byte_progress: Option<&(dyn Fn(u64) + Sync)> = if progress.is_some() {
+        Some(&report_bytes)
+    } else {
+        None
+    };
+    let source_total: u64 = aligned_jobs
+        .iter()
+        .map(|job| {
+            let desc = &set.files[&job.id];
+            let on_disk = std::fs::metadata(&job.path)
+                .map(|m| m.len())
+                .unwrap_or(u64::MAX);
+            if on_disk == desc.size && set.slice_size != 0 {
+                desc.size
+            } else {
+                0
+            }
+        })
+        .sum();
+    if let Some(cb) = progress {
+        cb(VerifyProgress::Start {
+            total_bytes: source_total,
+        });
+    }
+
     let mut assigned: HashMap<([u8; 16], u32), SliceLocation> = HashMap::new();
     let mut needs_scan: Vec<PathBuf> = Vec::new();
     let aligned_results: Vec<([u8; 16], PathBuf, Option<AlignedVerify>)> =
-        verify_jobs_aligned(&aligned_jobs, set, max_workers);
+        verify_jobs_aligned(&aligned_jobs, set, max_workers, byte_progress);
 
     // slices verified in the aligned pass plus per-file scan skip ranges.
     // fully-verified files are tracked explicitly: they alone may be
@@ -455,6 +551,18 @@ pub fn verify_set(
     // files scanning matters most for
     scan_targets.retain(|p| !fully_verified.iter().any(|fv| paths_equal(fv, p)));
 
+    let scan_total: u64 = scan_targets
+        .iter()
+        .map(|path| std::fs::metadata(path).map(|m| m.len()).unwrap_or(0))
+        .sum();
+    if scan_total > 0 {
+        if let Some(cb) = progress {
+            cb(VerifyProgress::Start {
+                total_bytes: scan_total,
+            });
+        }
+    }
+
     // flat work-queue scan scheduling: all files are cut into segments of
     // ~32MB and distributed over exactly ncores workers via an atomic
     // ticket. large foreign files no longer serialize on one thread, small
@@ -502,6 +610,7 @@ pub fn verify_set(
                 let index_ref = &index;
                 let out = &results[wi];
                 let scan_errors = &scan_errors;
+                let byte_progress = &byte_progress;
                 scope.spawn(move || loop {
                     let i = next.fetch_add(1, AOrd::Relaxed);
                     if i >= segments.len() {
@@ -510,7 +619,14 @@ pub fn verify_set(
                     let (fi, start, end) = segments[i];
                     let path = &scan_targets[fi];
                     let skip = scan_skip.get(path).cloned().unwrap_or_default();
-                    match crate::scan::scan_file_segment(path, index_ref, skip, start, end) {
+                    match crate::scan::scan_file_segment_progress(
+                        path,
+                        index_ref,
+                        skip,
+                        start,
+                        end,
+                        *byte_progress,
+                    ) {
                         Ok(o) => {
                             out.lock().unwrap().push((fi, o.found));
                         }
@@ -617,6 +733,7 @@ pub fn verify_set(
             file_id: *id,
             name: desc.display_name(),
             status,
+            target_exists: file_locations.contains_key(id),
             slices,
             first_slice: *first_slice.get(id).unwrap_or(&0),
         });
