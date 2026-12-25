@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>parpar-rs benchmarks</title>
+  <meta name="description" content="Automated parpar-rs benchmark results">
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="../assets/style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <main class="page">
+    <nav class="breadcrumb" aria-label="Breadcrumb">
+      <a href="../">parpar-rs</a>
+      <span aria-hidden="true">/</span>
+      <span>benchmarks</span>
+      <a class="breadcrumb-repo" href="__REPOSITORY_URL__">GitHub</a>
+    </nav>
+
+    <header class="page-header">
+      <h1>Benchmarks</h1>
+      <p>Median-of-3 measurements from the CI benchmark matrix. Times are in seconds; lower is better.</p>
+      <p class="muted" id="run-meta">Loading benchmark data…</p>
+    </header>
+
+    <noscript><p class="panel">JavaScript is required to render the benchmark charts. The underlying JSON data is in <a href="data/latest.json">latest.json</a>.</p></noscript>
+
+    <section class="panel" aria-labelledby="comparison-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="comparison-title">Implementation comparison</h2>
+          <p>parpar-rs, upstream ParPar and par2cmdline-turbo on the same runners.</p>
+        </div>
+        <div class="controls">
+          <label>Operation
+            <select id="comparison-operation"></select>
+          </label>
+          <label>Metric
+            <select id="comparison-metric">
+              <option value="wall">wall time</option>
+              <option value="cpu">cpu time</option>
+            </select>
+          </label>
+        </div>
+      </div>
+      <div id="comparison-chart" class="chart"></div>
+      <div id="comparison-table" class="table-wrap"></div>
+    </section>
+
+    <section class="panel" aria-labelledby="kernel-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="kernel-title">GF16 kernel sweep</h2>
+          <p>Forced-method creation measurements. Unsupported kernels are omitted from the chart.</p>
+        </div>
+        <div class="controls">
+          <label>Runner
+            <select id="kernel-runner"></select>
+          </label>
+          <label>Operation
+            <select id="kernel-operation">
+              <option value="create-single">Create single-file</option>
+              <option value="create-multi">Create multi-file</option>
+            </select>
+          </label>
+          <label>Metric
+            <select id="kernel-metric">
+              <option value="wall">wall time</option>
+              <option value="cpu">cpu time</option>
+            </select>
+          </label>
+        </div>
+      </div>
+      <div id="kernel-chart" class="chart"></div>
+      <div id="kernel-unsupported"></div>
+    </section>
+
+    <section class="panel" aria-labelledby="history-title">
+      <div class="section-heading">
+        <div>
+          <h2 id="history-title">History</h2>
+          <p>Baseline results across recent benchmark runs.</p>
+        </div>
+        <div class="controls">
+          <label>Operation
+            <select id="history-operation"></select>
+          </label>
+          <label>Implementation
+            <select id="history-implementation"></select>
+          </label>
+          <label>Metric
+            <select id="history-metric">
+              <option value="wall">wall time</option>
+              <option value="cpu">cpu time</option>
+            </select>
+          </label>
+        </div>
+      </div>
+      <div id="history-chart" class="chart"></div>
+      <p class="muted" id="history-note"></p>
+    </section>
+
+    <section class="panel" aria-labelledby="runners-title">
+      <h2 id="runners-title">Runner details</h2>
+      <div id="runner-details"></div>
+    </section>
+  </main>
+</body>
+</html>

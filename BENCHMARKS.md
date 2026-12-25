@@ -758,6 +758,16 @@ in the `bench.py` job of the Test Rust workflow. Hosted runners are
 far noisier than the 5% rule above, so the job asserts nothing - it is
 for trending, not gating.
 
+After successful master runs, the bench-matrix workflow aggregates its
+artifacts with `scripts/build_bench_site.py` and publishes a static
+dashboard to
+[parpar-rs.github.io/parpar-rs/benchmarks/](https://parpar-rs.github.io/parpar-rs/benchmarks/).
+The generator parses the `RESULT|tag|label|wall|cpu` lines, writes
+`benchmarks/data/latest.json` plus a rolling 120-run baseline history,
+and overlays the dependency-free files from `site/` onto `gh-pages`;
+the APT repository tree is not part of the generated output and is left
+untouched.
+
 Windows note: the release binary crashes with `0xC000001D` (illegal
 `popcnt` in bundled mimalloc, upstream microsoft/mimalloc#1291) on
 CPUs without POPCNT - anything pre-2008 Intel / pre-Bulldozer AMD.
