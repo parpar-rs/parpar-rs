@@ -198,10 +198,8 @@ pub fn run(mut cfg: args::CliConfig) -> std::result::Result<(), String> {
     // an Auto IO profile inspects the devices backing the scanned inputs;
     // resolving here keeps every later cfg.ppo.io_profile read consistent
     {
-        let paths: Vec<&std::path::Path> = files
-            .iter()
-            .filter_map(|f| f.fs_path.as_deref())
-            .collect();
+        let paths: Vec<&std::path::Path> =
+            files.iter().filter_map(|f| f.fs_path.as_deref()).collect();
         cfg.ppo.io_profile = Some(cfg.ppo.io_profile.unwrap_or_default().resolve(&paths));
     }
 
