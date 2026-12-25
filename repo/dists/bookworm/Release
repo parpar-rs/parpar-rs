@@ -1,26 +1,26 @@
 Codename: bookworm
-Date: Fri, 25 Dec 2026 17:34:24 UTC
+Date: Fri, 25 Dec 2026 17:34:27 UTC
 Architectures: amd64 arm64
 Components: main
 Description: smeinecke/parpar-rs
 MD5Sum:
- 513348050b5f9c01b6e1cc88863bfa5b 988 main/binary-amd64/Packages
- cad327f89c9a619eb29288d1e72b94ed 597 main/binary-amd64/Packages.gz
+ 1c6bbb146c14d1b4d9163d36d85f4568 988 main/binary-amd64/Packages
+ 291dfe79568e219f81e5ad6f8fb01a86 594 main/binary-amd64/Packages.gz
  52bc3698e8ba65e73057cde2ccb04c84 69 main/binary-amd64/Release
- 8b6aaec0573d351f1ebabcfbfb1d99b1 988 main/binary-arm64/Packages
- 2afcc6b95390f40712e89e5c27451ac5 594 main/binary-arm64/Packages.gz
+ 1b7d8ca5ad4645260d5db946e5316a34 988 main/binary-arm64/Packages
+ b8b77ed83213784e77172c15cc6f192e 594 main/binary-arm64/Packages.gz
  04e7d9e7cf8b8fe2312ac72541b26e08 69 main/binary-arm64/Release
 SHA1:
- b2d7be6fb6287f1e0c3443cfc8516cdaea5169c7 988 main/binary-amd64/Packages
- 23fc5eed93fa59beb309d31ec6c887ca94dc757b 597 main/binary-amd64/Packages.gz
+ 3f32c4ccb35321c5c50bced89eab0ffbb6219ca2 988 main/binary-amd64/Packages
+ 53d219d5ef90843b5d9222c80d933b3aa6bc285f 594 main/binary-amd64/Packages.gz
  9950b6266205ceff430be868a7c2fc04457c1343 69 main/binary-amd64/Release
- cf88a066c9d4e79baa807dab8e64a0b204e07f47 988 main/binary-arm64/Packages
- 0cad9346cdd4b4ce4dc2fd13868fcf19aa8ac291 594 main/binary-arm64/Packages.gz
+ a49715f2421f5cf9295950e9e5838c152e30d80c 988 main/binary-arm64/Packages
+ 87aa775bbd8075d4901c585adb6863a9bdc3bdef 594 main/binary-arm64/Packages.gz
  7f75ce1dbb5d72c4523df61d0852dc42e4e61adb 69 main/binary-arm64/Release
 SHA256:
- 70f151c782efa283f06ac17224b92d4aad4a289537dfd383cc2691bc8d028736 988 main/binary-amd64/Packages
- 03dc699d3142483d868b32312beea10b39954af014fd718baf23fa2fea53baf4 597 main/binary-amd64/Packages.gz
+ f0ab9af25fdd47f01108d3efa8b424c9cba7a7e5ee5ceb14229cacce1fcf2cb8 988 main/binary-amd64/Packages
+ 758f1427c39ebc9ae8be33806059a785851b2867fdd18c10a0410e22a96155a8 594 main/binary-amd64/Packages.gz
  030b5eda237558a778441060c8d7a8364fa7f58da2b4233c360e896900d5aa87 69 main/binary-amd64/Release
- 0ada86c9c9f407cafb68bac296e7056d89e59f786ab834e4fa15b05d5a4aeff4 988 main/binary-arm64/Packages
- aa5d01e4ea37204fe0e56e7c56faec6c7708dea32ae88ff97e1d3cd198bce54d 594 main/binary-arm64/Packages.gz
+ 2fa3e0fd2ba9ea54dde4ec6fd230b5021a9ebba073c093c0668f3a703c596cd3 988 main/binary-arm64/Packages
+ 5a6b980d7e5df3f6006d6adc53630d82bdfb941ac123dd2070bf824e60045b08 594 main/binary-arm64/Packages.gz
  48bdb7e7b637f1744a9fe2e640f4bbe65dd432091afa954a4f9db52e00dc0337 69 main/binary-arm64/Release
