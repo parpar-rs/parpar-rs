@@ -8,10 +8,10 @@
 //! FileSeqReader keeps the shortest-hash-queue file preference and
 //! `requireChunk` read sizing.
 
+use parpar_gf16::A64;
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::ErrorKind;
-use parpar_gf16::A64;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -570,6 +570,51 @@ struct SeqInner {
     read_size: u64,
     max_bufs: usize,
     max_queue_per_file: AtomicU32,
+}
+
+/// Bounded-permission semaphore for input read positions. Worker pools in
+/// verify and repair fuse reading with hashing, so thread count alone
+/// cannot express "one sequential disk stream, parallel compute": the
+/// gate wraps just the open/seek/read region of each worker and caps how
+/// many input positions exist at once while every worker keeps hashing.
+pub struct IoGate {
+    state: Mutex<usize>,
+    cv: Condvar,
+    max: usize,
+}
+
+impl IoGate {
+    /// `max` simultaneously open input positions. Callers hold no gate at
+    /// all when IO concurrency is unrestricted.
+    pub fn new(max: usize) -> Self {
+        Self {
+            state: Mutex::new(0),
+            cv: Condvar::new(),
+            max,
+        }
+    }
+
+    pub fn acquire(&self) -> IoGatePermit<'_> {
+        let mut in_use = self.state.lock().unwrap();
+        while *in_use >= self.max {
+            in_use = self.cv.wait(in_use).unwrap();
+        }
+        *in_use += 1;
+        IoGatePermit { gate: self }
+    }
+}
+
+pub struct IoGatePermit<'a> {
+    gate: &'a IoGate,
+}
+
+impl Drop for IoGatePermit<'_> {
+    fn drop(&mut self) {
+        let mut in_use = self.gate.state.lock().unwrap();
+        *in_use = in_use.saturating_sub(1);
+        drop(in_use);
+        self.gate.cv.notify_one();
+    }
 }
 
 /// PARPAR_PERF pipeline stage timing: each counter accumulates nanoseconds

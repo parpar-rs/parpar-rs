@@ -156,16 +156,27 @@ pub fn repair_set(
     base_dir: &Path,
     max_workers: Option<usize>,
 ) -> Result<RepairReport, RepairError> {
-    repair_set_with_progress(set, verification, base_dir, max_workers, None)
+    repair_set_with_progress(
+        set,
+        verification,
+        base_dir,
+        max_workers,
+        crate::io_profile::IoProfile::Auto,
+        None,
+    )
 }
 
-/// Progress-reporting form of `repair_set`. Verification workers share the
+/// Progress-reporting form of `repair_set`. `io_profile` bounds input
+/// read positions: the hdd profile feeds reconstruction through a single
+/// sequential reader and serializes post-repair verification reads while
+/// GF compute and hashing stay parallel. Verification workers share the
 /// callback across threads, so it must be synchronization-safe.
 pub fn repair_set_with_progress(
     set: &Par2Set,
     verification: &VerificationResult,
     base_dir: &Path,
     max_workers: Option<usize>,
+    io_profile: crate::io_profile::IoProfile,
     progress: Option<&(dyn Fn(RepairProgress) + Sync)>,
 ) -> Result<RepairReport, RepairError> {
     let mut report = RepairReport::default();
@@ -185,6 +196,14 @@ pub fn repair_set_with_progress(
         Some(&report_bytes)
     } else {
         None
+    };
+    let io_gate_obj;
+    let io_gate = match io_profile.verify_io_workers() {
+        0 => None,
+        n => {
+            io_gate_obj = crate::readers::IoGate::new(n);
+            Some(&io_gate_obj)
+        }
     };
 
     // ---- phase 0: inversion inputs ----
@@ -404,15 +423,23 @@ pub fn repair_set_with_progress(
         let timing = std::env::var("PAR2_TIME").is_ok();
         let feed_start = std::time::Instant::now();
         let nfeeds = feeds.len();
-        let nreaders = max_workers
-            .unwrap_or_else(|| {
-                std::thread::available_parallelism()
-                    .map(|n| n.get())
-                    .unwrap_or(4)
-            })
-            .max(1)
-            .min(16)
-            .min(nfeeds.max(1));
+        let profile_readers = io_profile.verify_io_workers();
+        let nreaders = if profile_readers > 0 {
+            // rotational profile: one reader keeps feed order strictly
+            // sequential; the channel still decouples reads from the gf
+            // engine, so only the disk stream is serialized
+            profile_readers.min(nfeeds.max(1))
+        } else {
+            max_workers
+                .unwrap_or_else(|| {
+                    std::thread::available_parallelism()
+                        .map(|n| n.get())
+                        .unwrap_or(4)
+                })
+                .max(1)
+                .min(16)
+                .min(nfeeds.max(1))
+        };
         {
             use std::sync::atomic::{AtomicUsize, Ordering as AOrd};
             use std::sync::mpsc::sync_channel;
@@ -768,6 +795,7 @@ pub fn repair_set_with_progress(
                     slice_size as u64,
                     &ifsc.entries,
                     max_workers,
+                    io_gate,
                     byte_progress,
                 )?,
                 None => verify_file_hash(&target, desc.size, &desc.md5)?,
@@ -825,6 +853,7 @@ fn verify_file_slices_parallel(
     slice_size: u64,
     entries: &[([u8; 16], u32)],
     max_workers: Option<usize>,
+    io_gate: Option<&crate::readers::IoGate>,
     progress: Option<&(dyn Fn(u64) + Sync)>,
 ) -> std::io::Result<bool> {
     let n_slices = entries.len() as u64;
@@ -862,6 +891,7 @@ fn verify_file_slices_parallel(
                     // read the contiguous byte run covering these slices in one go
                     let start_byte = first * slice_size;
                     let end_byte = (last * slice_size).min(size);
+                    let _permit = io_gate.map(|g| g.acquire());
                     let mut f = match File::open(path) {
                         Ok(f) => f,
                         Err(_) => {
@@ -879,6 +909,7 @@ fn verify_file_slices_parallel(
                         failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         continue;
                     }
+                    drop(_permit);
                     let mut processed_bytes = 0u64;
                     for idx in first..last {
                         let off = (idx * slice_size - start_byte) as usize;

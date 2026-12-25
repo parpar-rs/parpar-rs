@@ -264,6 +264,10 @@ systems automatically use finer partial passes or the original upstream
 layout. `--io-profile=hdd` and `--io-profile=ssd` relax the automatic
 layout budget to half of effective/available memory to prefer fewer
 physical input passes, and apply storage-specific read queue defaults.
+The `par2` verify and repair commands accept the same option:
+`--io-profile=hdd` serializes input reads behind a single disk
+position while hashing and recovery computation stay parallel, so a
+rotational device sees one sequential read stream.
 An explicit `-m` opts into larger layouts (for example full-slice
 single-pass creation on a large host), while `--seq-read-size` preserves
 the upstream behavior exactly. The estimator includes solver, read-buffer

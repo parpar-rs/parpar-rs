@@ -193,7 +193,15 @@ fn aligned_progress_covers_input_bytes_exactly() {
     let set = fx.load();
     let events = std::sync::Mutex::new(Vec::new());
     let cb = |ev: VerifyProgress| events.lock().unwrap().push(ev);
-    let v = verify_set_with_progress(&set, &fx.dir, &[], None, Some(&cb)).unwrap();
+    let v = verify_set_with_progress(
+        &set,
+        &fx.dir,
+        &[],
+        None,
+        parpar::io_profile::IoProfile::Auto,
+        Some(&cb),
+    )
+    .unwrap();
     assert!(!v.repair_needed());
 
     let events = events.into_inner().unwrap();
@@ -336,7 +344,15 @@ fn damaged_verify_reports_aligned_and_scan_phase_totals_exactly() {
     let set = fx.load();
     let events = std::sync::Mutex::new(Vec::new());
     let cb = |ev: VerifyProgress| events.lock().unwrap().push(ev);
-    let v = verify_set_with_progress(&set, &fx.dir, &[], None, Some(&cb)).unwrap();
+    let v = verify_set_with_progress(
+        &set,
+        &fx.dir,
+        &[],
+        None,
+        parpar::io_profile::IoProfile::Auto,
+        Some(&cb),
+    )
+    .unwrap();
     assert_eq!(v.missing_slices, 1);
 
     let events = events.into_inner().unwrap();
@@ -374,7 +390,15 @@ fn reconstruction_repair_reports_input_and_verify_progress() {
 
     let events = std::sync::Mutex::new(Vec::new());
     let cb = |ev: RepairProgress| events.lock().unwrap().push(ev);
-    repair_set_with_progress(&set, &v, &fx.dir, None, Some(&cb)).unwrap();
+    repair_set_with_progress(
+        &set,
+        &v,
+        &fx.dir,
+        None,
+        parpar::io_profile::IoProfile::Auto,
+        Some(&cb),
+    )
+    .unwrap();
     fx.assert_restored();
 
     let events = events.into_inner().unwrap();
@@ -416,7 +440,15 @@ fn renamed_file_copy_only_repair_reports_progress() {
 
     let events = std::sync::Mutex::new(Vec::new());
     let cb = |ev: RepairProgress| events.lock().unwrap().push(ev);
-    repair_set_with_progress(&set, &v, &fx.dir, None, Some(&cb)).unwrap();
+    repair_set_with_progress(
+        &set,
+        &v,
+        &fx.dir,
+        None,
+        parpar::io_profile::IoProfile::Auto,
+        Some(&cb),
+    )
+    .unwrap();
     assert_eq!(std::fs::read(fx.dir.join("r.bin")).unwrap(), original);
 
     let events = events.into_inner().unwrap();
@@ -506,5 +538,58 @@ fn damage_spread_across_many_units() {
     assert_eq!(idx_state(st, SliceState::Missing), targets.to_vec());
     assert_eq!(v.missing_slices as usize, targets.len());
     fx.repair(&v);
+    fx.assert_restored();
+}
+
+#[test]
+fn hdd_profile_gated_io_verifies_and_repairs() {
+    // IoProfile::Hdd routes every input read through the single-position
+    // IO gate and collapses the repair feed to one reader. Corruption must
+    // exercise all of it: aligned units, the scan fallback for displaced
+    // content, reconstruction feed and the gated post-repair verify.
+    let fx = Fixture::build(
+        "hddgate",
+        &[
+            ("h1.bin", 20 * 4096, 91),
+            ("h2.bin", 15 * 4096 + 700, 92),
+            ("h3.bin", 12 * 4096, 93),
+        ],
+        16.0,
+    );
+    // aligned-path damage on two files
+    fx.overwrite("h1.bin", 3 * 4096, &[0xabu8; 4096]);
+    fx.overwrite("h3.bin", 7 * 4096 + 64, &[0xcdu8; 512]);
+    // scan-path damage: correct slice-2 content parked at a wrong offset,
+    // original position destroyed - verdict must be Displaced
+    let good = fx.slice_bytes("h2.bin", 2);
+    fx.overwrite("h2.bin", 11 * 4096, &good);
+    fx.overwrite("h2.bin", 2 * 4096, &vec![0u8; 4096]);
+
+    let set = fx.load();
+    let v = verify_set_with_progress(
+        &set,
+        &fx.dir,
+        &[],
+        None,
+        parpar::io_profile::IoProfile::Hdd,
+        None,
+    )
+    .unwrap();
+    assert!(v.repair_needed());
+    assert_eq!(
+        idx_state(fx.states(&v, "h2.bin"), SliceState::Displaced),
+        vec![2]
+    );
+
+    let set = fx.load();
+    repair_set_with_progress(
+        &set,
+        &v,
+        &fx.dir,
+        None,
+        parpar::io_profile::IoProfile::Hdd,
+        None,
+    )
+    .unwrap();
     fx.assert_restored();
 }

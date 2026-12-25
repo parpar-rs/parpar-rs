@@ -47,6 +47,17 @@ impl IoProfile {
         self.effective() == Self::Balanced
     }
 
+    /// Open input positions allowed at once during verification and repair.
+    /// Rotational storage wants a single sequential read stream while
+    /// hashing and GF compute stay parallel; 0 keeps the fused
+    /// reader-hasher workers where every worker owns a read position.
+    pub fn verify_io_workers(self) -> usize {
+        match self.effective() {
+            Self::Hdd => 1,
+            _ => 0,
+        }
+    }
+
     /// Automatic layout budget for this profile. The balanced policy keeps
     /// the existing 1/8-of-RAM ceiling; concrete storage profiles may use up
     /// to half of RAM when that avoids another physical input pass.

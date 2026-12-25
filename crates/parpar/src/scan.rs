@@ -281,12 +281,14 @@ pub fn scan_file_segment(
     pos_start: u64,
     pos_end: u64,
 ) -> std::io::Result<ScanOutcome> {
-    scan_file_segment_progress(path, index, skip, pos_start, pos_end, None)
+    scan_file_segment_progress(path, index, skip, pos_start, pos_end, None, None)
 }
 
 /// Progress-reporting segment scan. The callback receives batched counts of
 /// scan positions owned by this segment; it runs on worker threads and must
-/// therefore be thread-safe.
+/// therefore be thread-safe. `io_gate` serializes buffer refills across
+/// workers: each refill's seek+read runs inside the gate while the rolling
+/// hash work between refills stays ungated and parallel.
 pub fn scan_file_segment_progress(
     path: &Path,
     index: &BlockIndex,
@@ -294,11 +296,12 @@ pub fn scan_file_segment_progress(
     pos_start: u64,
     pos_end: u64,
     progress: Option<&(dyn Fn(u64) + Sync)>,
+    io_gate: Option<&crate::readers::IoGate>,
 ) -> std::io::Result<ScanOutcome> {
     let mut file = File::open(path)?;
     let file_size = file.metadata()?.len();
     scan_reader_impl(
-        &mut file, file_size, index, skip, pos_start, pos_end, progress,
+        &mut file, file_size, index, skip, pos_start, pos_end, progress, io_gate,
     )
 }
 
@@ -363,7 +366,7 @@ pub fn scan_file_skipping(
 ) -> std::io::Result<ScanOutcome> {
     let mut file = File::open(path)?;
     let file_size = file.metadata()?.len();
-    scan_reader_impl(&mut file, file_size, index, skip, 0, file_size, None)
+    scan_reader_impl(&mut file, file_size, index, skip, 0, file_size, None, None)
 }
 
 /// Core scan over any readable+seekable source. `file_size` must be the
@@ -373,7 +376,7 @@ pub fn scan_reader(
     file_size: u64,
     index: &BlockIndex,
 ) -> std::io::Result<ScanOutcome> {
-    scan_reader_impl(file, file_size, index, Vec::new(), 0, file_size, None)
+    scan_reader_impl(file, file_size, index, Vec::new(), 0, file_size, None, None)
 }
 
 fn scan_reader_impl(
@@ -384,6 +387,7 @@ fn scan_reader_impl(
     pos_start: u64,
     pos_end: u64,
     progress: Option<&(dyn Fn(u64) + Sync)>,
+    io_gate: Option<&crate::readers::IoGate>,
 ) -> std::io::Result<ScanOutcome> {
     let slice_size = index.slice_size as usize;
     let windowtable = generate_window_table(index.slice_size);
@@ -404,6 +408,7 @@ fn scan_reader_impl(
         skip,
         pos_start,
         pos_end,
+        io_gate,
     };
     scanner.run(index, progress)
 }
@@ -425,6 +430,7 @@ struct Scanner<'a> {
     /// themselves never overlap between parallel workers.
     pos_start: u64,
     pos_end: u64,
+    io_gate: Option<&'a crate::readers::IoGate>,
 }
 
 impl<'a> Scanner<'a> {
@@ -470,6 +476,7 @@ impl<'a> Scanner<'a> {
         );
         if want > 0 {
             let at = self.buf_start + self.buf_len as u64;
+            let _permit = self.io_gate.map(|g| g.acquire());
             self.file.seek(SeekFrom::Start(at))?;
             // read_exact: a bare read() may legally return short on
             // regular files (signal interruption) and the scanner would
@@ -829,7 +836,7 @@ mod tests {
             let cb = |n: u64| {
                 total.fetch_add(n, Ordering::Relaxed);
             };
-            scan_file_segment_progress(&path, &index, skip, 100, 7000, Some(&cb)).unwrap();
+            scan_file_segment_progress(&path, &index, skip, 100, 7000, Some(&cb), None).unwrap();
             assert_eq!(
                 total.load(Ordering::Relaxed),
                 6900,
@@ -861,7 +868,8 @@ mod tests {
             total.fetch_add(n, Ordering::Relaxed);
         };
         let outcome =
-            scan_file_segment_progress(&path, &index, Vec::new(), 0, 1024, Some(&cb)).unwrap();
+            scan_file_segment_progress(&path, &index, Vec::new(), 0, 1024, Some(&cb), None)
+                .unwrap();
         assert_eq!(outcome.found.len(), 16);
         assert_eq!(total.load(Ordering::Relaxed), 1024);
         let _ = std::fs::remove_dir_all(&dir);

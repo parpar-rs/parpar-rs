@@ -209,7 +209,8 @@ Output Options:
 
 I/O Tuning Options:
 
-       --io-profile          Storage IO preset for archive creation. Choices:
+       --io-profile          Storage IO preset for archive creation, verify
+                             and repair. Choices:
                                  auto: currently equivalent to `balanced`
                                  balanced: current adaptive behavior
                                  hdd: prefer fewer input passes and read streams
