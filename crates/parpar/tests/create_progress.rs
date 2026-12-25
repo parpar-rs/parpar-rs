@@ -114,8 +114,8 @@ fn chunked_first_pass_accounts_for_whole_input_slices() {
     let fx = Fixture::build("chunked-events");
     let (events, _) = run_events(&fx.dir, 65536.0, |opts| {
         opts.recovery_slices = recovery_slices(3.0);
-        opts.memory_limit = Some(65536.0);
-        opts.min_chunk_size = 1024.0;
+        opts.memory_limit = Some(131072.0);
+        opts.min_chunk_size = 4096.0;
     });
 
     let mut in_first_chunk_pass = false;
