@@ -7,14 +7,19 @@
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 use parpar::cli_compat::{
     effective_basepath, op_from_argv0, parse, CompatArgs, Noise, Operation, ParseOutcome,
     RecoveryScheme,
 };
 use parpar::packets;
-use parpar::repair::{repair_set, RepairError};
-use parpar::verify::{verify_set, FileStatus, VerificationResult};
+use parpar::repair::{repair_set_with_progress, RepairError, RepairProgress};
+use parpar::verify::{
+    verify_set_with_progress, FileStatus, FileVerification, VerificationResult, VerifyProgress,
+};
 
 // par2cmdline exit codes (libpar2.h Result enum)
 const E_REPAIR_POSSIBLE: u8 = 1;
@@ -82,6 +87,113 @@ fn run(args: CompatArgs) -> ExitCode {
         Operation::Create => run_create(&args),
         Operation::Verify => run_verify(&args, false),
         Operation::Repair => run_verify(&args, true),
+    }
+}
+
+// ---------------- progress display ----------------
+
+/// Thread-safe par2cmdline-style single-line progress meter. Scan workers
+/// only add byte counts; throttling and stdout serialization live here so
+/// the hot scan loop never locks unless a visible update is due.
+struct CliProgress {
+    enabled: bool,
+    label: Mutex<String>,
+    total: AtomicU64,
+    current: AtomicU64,
+    last_fraction: AtomicU32,
+    last_print_ns: AtomicU64,
+    start: Instant,
+    output: Mutex<()>,
+}
+
+impl CliProgress {
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            label: Mutex::new(String::new()),
+            total: AtomicU64::new(0),
+            current: AtomicU64::new(0),
+            last_fraction: AtomicU32::new(u32::MAX),
+            last_print_ns: AtomicU64::new(0),
+            start: Instant::now(),
+            output: Mutex::new(()),
+        }
+    }
+
+    fn start_phase(&self, label: &str, total: u64) {
+        self.current.store(0, Ordering::Relaxed);
+        self.total.store(total, Ordering::Relaxed);
+        self.last_fraction.store(u32::MAX, Ordering::Relaxed);
+        self.last_print_ns.store(
+            self.start.elapsed().as_nanos().min(u64::MAX as u128) as u64,
+            Ordering::Relaxed,
+        );
+        *self.label.lock().unwrap() = label.to_string();
+        self.print(true);
+    }
+
+    fn add(&self, n: u64) {
+        self.current.fetch_add(n, Ordering::Relaxed);
+        self.print(false);
+    }
+
+    fn finish(&self) {
+        self.print(true);
+    }
+
+    fn fraction(&self) -> Option<u32> {
+        let total = self.total.load(Ordering::Relaxed);
+        if total == 0 {
+            return None;
+        }
+        let current = self.current.load(Ordering::Relaxed).min(total);
+        let frac = ((current as u128 * 1000) / total as u128).min(1000) as u32;
+        Some(frac)
+    }
+
+    fn print(&self, force: bool) {
+        if !self.enabled {
+            return;
+        }
+        let Some(frac) = self.fraction() else { return };
+        if self.last_fraction.load(Ordering::Relaxed) == frac {
+            return;
+        }
+        let now = self.start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        let last = self.last_print_ns.load(Ordering::Relaxed);
+        if !force && frac < 1000 && now.saturating_sub(last) < 50_000_000 {
+            return;
+        }
+        let _guard = self.output.lock().unwrap();
+        // Re-check under the output lock: several workers can pass the time
+        // test together at a phase boundary.
+        let Some(frac) = self.fraction() else { return };
+        if self.last_fraction.load(Ordering::Relaxed) == frac {
+            return;
+        }
+        let now = self.start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        let last = self.last_print_ns.load(Ordering::Relaxed);
+        if !force && frac < 1000 && now.saturating_sub(last) < 50_000_000 {
+            return;
+        }
+        let label = self.label.lock().unwrap().clone();
+        let mut out = std::io::stdout().lock();
+        use std::io::Write;
+        if out
+            .write_all(format!("{}{}.{}%\r", label, frac / 10, frac % 10).as_bytes())
+            .and_then(|_| out.flush())
+            .is_ok()
+        {
+            self.last_fraction.store(frac, Ordering::Relaxed);
+            self.last_print_ns.store(now, Ordering::Relaxed);
+        }
+    }
+
+    fn verify_event(&self, ev: VerifyProgress) {
+        match ev {
+            VerifyProgress::Start { total_bytes } => self.start_phase("Scanning: ", total_bytes),
+            VerifyProgress::Bytes(n) => self.add(n),
+        }
     }
 }
 
@@ -439,9 +551,44 @@ fn run_verify(args: &CompatArgs, repair: bool) -> ExitCode {
         eprintln!("Cannot open {}", args.parfilename);
         return ExitCode::from(E_FILE_IO_ERROR);
     }
+    let progress = Arc::new(CliProgress::new(!quiet));
+    let mut load_cb = {
+        let progress = Arc::clone(&progress);
+        move |ev| match ev {
+            packets::LoadProgress::FileStart { path, total_bytes } => {
+                if !silent {
+                    let name = path
+                        .file_name()
+                        .map(|n| n.to_string_lossy().into_owned())
+                        .unwrap_or_else(|| path.to_string_lossy().into_owned());
+                    println!("Loading \"{}\".", name);
+                }
+                progress.start_phase("Loading: ", total_bytes);
+            }
+            packets::LoadProgress::Bytes(n) => progress.add(n),
+            packets::LoadProgress::FileDone {
+                packets,
+                recovery_packets,
+                ..
+            } => {
+                progress.finish();
+                if !quiet {
+                    if packets > 0 {
+                        print!("Loaded {} new packets", packets);
+                        if recovery_packets > 0 {
+                            print!(" including {} recovery blocks", recovery_packets);
+                        }
+                        println!();
+                    } else {
+                        println!("No new packets found");
+                    }
+                }
+            }
+        }
+    };
     // repair validates recovery packet checksums so bitrotted slices are
     // excluded before inversion; verify-only skips that read
-    let set = match packets::load_set_opt(&set_files, repair) {
+    let set = match packets::load_set_opt_with_progress(&set_files, repair, Some(&mut load_cb)) {
         Ok(s) => s,
         Err(e) => {
             eprintln!("failed to load {}: {}", args.parfilename, e);
@@ -462,8 +609,50 @@ fn run_verify(args: &CompatArgs, repair: bool) -> ExitCode {
         }
     }
 
+    if !quiet {
+        let data_blocks: usize = set
+            .main_file_ids
+            .iter()
+            .filter_map(|id| set.ifsc.get(id))
+            .map(|ifsc| ifsc.entries.len())
+            .sum();
+        let data_size: u64 = set
+            .main_file_ids
+            .iter()
+            .filter_map(|id| set.files.get(id))
+            .map(|desc| desc.size)
+            .sum();
+        println!(
+            "\nThere are {} recoverable files and 0 other files.",
+            set.main_file_ids.len()
+        );
+        println!("The block size used was {} bytes.", set.slice_size);
+        println!("There are a total of {} data blocks.", data_blocks);
+        println!("The total size of the data files is {} bytes.", data_size);
+    }
+
+    if !quiet {
+        println!("\nVerifying source files:");
+        if args.noise >= Noise::Verbose {
+            println!(
+                "Data hash method: {}\nMD5/CRC32 method: {}",
+                parpar_hasher::inhash_method_name(),
+                parpar_hasher::scanhash_method_name()
+            );
+        }
+        println!();
+    }
+    let progress_cb = {
+        let progress = Arc::clone(&progress);
+        move |ev| progress.verify_event(ev)
+    };
     let max_workers = args.threads.map(|t| t as usize);
-    let verification = match verify_set(&set, &base_dir, &scan_extra, max_workers) {
+    let verify_progress: Option<&(dyn Fn(VerifyProgress) + Sync)> =
+        if quiet { None } else { Some(&progress_cb) };
+    let verification_result =
+        verify_set_with_progress(&set, &base_dir, &scan_extra, max_workers, verify_progress);
+    progress.finish();
+    let verification = match verification_result {
         Ok(v) => v,
         Err(e) => {
             eprintln!("scan failed: {}", e);
@@ -482,13 +671,19 @@ fn run_verify(args: &CompatArgs, repair: bool) -> ExitCode {
         }
     }
 
+    if !silent {
+        for fv in &verification.files {
+            print_target_status(fv);
+        }
+    }
+
     if !repair {
-        return report_verify(&verification, &set, quiet, silent, &set_files, args.purge);
+        return report_verify(&verification, &set, silent, &set_files, args.purge);
     }
 
     // repair
     if !verification.repair_needed() {
-        if !quiet {
+        if !silent {
             println!("All files are correct, repair is not required.");
         }
         if args.purge {
@@ -512,7 +707,42 @@ fn run_verify(args: &CompatArgs, repair: bool) -> ExitCode {
         }
         return ExitCode::SUCCESS;
     }
-    match repair_set(&set, verification, &base_dir, max_workers) {
+    let repair_cb = {
+        let progress = Arc::clone(&progress);
+        move |ev| match ev {
+            RepairProgress::StartProcessing {
+                total_bytes,
+                reconstructing,
+            } => {
+                if !silent {
+                    println!();
+                }
+                progress.start_phase(
+                    if reconstructing {
+                        "Repairing: "
+                    } else {
+                        "Processing: "
+                    },
+                    total_bytes,
+                );
+            }
+            RepairProgress::StartVerify { total_bytes } => {
+                progress.finish();
+                if !silent {
+                    println!("\nVerifying repaired files:\n");
+                }
+                progress.start_phase("Scanning: ", total_bytes);
+            }
+            RepairProgress::Bytes(n) => progress.add(n),
+        }
+    };
+    // Repair phase transitions also carry status output ("Verifying
+    // repaired files"), so this callback stays connected even when the
+    // byte meter itself is hidden in quiet mode.
+    let repair_result =
+        repair_set_with_progress(&set, verification, &base_dir, max_workers, Some(&repair_cb));
+    progress.finish();
+    match repair_result {
         Ok(report) => {
             if report.files_repaired.is_empty() && verification.missing_slices > 0 {
                 if !silent {
@@ -524,6 +754,8 @@ fn run_verify(args: &CompatArgs, repair: bool) -> ExitCode {
                 for f in &report.files_repaired {
                     println!("Repaired: {}", f);
                 }
+            }
+            if !silent {
                 println!(
                     "Repair complete: {} blocks reconstructed, {} blocks copied.",
                     report.blocks_reconstructed, report.blocks_copied
@@ -552,39 +784,33 @@ fn run_verify(args: &CompatArgs, repair: bool) -> ExitCode {
     }
 }
 
+fn print_target_status(fv: &FileVerification) {
+    if fv.status == FileStatus::Complete {
+        println!("Target: \"{}\" - found.", fv.name);
+    } else if !fv.target_exists {
+        println!("Target: \"{}\" - missing.", fv.name);
+    } else {
+        println!(
+            "Target: \"{}\" - damaged. Found {} of {} data blocks.",
+            fv.name,
+            fv.found_count(),
+            fv.slices.len()
+        );
+    }
+}
+
 /// Verify reporting with par2cmdline exit codes: 0 when correct, 1 when
 /// repairable damage exists, 2 when damage exceeds available recovery.
 fn report_verify(
     v: &VerificationResult,
     set: &packets::Par2Set,
-    quiet: bool,
     silent: bool,
     set_files: &[PathBuf],
     purge: bool,
 ) -> ExitCode {
-    let mut damaged = false;
-    for f in &v.files {
-        let label = match f.status {
-            FileStatus::Complete => "complete",
-            FileStatus::Repairable => {
-                damaged = true;
-                "misplaced"
-            }
-            FileStatus::Damaged => {
-                damaged = true;
-                "damaged"
-            }
-            FileStatus::Missing => {
-                damaged = true;
-                "missing"
-            }
-        };
-        if !quiet || f.status != FileStatus::Complete {
-            println!("{}: {}", f.name, label);
-        }
-    }
+    let damaged = v.files.iter().any(|f| f.status != FileStatus::Complete);
     if !damaged {
-        if !quiet {
+        if !silent {
             println!("All files are correct, repair is not required.");
         }
         if purge {

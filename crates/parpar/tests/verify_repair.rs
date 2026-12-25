@@ -14,8 +14,11 @@
 mod common;
 
 use parpar::packets::load_set;
-use parpar::repair::repair_set;
-use parpar::verify::{verify_set, FileStatus, SliceState, VerificationResult};
+use parpar::repair::{repair_set, repair_set_with_progress, RepairProgress};
+use parpar::verify::{
+    verify_set, verify_set_with_progress, FileStatus, SliceState, VerificationResult,
+    VerifyProgress,
+};
 use std::path::PathBuf;
 
 const SLICE: f64 = 4096.0;
@@ -181,6 +184,45 @@ fn intact_set_verifies_complete() {
 }
 
 #[test]
+fn aligned_progress_covers_input_bytes_exactly() {
+    let fx = Fixture::build(
+        "progress",
+        &[("p1.bin", 20 * 4096, 101), ("p2.bin", 7 * 4096 + 300, 102)],
+        4.0,
+    );
+    let set = fx.load();
+    let events = std::sync::Mutex::new(Vec::new());
+    let cb = |ev: VerifyProgress| events.lock().unwrap().push(ev);
+    let v = verify_set_with_progress(&set, &fx.dir, &[], None, Some(&cb)).unwrap();
+    assert!(!v.repair_needed());
+
+    let events = events.into_inner().unwrap();
+    let total = 20 * 4096 + 7 * 4096 + 300;
+    assert_eq!(
+        events.first(),
+        Some(&VerifyProgress::Start {
+            total_bytes: total as u64
+        })
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|ev| matches!(ev, VerifyProgress::Start { .. }))
+            .count(),
+        1,
+        "an intact set needs no sliding-scan phase: {events:?}"
+    );
+    let reported: u64 = events
+        .iter()
+        .map(|ev| match ev {
+            VerifyProgress::Bytes(n) => *n,
+            _ => 0,
+        })
+        .sum();
+    assert_eq!(reported, total as u64);
+}
+
+#[test]
 fn corrupt_middle_slice_pinpoints_exact_index() {
     // one file large enough to span several work units (chunk = 4 slices):
     // within-file parallelism is meaningless if damage detection cannot
@@ -285,6 +327,121 @@ fn displaced_content_is_found_and_used() {
     );
     fx.repair(&v);
     fx.assert_restored();
+}
+
+#[test]
+fn damaged_verify_reports_aligned_and_scan_phase_totals_exactly() {
+    let fx = Fixture::build("scanprog", &[("s.bin", 8 * 4096, 97)], 2.0);
+    fx.overwrite("s.bin", 2 * 4096, &[0xe7u8; 4096]);
+    let set = fx.load();
+    let events = std::sync::Mutex::new(Vec::new());
+    let cb = |ev: VerifyProgress| events.lock().unwrap().push(ev);
+    let v = verify_set_with_progress(&set, &fx.dir, &[], None, Some(&cb)).unwrap();
+    assert_eq!(v.missing_slices, 1);
+
+    let events = events.into_inner().unwrap();
+    let mut starts = events.iter().filter_map(|ev| match ev {
+        VerifyProgress::Start { total_bytes } => Some(*total_bytes),
+        _ => None,
+    });
+    let file_bytes = 8 * 4096;
+    // The scanner owns one position for every byte offset in the file,
+    // including the zero-padded tail window, so the scan total is file size.
+    let scan_positions = file_bytes;
+    assert_eq!(starts.next(), Some(file_bytes));
+    assert_eq!(starts.next(), Some(scan_positions));
+    assert_eq!(starts.next(), None);
+
+    let mut phase = 0usize;
+    let mut sums = [0u64; 2];
+    for ev in events {
+        match ev {
+            VerifyProgress::Start { .. } => phase += 1,
+            VerifyProgress::Bytes(n) => sums[phase - 1] += n,
+        }
+    }
+    assert_eq!(sums, [file_bytes, scan_positions]);
+}
+
+#[test]
+fn reconstruction_repair_reports_input_and_verify_progress() {
+    let fx = Fixture::build("reconprog", &[("x.bin", 8 * 4096, 95)], 2.0);
+    let original_len = fx.originals[0].1.len() as u64;
+    fx.overwrite("x.bin", 3 * 4096, &[0xf1u8; 4096]);
+    let set = fx.load();
+    let v = verify_set(&set, &fx.dir, &[], None).unwrap();
+    assert_eq!(v.missing_slices, 1);
+
+    let events = std::sync::Mutex::new(Vec::new());
+    let cb = |ev: RepairProgress| events.lock().unwrap().push(ev);
+    repair_set_with_progress(&set, &v, &fx.dir, None, Some(&cb)).unwrap();
+    fx.assert_restored();
+
+    let events = events.into_inner().unwrap();
+    let processing_total = 8 * 4096;
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        RepairProgress::StartProcessing {
+            total_bytes,
+            reconstructing: true,
+        } if *total_bytes == processing_total
+    )));
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        RepairProgress::StartVerify { total_bytes } if *total_bytes == original_len
+    )));
+    let reported: u64 = events
+        .iter()
+        .map(|ev| match ev {
+            RepairProgress::Bytes(n) => *n,
+            _ => 0,
+        })
+        .sum();
+    assert_eq!(reported, processing_total + original_len);
+}
+
+#[test]
+fn renamed_file_copy_only_repair_reports_progress() {
+    let fx = Fixture::build("renamed", &[("r.bin", 8 * 4096, 91)], 2.0);
+    let original = fx.originals[0].1.clone();
+    std::fs::rename(fx.dir.join("r.bin"), fx.dir.join("wrong.bin")).unwrap();
+
+    let set = fx.load();
+    let extras = vec![fx.dir.join("wrong.bin")];
+    let v = verify_set(&set, &fx.dir, &extras, None).unwrap();
+    let fv = v.files.iter().find(|f| f.name == "r.bin").unwrap();
+    assert_eq!(fv.status, FileStatus::Repairable);
+    assert_eq!(v.missing_slices, 0);
+    assert_eq!(v.displaced_slices, 8);
+
+    let events = std::sync::Mutex::new(Vec::new());
+    let cb = |ev: RepairProgress| events.lock().unwrap().push(ev);
+    repair_set_with_progress(&set, &v, &fx.dir, None, Some(&cb)).unwrap();
+    assert_eq!(std::fs::read(fx.dir.join("r.bin")).unwrap(), original);
+
+    let events = events.into_inner().unwrap();
+    assert!(events.iter().any(|ev| matches!(
+        ev,
+        RepairProgress::StartProcessing {
+            reconstructing: false,
+            ..
+        }
+    )));
+    assert!(events
+        .iter()
+        .any(|ev| matches!(ev, RepairProgress::StartVerify { .. })));
+    let reported: u64 = events
+        .iter()
+        .map(|ev| match ev {
+            RepairProgress::Bytes(n) => *n,
+            _ => 0,
+        })
+        .sum();
+    assert_eq!(
+        reported,
+        2 * original.len() as u64,
+        "copy input plus post-repair verification should each be fully reported"
+    );
 }
 
 #[test]

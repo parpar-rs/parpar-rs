@@ -119,6 +119,22 @@ pub struct Par2Set {
     pub inconsistent_files: Vec<String>,
 }
 
+/// Progress notifications while loading one or more `.par2` packet files.
+/// Loading is serial; byte events belong to the most recently started file.
+#[derive(Debug)]
+pub enum LoadProgress {
+    FileStart {
+        path: PathBuf,
+        total_bytes: u64,
+    },
+    Bytes(u64),
+    FileDone {
+        path: PathBuf,
+        packets: usize,
+        recovery_packets: usize,
+    },
+}
+
 #[derive(Debug)]
 pub enum ParseError {
     Io(std::io::Error),
@@ -189,10 +205,35 @@ pub fn scan_file(
     path: &Path,
     validate_recovery_md5: bool,
 ) -> Result<Vec<PacketHeader>, ParseError> {
+    scan_file_read_progress(path, validate_recovery_md5, None)
+}
+
+fn scan_file_read_progress(
+    path: &Path,
+    validate_recovery_md5: bool,
+    mut progress: Option<&mut dyn FnMut(u64)>,
+) -> Result<Vec<PacketHeader>, ParseError> {
     let mut file = File::open(path)?;
     let file_len = file.metadata()?.len();
     let mut data = Vec::new();
-    file.read_to_end(&mut data)?;
+    if progress.is_some() {
+        if file_len > 0 {
+            data.reserve(file_len.min(usize::MAX as u64) as usize);
+        }
+        let mut buf = vec![0u8; 1 << 20];
+        loop {
+            let n = file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            data.extend_from_slice(&buf[..n]);
+            if let Some(cb) = progress.as_mut() {
+                (**cb)(n as u64);
+            }
+        }
+    } else {
+        file.read_to_end(&mut data)?;
+    }
     Ok(scan_buffer(&data, file_len, validate_recovery_md5))
 }
 
@@ -456,12 +497,80 @@ pub fn load_set(paths: &[PathBuf]) -> Result<Par2Set, ParseError> {
 /// slices up front - feeding bitrotted recovery data into reconstruction
 /// produces garbage output, so repair operations should always validate.
 pub fn load_set_opt(paths: &[PathBuf], validate_recovery: bool) -> Result<Par2Set, ParseError> {
+    load_set_opt_with_progress(paths, validate_recovery, None)
+}
+
+/// Progress-reporting form of `load_set_opt`. Files are loaded serially in
+/// command-line order, so a plain mutable callback is sufficient.
+pub fn load_set_opt_with_progress(
+    paths: &[PathBuf],
+    validate_recovery: bool,
+    mut progress: Option<&mut dyn FnMut(LoadProgress)>,
+) -> Result<Par2Set, ParseError> {
     let mut set = Par2Set::default();
+    let mut seen_recovery_exponents = std::collections::HashSet::new();
     for path in paths {
-        let headers = scan_file(path, validate_recovery)?;
+        let total_bytes = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        if let Some(cb) = progress.as_mut() {
+            (**cb)(LoadProgress::FileStart {
+                path: path.clone(),
+                total_bytes,
+            });
+        }
+        let headers = {
+            let mut byte_cb = |n: u64| {
+                if let Some(cb) = progress.as_mut() {
+                    (**cb)(LoadProgress::Bytes(n));
+                }
+            };
+            scan_file_read_progress(path, validate_recovery, Some(&mut byte_cb))?
+        };
+        let mut packets = 0usize;
+        let mut recovery_packets = 0usize;
         let mut file = File::open(path)?;
         for header in &headers {
+            let ty = &header.packet_type;
+            let files_before = set.files.len();
+            let ifsc_before = set.ifsc.len();
+            let main_was_empty = set.main_file_ids.is_empty();
+            let creator_was_none = set.creator.is_none();
+            let recovery_exponent = if ty == TYPE_RECVSLIC && header.length >= RECOVERY_DATA_OFFSET
+            {
+                let exp_bytes = read_at(&mut file, header.body_offset(), 4)?;
+                Some(u32::from_le_bytes(exp_bytes.try_into().unwrap()) as u16)
+            } else {
+                None
+            };
+            let recovery_is_new = recovery_exponent
+                .map(|exp| seen_recovery_exponents.insert(exp))
+                .unwrap_or(false);
             merge_packet(&mut set, &mut file, path, header)?;
+            let is_new = if ty == TYPE_MAIN {
+                main_was_empty && !set.main_file_ids.is_empty()
+            } else if ty == TYPE_FILEDESC {
+                set.files.len() > files_before
+            } else if ty == TYPE_IFSC {
+                set.ifsc.len() > ifsc_before
+            } else if ty == TYPE_RECVSLIC {
+                recovery_is_new
+            } else if ty == TYPE_CREATOR {
+                creator_was_none && set.creator.is_some()
+            } else {
+                false
+            };
+            if is_new {
+                packets += 1;
+                if ty == TYPE_RECVSLIC {
+                    recovery_packets += 1;
+                }
+            }
+        }
+        if let Some(cb) = progress.as_mut() {
+            (**cb)(LoadProgress::FileDone {
+                path: path.clone(),
+                packets,
+                recovery_packets,
+            });
         }
     }
     if set.main_file_ids.is_empty() {

@@ -60,6 +60,22 @@ impl From<std::io::Error> for RepairError {
     }
 }
 
+/// Progress notifications emitted by `repair_set_with_progress`. Processing
+/// covers reconstruction-input slices (or copy input when no reconstruction
+/// is needed); verification covers the post-write hash pass. Byte events are
+/// relative to whichever phase was started most recently.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RepairProgress {
+    StartProcessing {
+        total_bytes: u64,
+        reconstructing: bool,
+    },
+    StartVerify {
+        total_bytes: u64,
+    },
+    Bytes(u64),
+}
+
 #[derive(Debug, Default)]
 pub struct RepairReport {
     pub files_repaired: Vec<String>,
@@ -120,6 +136,7 @@ pub fn filter_rename_only(v: &VerificationResult) -> VerificationResult {
             file_id: fv.file_id,
             name: fv.name.clone(),
             status: fv.status,
+            target_exists: fv.target_exists,
             slices,
             first_slice: fv.first_slice,
         });
@@ -139,6 +156,18 @@ pub fn repair_set(
     base_dir: &Path,
     max_workers: Option<usize>,
 ) -> Result<RepairReport, RepairError> {
+    repair_set_with_progress(set, verification, base_dir, max_workers, None)
+}
+
+/// Progress-reporting form of `repair_set`. Verification workers share the
+/// callback across threads, so it must be synchronization-safe.
+pub fn repair_set_with_progress(
+    set: &Par2Set,
+    verification: &VerificationResult,
+    base_dir: &Path,
+    max_workers: Option<usize>,
+    progress: Option<&(dyn Fn(RepairProgress) + Sync)>,
+) -> Result<RepairReport, RepairError> {
     let mut report = RepairReport::default();
     let slice_size = set.slice_size as usize;
     let missing_total = verification.missing_slices;
@@ -146,6 +175,17 @@ pub fn repair_set(
     if !needs_write {
         return Ok(report);
     }
+
+    let report_bytes = |n: u64| {
+        if let Some(cb) = progress {
+            cb(RepairProgress::Bytes(n));
+        }
+    };
+    let byte_progress: Option<&(dyn Fn(u64) + Sync)> = if progress.is_some() {
+        Some(&report_bytes)
+    } else {
+        None
+    };
 
     // ---- phase 0: inversion inputs ----
     // global input ordering: main packet file order, slices in order -
@@ -183,6 +223,33 @@ pub fn repair_set(
     let num_missing = missing_positions.len();
     if num_missing as u64 != missing_total {
         return Err(RepairError::Backend("inconsistent missing count".into()));
+    }
+
+    // Reconstruction input is not the only read work: copy repairs (and the
+    // copy side of reconstruction repairs) read validated present blocks
+    // again when assembling target files. Account for both up front so the
+    // processing meter does not reach 100% before that copy IO starts.
+    let mut copy_read_total = 0u64;
+    for fv in &verification.files {
+        if fv.status == FileStatus::Complete
+            || !fv.slices.iter().any(|s| s.state != SliceState::InPlace)
+        {
+            continue;
+        }
+        let desc = &set.files[&fv.file_id];
+        let target = target_path(base_dir, desc);
+        let target_is_source = target.is_file()
+            && std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0) == desc.size
+            && fv.slices.iter().any(|s| s.state == SliceState::InPlace);
+        for (idx, slice) in fv.slices.iter().enumerate() {
+            let global = (fv.first_slice + idx as u64) as usize;
+            let (_, _, len) = pos_info[&global];
+            match slice.state {
+                SliceState::Displaced => copy_read_total += len as u64,
+                SliceState::InPlace if !target_is_source => copy_read_total += len as u64,
+                _ => {}
+            }
+        }
     }
 
     // ---- phase 1: reconstruction (only when blocks are missing) ----
@@ -283,6 +350,16 @@ pub fn repair_set(
             }
         }
 
+        if let Some(cb) = progress {
+            cb(RepairProgress::StartProcessing {
+                total_bytes: set
+                    .slice_size
+                    .saturating_mul(verification.total_slices)
+                    .saturating_add(copy_read_total),
+                reconstructing: true,
+            });
+        }
+
         // ---- run the engine ----
         let queues: EventQueues = Default::default();
         // reconstruction feeds are cheap cached reads while the multiply
@@ -362,8 +439,7 @@ pub fn repair_set(
                                 return;
                             }
                             let feed = &feeds[i];
-                            let need_open =
-                                !matches!(&cache, Some((p, _)) if *p == feed.source);
+                            let need_open = !matches!(&cache, Some((p, _)) if *p == feed.source);
                             if need_open {
                                 match File::open(&feed.source) {
                                     Ok(f) => cache = Some((feed.source.clone(), f)),
@@ -383,12 +459,10 @@ pub fn repair_set(
                                 f.read_exact(&mut data[..read_len]).is_ok()
                             })();
                             if !io_ok {
-                                *io_error_ref.lock().unwrap() = Some(
-                                    std::io::Error::new(
-                                        std::io::ErrorKind::Other,
-                                        "feed read failed",
-                                    ),
-                                );
+                                *io_error_ref.lock().unwrap() = Some(std::io::Error::new(
+                                    std::io::ErrorKind::Other,
+                                    "feed read failed",
+                                ));
                                 return;
                             }
                             // token = feed index + 1: unique regardless of
@@ -438,14 +512,13 @@ pub fn repair_set(
                                     // staging full: drain one event and retry
                                     buf = returned;
                                     if wait_progress(&mut proc).is_none() {
-                                        return Err(RepairError::Backend(
-                                            "proc stalled".into(),
-                                        ));
+                                        return Err(RepairError::Backend("proc stalled".into()));
                                     }
                                 }
                             }
                         }
                         submitted += 1;
+                        report_bytes(slice_size as u64);
                     }
                     Ok(())
                 })();
@@ -495,6 +568,17 @@ pub fn repair_set(
     let write_start = std::time::Instant::now();
     let _ = write_start;
 
+    // Copy-only repairs do not feed the reconstruction engine, so their
+    // progress total is just the validated input data read for copying.
+    if num_missing == 0 {
+        if let Some(cb) = progress {
+            cb(RepairProgress::StartProcessing {
+                total_bytes: copy_read_total,
+                reconstructing: false,
+            });
+        }
+    }
+
     // Pre-buffer every displaced copy before ANY writes land. Unlike
     // in-place blocks (whose bytes sit at their final positions in files
     // that are buffered per-file before truncation), a displaced block's
@@ -515,9 +599,35 @@ pub fn repair_set(
             let global = (fv.first_slice + idx as u64) as usize;
             let (_, _, len) = pos_info[&global];
             let data = read_block_padded(&slice.source, slice.offset, slice.len, len)?;
+            report_bytes(len as u64);
             displaced_data.insert(global, data);
         }
     }
+
+    let verify_total: u64 = verification
+        .files
+        .iter()
+        .filter_map(|fv| {
+            if fv.status == FileStatus::Complete {
+                return None;
+            }
+            let has_displaced = fv.slices.iter().any(|s| s.state == SliceState::Displaced);
+            let has_missing = fv.slices.iter().any(|s| s.state == SliceState::Missing);
+            if !has_displaced && !has_missing {
+                return None;
+            }
+            let unresolved = fv.slices.iter().enumerate().any(|(idx, s)| {
+                s.state == SliceState::Missing
+                    && !reconstructed.contains_key(&((fv.first_slice + idx as u64) as usize))
+            });
+            if unresolved {
+                None
+            } else {
+                Some(set.files[&fv.file_id].size)
+            }
+        })
+        .sum();
+    let mut verify_started = false;
 
     // ---- phase 2: write target files ----
     for fv in &verification.files {
@@ -611,10 +721,9 @@ pub fn repair_set(
                 let (_, _, len) = pos_info[&global];
                 match slice.state {
                     SliceState::InPlace => {
-                        buffered.insert(
-                            idx,
-                            read_block_padded(&slice.source, slice.offset, slice.len, len)?,
-                        );
+                        let data = read_block_padded(&slice.source, slice.offset, slice.len, len)?;
+                        report_bytes(len as u64);
+                        buffered.insert(idx, data);
                     }
                     SliceState::Displaced => {
                         buffered.insert(idx, displaced_data[&global].clone());
@@ -641,6 +750,14 @@ pub fn repair_set(
             }
         }
         if wrote_any {
+            if !verify_started {
+                if let Some(cb) = progress {
+                    cb(RepairProgress::StartVerify {
+                        total_bytes: verify_total,
+                    });
+                }
+                verify_started = true;
+            }
             // verify the rewritten file per-slice in parallel: same coverage
             // as the whole-file hash (slices tile the file zero-padded) but
             // multi-core, plus it localizes any corruption to a slice
@@ -651,6 +768,7 @@ pub fn repair_set(
                     slice_size as u64,
                     &ifsc.entries,
                     max_workers,
+                    byte_progress,
                 )?,
                 None => verify_file_hash(&target, desc.size, &desc.md5)?,
             };
@@ -707,6 +825,7 @@ fn verify_file_slices_parallel(
     slice_size: u64,
     entries: &[([u8; 16], u32)],
     max_workers: Option<usize>,
+    progress: Option<&(dyn Fn(u64) + Sync)>,
 ) -> std::io::Result<bool> {
     let n_slices = entries.len() as u64;
     if n_slices == 0 {
@@ -730,52 +849,72 @@ fn verify_file_slices_parallel(
     let units = n_slices.div_ceil(chunk);
     std::thread::scope(|scope| {
         for _ in 0..workers {
-            scope.spawn(|| loop {
-                let u = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as u64;
-                if u >= units {
-                    break;
-                }
-                let first = u * chunk;
-                let last = (first + chunk).min(n_slices);
-                // read the contiguous byte run covering these slices in one go
-                let start_byte = first * slice_size;
-                let end_byte = (last * slice_size).min(size);
-                let mut f = match File::open(path) {
-                    Ok(f) => f,
-                    Err(_) => {
+            scope.spawn(|| {
+                const PROGRESS_BATCH: u64 = 1 << 20;
+                let mut pending_progress = 0u64;
+                loop {
+                    let u = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed) as u64;
+                    if u >= units {
+                        break;
+                    }
+                    let first = u * chunk;
+                    let last = (first + chunk).min(n_slices);
+                    // read the contiguous byte run covering these slices in one go
+                    let start_byte = first * slice_size;
+                    let end_byte = (last * slice_size).min(size);
+                    let mut f = match File::open(path) {
+                        Ok(f) => f,
+                        Err(_) => {
+                            failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            continue;
+                        }
+                    };
+                    if f.seek(SeekFrom::Start(start_byte)).is_err() {
                         failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         continue;
                     }
-                };
-                if f.seek(SeekFrom::Start(start_byte)).is_err() {
-                    failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    continue;
-                }
-                let want = (end_byte - start_byte) as usize;
-                let mut buf = vec![0u8; want];
-                if f.read_exact(&mut buf).is_err() {
-                    failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                    continue;
-                }
-                for idx in first..last {
-                    let off = (idx * slice_size - start_byte) as usize;
-                    let avail = (size - idx * slice_size).min(slice_size) as usize;
-                    let data = &buf[off..off + avail];
-                    let mut h = parpar_hasher::md5::Md5Ctx::new();
-                    h.update(data);
-                    let pad = slice_size as usize - avail;
-                    if pad > 0 {
-                        const ZEROS: [u8; 4096] = [0u8; 4096];
-                        let mut left = pad;
-                        while left > 0 {
-                            let take = left.min(4096);
-                            h.update(&ZEROS[..take]);
-                            left -= take;
+                    let want = (end_byte - start_byte) as usize;
+                    let mut buf = vec![0u8; want];
+                    if f.read_exact(&mut buf).is_err() {
+                        failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                        continue;
+                    }
+                    let mut processed_bytes = 0u64;
+                    for idx in first..last {
+                        let off = (idx * slice_size - start_byte) as usize;
+                        let avail = (size - idx * slice_size).min(slice_size) as usize;
+                        let data = &buf[off..off + avail];
+                        processed_bytes += avail as u64;
+                        let mut h = parpar_hasher::md5::Md5Ctx::new();
+                        h.update(data);
+                        let pad = slice_size as usize - avail;
+                        if pad > 0 {
+                            const ZEROS: [u8; 4096] = [0u8; 4096];
+                            let mut left = pad;
+                            while left > 0 {
+                                let take = left.min(4096);
+                                h.update(&ZEROS[..take]);
+                                left -= take;
+                            }
+                        }
+                        if &h.finish() != &entries[idx as usize].0 {
+                            failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            break;
                         }
                     }
-                    if &h.finish() != &entries[idx as usize].0 {
-                        failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                        break;
+                    if processed_bytes > 0 {
+                        pending_progress += processed_bytes;
+                        if pending_progress >= PROGRESS_BATCH {
+                            if let Some(cb) = progress {
+                                cb(pending_progress);
+                            }
+                            pending_progress = 0;
+                        }
+                    }
+                }
+                if pending_progress > 0 {
+                    if let Some(cb) = progress {
+                        cb(pending_progress);
                     }
                 }
             });

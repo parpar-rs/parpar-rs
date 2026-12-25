@@ -281,9 +281,25 @@ pub fn scan_file_segment(
     pos_start: u64,
     pos_end: u64,
 ) -> std::io::Result<ScanOutcome> {
+    scan_file_segment_progress(path, index, skip, pos_start, pos_end, None)
+}
+
+/// Progress-reporting segment scan. The callback receives batched counts of
+/// scan positions owned by this segment; it runs on worker threads and must
+/// therefore be thread-safe.
+pub fn scan_file_segment_progress(
+    path: &Path,
+    index: &BlockIndex,
+    skip: Vec<(u64, u64)>,
+    pos_start: u64,
+    pos_end: u64,
+    progress: Option<&(dyn Fn(u64) + Sync)>,
+) -> std::io::Result<ScanOutcome> {
     let mut file = File::open(path)?;
     let file_size = file.metadata()?.len();
-    scan_reader_impl(&mut file, file_size, index, skip, pos_start, pos_end)
+    scan_reader_impl(
+        &mut file, file_size, index, skip, pos_start, pos_end, progress,
+    )
 }
 
 /// Parallel scan entry: partitions scan positions across up to
@@ -347,7 +363,7 @@ pub fn scan_file_skipping(
 ) -> std::io::Result<ScanOutcome> {
     let mut file = File::open(path)?;
     let file_size = file.metadata()?.len();
-    scan_reader_impl(&mut file, file_size, index, skip, 0, file_size)
+    scan_reader_impl(&mut file, file_size, index, skip, 0, file_size, None)
 }
 
 /// Core scan over any readable+seekable source. `file_size` must be the
@@ -357,7 +373,7 @@ pub fn scan_reader(
     file_size: u64,
     index: &BlockIndex,
 ) -> std::io::Result<ScanOutcome> {
-    scan_reader_impl(file, file_size, index, Vec::new(), 0, file_size)
+    scan_reader_impl(file, file_size, index, Vec::new(), 0, file_size, None)
 }
 
 fn scan_reader_impl(
@@ -367,6 +383,7 @@ fn scan_reader_impl(
     skip: Vec<(u64, u64)>,
     pos_start: u64,
     pos_end: u64,
+    progress: Option<&(dyn Fn(u64) + Sync)>,
 ) -> std::io::Result<ScanOutcome> {
     let slice_size = index.slice_size as usize;
     let windowtable = generate_window_table(index.slice_size);
@@ -388,7 +405,7 @@ fn scan_reader_impl(
         pos_start,
         pos_end,
     };
-    scanner.run(index)
+    scanner.run(index, progress)
 }
 
 struct Scanner<'a> {
@@ -509,10 +526,27 @@ impl<'a> Scanner<'a> {
         h.finish()
     }
 
-    fn run(&mut self, index: &BlockIndex) -> std::io::Result<ScanOutcome> {
+    fn run(
+        &mut self,
+        index: &BlockIndex,
+        progress: Option<&(dyn Fn(u64) + Sync)>,
+    ) -> std::io::Result<ScanOutcome> {
         let mut found: Vec<FoundBlock> = Vec::new();
         if self.file_size == 0 || self.slice_size == 0 {
             return Ok(self.outcome(found));
+        }
+        const PROGRESS_BATCH: u64 = 1 << 20;
+        let mut pending_progress = 0u64;
+        macro_rules! note_progress {
+            ($n:expr) => {{
+                pending_progress += $n;
+                if pending_progress >= PROGRESS_BATCH {
+                    if let Some(cb) = progress {
+                        cb(pending_progress);
+                    }
+                    pending_progress = 0;
+                }
+            }};
         }
         self.ensure(self.pos_start)?;
         let mut crc = self.fresh_window_crc(self.pos_start);
@@ -525,7 +559,9 @@ impl<'a> Scanner<'a> {
             let mut jumped = false;
             for &(s, e) in &skips {
                 if pos >= s && pos < e {
-                    pos = e;
+                    let newpos = e.min(self.pos_end);
+                    note_progress!(newpos - pos);
+                    pos = newpos;
                     jumped = true;
                     break;
                 }
@@ -596,6 +632,7 @@ impl<'a> Scanner<'a> {
                         consumed += 1;
                     }
                     pos += consumed as u64;
+                    note_progress!(consumed as u64);
                     if !hit {
                         // ran to the region boundary; re-loop for refill,
                         // skip handling or the tail slow path
@@ -630,7 +667,9 @@ impl<'a> Scanner<'a> {
                             len,
                         });
                         // jump past the consumed data and restart the window
+                        let advance = (len as u64).min(self.pos_end.saturating_sub(pos));
                         pos += len as u64;
+                        note_progress!(advance);
                         if pos >= self.pos_end {
                             break;
                         }
@@ -645,6 +684,12 @@ impl<'a> Scanner<'a> {
             let outch = self.byte_at(pos);
             crc = crc_slide_char(crc, inch, outch, &self.windowtable);
             pos += 1;
+            note_progress!(1);
+        }
+        if pending_progress > 0 {
+            if let Some(cb) = progress {
+                cb(pending_progress);
+            }
         }
         Ok(self.outcome(found))
     }
@@ -749,5 +794,76 @@ mod tests {
         };
         assert_eq!(crc32_zero_padded(data, 32), manual);
         assert_eq!(crc32_zero_padded(data, data.len()), fresh_crc(data));
+    }
+
+    #[test]
+    fn segment_progress_covers_owned_positions_with_skips() {
+        use std::sync::atomic::{AtomicU64, Ordering};
+
+        let dir = std::env::temp_dir().join(format!("parpar_scan_progress_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("scan.bin");
+        let mut rng = XorShift(1234);
+        std::fs::write(
+            &path,
+            (0..8192).map(|_| rng.next() as u8).collect::<Vec<u8>>(),
+        )
+        .unwrap();
+
+        let mut set = crate::packets::Par2Set::default();
+        set.slice_size = 64;
+        let fid = [3u8; 16];
+        set.main_file_ids.push(fid);
+        set.ifsc.insert(
+            fid,
+            crate::packets::IfscEntry {
+                file_id: fid,
+                entries: vec![([9u8; 16], 42)],
+            },
+        );
+        let index = BlockIndex::from_set(&set);
+
+        for skip in [Vec::new(), vec![(1000u64, 2000u64), (3000, 3100)]] {
+            let total = AtomicU64::new(0);
+            let cb = |n: u64| {
+                total.fetch_add(n, Ordering::Relaxed);
+            };
+            scan_file_segment_progress(&path, &index, skip, 100, 7000, Some(&cb)).unwrap();
+            assert_eq!(
+                total.load(Ordering::Relaxed),
+                6900,
+                "progress must cover every owned scan position exactly once"
+            );
+        }
+
+        // Confirmed matches jump whole slices. Those jumps are scan coverage
+        // too and must still add up exactly across the segment.
+        let data = std::fs::read(&path).unwrap();
+        let entries: Vec<_> = data[..1024]
+            .chunks_exact(64)
+            .map(|chunk| {
+                let mut h = parpar_hasher::md5::Md5Ctx::new();
+                h.update(chunk);
+                (h.finish(), crc32_zero_padded(chunk, 64))
+            })
+            .collect();
+        set.ifsc.insert(
+            fid,
+            crate::packets::IfscEntry {
+                file_id: fid,
+                entries,
+            },
+        );
+        let index = BlockIndex::from_set(&set);
+        let total = AtomicU64::new(0);
+        let cb = |n: u64| {
+            total.fetch_add(n, Ordering::Relaxed);
+        };
+        let outcome =
+            scan_file_segment_progress(&path, &index, Vec::new(), 0, 1024, Some(&cb)).unwrap();
+        assert_eq!(outcome.found.len(), 16);
+        assert_eq!(total.load(Ordering::Relaxed), 1024);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
