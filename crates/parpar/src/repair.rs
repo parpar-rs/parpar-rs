@@ -407,7 +407,8 @@ pub fn repair_set_with_progress(
         // bound in-flight feed staging by bytes, not input count: a fixed
         // area count scales with slice size (8*24 slices = ~1.9GiB at
         // 10MiB, ~24GiB at 128MiB) and drove multi-GiB repair RSS
-        let staging_areas = ((512usize << 20) / (24 * slice_size).max(1)).clamp(1, 8);
+        let staging_areas =
+            (((512u64 << 20) / (24 * slice_size as u64).max(1)) as usize).clamp(1, 8);
         let mut proc = NativeGfProc::new(
             0,
             queues,
@@ -499,6 +500,12 @@ pub fn repair_set_with_progress(
                             }
                             let f = &mut cache.as_mut().unwrap().1;
                             let mut data = feed_pool.get();
+                            // a parked get() can wake after another reader
+                            // already failed - hand the buffer back and exit
+                            if io_error_ref.lock().unwrap().is_some() {
+                                feed_pool.put(data);
+                                return;
+                            }
                             let read_len = feed.len.min(slice_size);
                             let io_ok = (|| {
                                 if f.seek(SeekFrom::Start(feed.offset)).is_err() {
@@ -534,6 +541,17 @@ pub fn repair_set_with_progress(
                     });
                 }
                 drop(tx);
+                // whatever the submit loop returns, queued buffers must
+                // still reclaim to the pool: readers parked inside
+                // pool.get() otherwise wait on storage that never comes
+                // back, and the scope join below hangs
+                struct RxDrain<'a>(&'a std::sync::mpsc::Receiver<(usize, SliceBuf, Vec<u16>)>);
+                impl Drop for RxDrain<'_> {
+                    fn drop(&mut self) {
+                        while self.0.try_recv().is_ok() {}
+                    }
+                }
+                let _rx_drain = RxDrain(&rx);
                 let mut submitted = 0usize;
                 let scope_result: std::result::Result<(), RepairError> = (|| {
                     while submitted < nfeeds {
@@ -682,6 +700,26 @@ pub fn repair_set_with_progress(
         .sum();
     let mut verify_started = false;
 
+    // Paths a rewrite temp file may never clobber: every declared target and
+    // every validated copy source (a displaced source can live in any file
+    // the scanner found it in, not just declared members). The temp cleanup
+    // below removes leftovers - colliding with a real set file would
+    // silently destroy input data.
+    let protected: std::collections::HashSet<PathBuf> = verification
+        .files
+        .iter()
+        .flat_map(|fv| {
+            let desc = &set.files[&fv.file_id];
+            let target = target_path(base_dir, desc);
+            fv.slices
+                .iter()
+                .filter(|s| s.state != SliceState::Missing)
+                .map(|s| s.source.clone())
+                .chain(std::iter::once(target))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+
     // ---- phase 2: write target files ----
     for fv in &verification.files {
         if fv.status == FileStatus::Complete {
@@ -773,9 +811,22 @@ pub fn repair_set_with_progress(
             }
         } else {
             // full rewrite: stream blocks into a temp sibling and rename
-            let mut tmp_os = target.clone().into_os_string();
-            tmp_os.push(".parpar-tmp");
-            let tmp = PathBuf::from(tmp_os);
+            let mut tmp = {
+                let mut os = target.clone().into_os_string();
+                os.push(".parpar-tmp");
+                PathBuf::from(os)
+            };
+            // a set member or copy source may legitimately carry the temp
+            // name - deleting it would destroy input data, so take another
+            // suffix instead
+            for suffix in 1u32.. {
+                if !protected.contains(&tmp) {
+                    break;
+                }
+                let mut os = target.clone().into_os_string();
+                os.push(format!(".parpar-tmp.{suffix}"));
+                tmp = PathBuf::from(os);
+            }
             let _ = std::fs::remove_file(&tmp); // leftover from a dead run
             let write_result: std::io::Result<()> = (|| {
                 let mut out = File::create(&tmp)?;
