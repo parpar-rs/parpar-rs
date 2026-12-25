@@ -140,17 +140,25 @@ npm install -g @parpar-rs/parpar
 For Debian-based systems there is an APT repository with packages for
 amd64 and arm64, published for `buster`, `bullseye`, `bookworm` and
 `trixie` (the static musl build serves every distro) - the package
-provides `par2`, so sabnzbd-style dependencies resolve:
+provides `par2`, so sabnzbd-style dependencies resolve.
+`software-properties-common` is not needed (and is unavailable in
+trixie); write the source file directly in deb822 format:
 
 ```sh
-apt-get install software-properties-common
-apt-add-repository 'deb [arch=amd64] https://parpar-rs.github.io/parpar-rs/repo trixie main'
-wget -O ~/parpar.key https://parpar-rs.github.io/parpar-rs/public.key
-gpg --no-default-keyring --keyring ./parpar_keyring.gpg --import parpar.key
-gpg --no-default-keyring --keyring ./parpar_keyring.gpg --export > ./parpar.gpg
-mv ./parpar.gpg /etc/apt/trusted.gpg.d/
-apt-get update
-apt-get install parpar-rs
+sudo apt-get update
+sudo apt-get install -y ca-certificates wget
+sudo install -d -m 0755 /etc/apt/keyrings
+sudo wget -qO /etc/apt/keyrings/parpar-rs.asc \
+  https://parpar-rs.github.io/parpar-rs/public.key
+sudo tee /etc/apt/sources.list.d/parpar-rs.sources >/dev/null <<'EOF'
+Types: deb
+URIs: https://parpar-rs.github.io/parpar-rs/repo
+Suites: trixie
+Components: main
+Signed-By: /etc/apt/keyrings/parpar-rs.asc
+EOF
+sudo apt-get update
+sudo apt-get install parpar-rs
 ```
 
 Replace `trixie` with your release codename.
@@ -235,8 +243,11 @@ Because recovery computation overlaps the input pipeline, wall clock
 barely moves between 0% and 50% redundancy - redundancy is effectively
 free at typical levels. Numbers move with every release; current
 measurements, methodology and the reproduction harness
-(`scripts/bench.py`) live in [BENCHMARKS.md](BENCHMARKS.md). The
-pipeline uses parallel per-file MD5 lane
+(`scripts/bench.py`) live in [BENCHMARKS.md](BENCHMARKS.md). An
+interactive dashboard generated from the curated controlled-hardware
+benchmark data is published at
+[parpar-rs.github.io/parpar-rs/benchmarks/](https://parpar-rs.github.io/parpar-rs/benchmarks/).
+The pipeline uses parallel per-file MD5 lane
 workers, zero-copy slice handoff to the compute backend, a persistent
 worker crew with atomic work-stealing tile distribution, and
 tile-major scheduling so input tiles stay cache-hot across recovery

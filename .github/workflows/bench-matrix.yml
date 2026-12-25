@@ -1,11 +1,12 @@
 name: Bench matrix (experimental)
 
-# Coverage on hosted-runner CPUs we can't reach otherwise: Apple
+# Dispatch coverage on hosted-runner CPUs we can't reach otherwise: Apple
 # Silicon VM (macos-15), Azure ARM/Neoverse-N2 (ubuntu-24.04-arm),
 # Azure Zen 3 (ubuntu-latest), Azure Zen 4c (windows-latest), Intel
-# Mac Coffee Lake (macos-15-intel). Reference binaries are fetched
-# per-OS so CI rows carry turbo/ParPar comparison columns; results
-# land in BENCHMARKS.md's "CI-hosted runners" section.
+# Mac Coffee Lake (macos-15-intel). These shared runners are too noisy
+# for benchmark evidence, so artifacts are smoke/dispatch data only and
+# are not part of benchmarks.json, BENCHMARKS.md or the project-site
+# dashboard.
 on:
   push:
     branches: [master, exp/bench-matrix]
