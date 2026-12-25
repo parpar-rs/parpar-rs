@@ -140,17 +140,20 @@ npm install -g @parpar-rs/parpar
 For Debian-based systems there is an APT repository with packages for
 amd64 and arm64, published for `buster`, `bullseye`, `bookworm` and
 `trixie` (the static musl build serves every distro) - the package
-provides `par2`, so sabnzbd-style dependencies resolve:
+provides `par2`, so sabnzbd-style dependencies resolve.
+`software-properties-common` is not needed (and is unavailable in
+trixie); write the source file directly:
 
 ```sh
-apt-get install software-properties-common
-apt-add-repository 'deb [arch=amd64] https://parpar-rs.github.io/parpar-rs/repo trixie main'
-wget -O ~/parpar.key https://parpar-rs.github.io/parpar-rs/public.key
-gpg --no-default-keyring --keyring ./parpar_keyring.gpg --import parpar.key
-gpg --no-default-keyring --keyring ./parpar_keyring.gpg --export > ./parpar.gpg
-mv ./parpar.gpg /etc/apt/trusted.gpg.d/
-apt-get update
-apt-get install parpar-rs
+sudo apt-get update
+sudo apt-get install -y ca-certificates wget
+sudo install -d -m 0755 /etc/apt/keyrings
+sudo wget -qO /etc/apt/keyrings/parpar-rs.asc \
+  https://parpar-rs.github.io/parpar-rs/public.key
+echo 'deb [signed-by=/etc/apt/keyrings/parpar-rs.asc] https://parpar-rs.github.io/parpar-rs/repo trixie main' |
+  sudo tee /etc/apt/sources.list.d/parpar-rs.list
+sudo apt-get update
+sudo apt-get install parpar-rs
 ```
 
 Replace `trixie` with your release codename.
