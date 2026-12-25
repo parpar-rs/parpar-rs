@@ -142,7 +142,7 @@ amd64 and arm64, published for `buster`, `bullseye`, `bookworm` and
 `trixie` (the static musl build serves every distro) - the package
 provides `par2`, so sabnzbd-style dependencies resolve.
 `software-properties-common` is not needed (and is unavailable in
-trixie); write the source file directly:
+trixie); write the source file directly in deb822 format:
 
 ```sh
 sudo apt-get update
@@ -150,8 +150,13 @@ sudo apt-get install -y ca-certificates wget
 sudo install -d -m 0755 /etc/apt/keyrings
 sudo wget -qO /etc/apt/keyrings/parpar-rs.asc \
   https://parpar-rs.github.io/parpar-rs/public.key
-echo 'deb [signed-by=/etc/apt/keyrings/parpar-rs.asc] https://parpar-rs.github.io/parpar-rs/repo trixie main' |
-  sudo tee /etc/apt/sources.list.d/parpar-rs.list
+sudo tee /etc/apt/sources.list.d/parpar-rs.sources >/dev/null <<'EOF'
+Types: deb
+URIs: https://parpar-rs.github.io/parpar-rs/repo
+Suites: trixie
+Components: main
+Signed-By: /etc/apt/keyrings/parpar-rs.asc
+EOF
 sudo apt-get update
 sudo apt-get install parpar-rs
 ```
