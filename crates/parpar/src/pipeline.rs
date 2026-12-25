@@ -688,6 +688,7 @@ impl<'a, C: GfCtx + Clone> GenDriver<'a, C> {
         );
         reader.set_buffers(std::mem::take(&mut self.buf_pool));
         reader.set_max_queue_per_file(self.gen.opts.read_hash_queue as u32);
+        reader.set_sequential_input(self.gen.opts.sequential_input);
         // lane-split hashing: when the native input hasher is active the
         // reader computes the external lane(s) on the producer thread.
         // States mode (x2 on producer, per-slice lane0 states shipped)

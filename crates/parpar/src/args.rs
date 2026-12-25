@@ -9,6 +9,7 @@
 
 use crate::cliparse::{parse, ArgVal, OptFn, OptSpec, OptType, ParsedArgs, ThrottleSpec};
 use crate::compat;
+use crate::io_profile::IoProfile;
 use std::collections::HashMap;
 
 pub use crate::cliparse::{parse_size, parse_time, ThrottleMode};
@@ -228,6 +229,14 @@ pub fn opts_table() -> HashMap<&'static str, OptSpec> {
             alias: Some('t'),
             default: Some(ArgVal::Null),
             map: Some("numThreads"),
+            ..str_spec()
+        },
+    );
+    add(
+        "io-profile",
+        OptSpec {
+            type_: Enum(IoProfile::NAMES),
+            map: Some("ioProfile"),
             ..str_spec()
         },
     );
@@ -1042,6 +1051,7 @@ pub struct ParParOpts {
     pub output_index: Option<bool>,
     pub memory_limit: Option<f64>,
     pub num_threads: Option<i32>,
+    pub io_profile: Option<IoProfile>,
     pub min_chunk_size: Option<f64>,
     pub seq_read_size: Option<f64>,
     pub chunk_read_threads: Option<i32>,
@@ -1478,6 +1488,9 @@ pub fn parse_cli(argv: &[String]) -> Result<CliConfig, String> {
         ArgVal::Num(n) => Some(*n as i32),
         _ => None,
     });
+    if let Some(ArgVal::Str(s)) = a.get("io-profile") {
+        ppo.io_profile = IoProfile::parse(s);
+    }
     if let Some(t) = a.get("seq-read-throttle") {
         if let ArgVal::Throttle(ts) = t {
             ppo.seq_read_throttle = Some(ts.clone());
@@ -1995,6 +2008,18 @@ mod tests {
         assert!(e.is_ok());
         let e = parse_opencl_list_entry("nokv");
         assert!(e.is_err());
+    }
+
+    #[test]
+    fn io_profile_parse() {
+        let cfg = parse_cli(&argv(&["-o", "x", "-s", "10", "--io-profile", "hdd"])).unwrap();
+        assert_eq!(cfg.ppo.io_profile, Some(IoProfile::Hdd));
+
+        let cfg = parse_cli(&argv(&["-o", "x", "-s", "10", "--io-profile=auto"])).unwrap();
+        assert_eq!(cfg.ppo.io_profile, Some(IoProfile::Auto));
+
+        let e = parse_cli(&argv(&["-o", "x", "-s", "10", "--io-profile=nvme"])).unwrap_err();
+        assert_eq!(e, "Invalid value specified for `io-profile`");
     }
 
     #[test]

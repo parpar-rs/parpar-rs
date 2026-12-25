@@ -162,6 +162,38 @@ fn seq_reader_short_final_chunks_do_not_starve_pool() {
 }
 
 #[test]
+fn seq_reader_sequential_input_reads_file_major() {
+    // rotational profile: one open file at a time, so chunks must arrive
+    // strictly file-major even when the hash queue forces the producer to
+    // park and wait between reads
+    let dir = std::env::temp_dir().join(format!("pp_sr_seq_{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let files = mk_files(&dir, &[("a.bin", 10000), ("b.bin", 5000), ("c.bin", 100)]);
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut r = FileSeqReader::new(files, 4096, 3);
+        r.set_max_queue_per_file(1);
+        r.set_sequential_input(true);
+        let mut order = Vec::new();
+        let res = r.run(None, |res| {
+            let mut d = res.unwrap();
+            order.push((d.file_index, d.pos));
+            d.hashed();
+            d.release();
+        });
+        let _ = done_tx.send((res, order));
+    });
+    let (res, order) = done_rx
+        .recv_timeout(std::time::Duration::from_secs(5))
+        .expect("sequential reader deadlocked on a full hash queue");
+    res.unwrap();
+    assert_eq!(
+        order,
+        vec![(0, 0), (0, 4096), (0, 8192), (1, 0), (1, 4096), (2, 0)]
+    );
+}
+
+#[test]
 fn outfile_write_combine_and_layout() {
     let dir = std::env::temp_dir().join(format!("pp_of_{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();

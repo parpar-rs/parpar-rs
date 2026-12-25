@@ -139,6 +139,7 @@ fn verify_jobs_aligned(
     jobs: &[AlignedJob],
     set: &Par2Set,
     max_workers: Option<usize>,
+    io_gate: Option<&crate::readers::IoGate>,
     progress: Option<&(dyn Fn(u64) + Sync)>,
 ) -> Vec<([u8; 16], PathBuf, Option<AlignedVerify>)> {
     use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
@@ -258,6 +259,10 @@ fn verify_jobs_aligned(
                     // the subtraction below must not depend on that
                     let end_byte = (last * set.slice_size).min(st.desc_size).max(start_byte);
 
+                    // the IO gate bounds open input positions: hashing of
+                    // the previous unit proceeds ungated on every worker
+                    // while reads serialize onto the profile's stream count
+                    let _permit = io_gate.map(|g| g.acquire());
                     let need_open = !matches!(&cache, Some((p, _)) if p == path);
                     if need_open {
                         match std::fs::File::open(path) {
@@ -278,6 +283,7 @@ fn verify_jobs_aligned(
                         buf.resize(want, 0);
                         f.read_exact(&mut buf[..want]).is_ok()
                     })();
+                    drop(_permit);
                     if !io_ok {
                         st.io_error.fetch_add(1, Ordering::Relaxed);
                         continue;
@@ -384,16 +390,27 @@ pub fn verify_set(
     scan_extra: &[PathBuf],
     max_workers: Option<usize>,
 ) -> std::io::Result<VerificationResult> {
-    verify_set_with_progress(set, base_dir, scan_extra, max_workers, None)
+    verify_set_with_progress(
+        set,
+        base_dir,
+        scan_extra,
+        max_workers,
+        crate::io_profile::IoProfile::Auto,
+        None,
+    )
 }
 
-/// Progress-reporting form of `verify_set`. The callback is shared across
-/// worker threads, so it must be synchronization-safe.
+/// Progress-reporting form of `verify_set`. `io_profile` bounds how many
+/// input positions may be open at once - the hdd profile serializes reads
+/// onto a single stream while workers keep hashing in parallel. The
+/// callback is shared across worker threads, so it must be
+/// synchronization-safe.
 pub fn verify_set_with_progress(
     set: &Par2Set,
     base_dir: &Path,
     scan_extra: &[PathBuf],
     max_workers: Option<usize>,
+    io_profile: crate::io_profile::IoProfile,
     progress: Option<&(dyn Fn(VerifyProgress) + Sync)>,
 ) -> std::io::Result<VerificationResult> {
     let timing = std::env::var("PAR2_TIME").is_ok();
@@ -465,8 +482,21 @@ pub fn verify_set_with_progress(
 
     let mut assigned: HashMap<([u8; 16], u32), SliceLocation> = HashMap::new();
     let mut needs_scan: Vec<PathBuf> = Vec::new();
+    // an Auto profile inspects the devices holding the input data; explicit
+    // profiles pass through unchanged
+    let mut detect_paths: Vec<&Path> = vec![base_dir];
+    detect_paths.extend(scan_extra.iter().map(|p| p.as_path()));
+    let io_profile = io_profile.resolve(&detect_paths);
+    let io_gate_obj;
+    let io_gate = match io_profile.verify_io_workers() {
+        0 => None,
+        n => {
+            io_gate_obj = crate::readers::IoGate::new(n);
+            Some(&io_gate_obj)
+        }
+    };
     let aligned_results: Vec<([u8; 16], PathBuf, Option<AlignedVerify>)> =
-        verify_jobs_aligned(&aligned_jobs, set, max_workers, byte_progress);
+        verify_jobs_aligned(&aligned_jobs, set, max_workers, io_gate, byte_progress);
 
     // slices verified in the aligned pass plus per-file scan skip ranges.
     // fully-verified files are tracked explicitly: they alone may be
@@ -626,6 +656,7 @@ pub fn verify_set_with_progress(
                         start,
                         end,
                         *byte_progress,
+                        io_gate,
                     ) {
                         Ok(o) => {
                             out.lock().unwrap().push((fi, o.found));

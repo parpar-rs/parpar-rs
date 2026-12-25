@@ -19,6 +19,7 @@ use parpar_gf16::inv::RecMatrix;
 use parpar_gf16::proc::NativeGfProc;
 
 use crate::packets::Par2Set;
+use crate::readers::BufferPool;
 use crate::verify::{FileStatus, SliceState, VerificationResult};
 
 #[derive(Debug)]
@@ -156,16 +157,27 @@ pub fn repair_set(
     base_dir: &Path,
     max_workers: Option<usize>,
 ) -> Result<RepairReport, RepairError> {
-    repair_set_with_progress(set, verification, base_dir, max_workers, None)
+    repair_set_with_progress(
+        set,
+        verification,
+        base_dir,
+        max_workers,
+        crate::io_profile::IoProfile::Auto,
+        None,
+    )
 }
 
-/// Progress-reporting form of `repair_set`. Verification workers share the
+/// Progress-reporting form of `repair_set`. `io_profile` bounds input
+/// read positions: the hdd profile feeds reconstruction through a single
+/// sequential reader and serializes post-repair verification reads while
+/// GF compute and hashing stay parallel. Verification workers share the
 /// callback across threads, so it must be synchronization-safe.
 pub fn repair_set_with_progress(
     set: &Par2Set,
     verification: &VerificationResult,
     base_dir: &Path,
     max_workers: Option<usize>,
+    io_profile: crate::io_profile::IoProfile,
     progress: Option<&(dyn Fn(RepairProgress) + Sync)>,
 ) -> Result<RepairReport, RepairError> {
     let mut report = RepairReport::default();
@@ -185,6 +197,16 @@ pub fn repair_set_with_progress(
         Some(&report_bytes)
     } else {
         None
+    };
+    // an Auto profile inspects the device holding the input data
+    let io_profile = io_profile.resolve(&[base_dir]);
+    let io_gate_obj;
+    let io_gate = match io_profile.verify_io_workers() {
+        0 => None,
+        n => {
+            io_gate_obj = crate::readers::IoGate::new(n);
+            Some(&io_gate_obj)
+        }
     };
 
     // ---- phase 0: inversion inputs ----
@@ -382,8 +404,18 @@ pub fn repair_set_with_progress(
                 })
                 .unwrap_or(0),
         };
-        let mut proc = NativeGfProc::new(0, queues, slice_size as u64, Some(&cpu), 8)
-            .map_err(|e| RepairError::Backend(e.message))?;
+        // bound in-flight feed staging by bytes, not input count: a fixed
+        // area count scales with slice size (8*24 slices = ~1.9GiB at
+        // 10MiB, ~24GiB at 128MiB) and drove multi-GiB repair RSS
+        let staging_areas = ((512usize << 20) / (24 * slice_size).max(1)).clamp(1, 8);
+        let mut proc = NativeGfProc::new(
+            0,
+            queues,
+            slice_size as u64,
+            Some(&cpu),
+            staging_areas as i32,
+        )
+        .map_err(|e| RepairError::Backend(e.message))?;
         if let Some(cap) = max_workers {
             // the -t contract bounds the whole repair, engine crew included
             proc.set_num_threads(cap.max(1) as i32)
@@ -404,26 +436,42 @@ pub fn repair_set_with_progress(
         let timing = std::env::var("PAR2_TIME").is_ok();
         let feed_start = std::time::Instant::now();
         let nfeeds = feeds.len();
-        let nreaders = max_workers
-            .unwrap_or_else(|| {
-                std::thread::available_parallelism()
-                    .map(|n| n.get())
-                    .unwrap_or(4)
-            })
-            .max(1)
-            .min(16)
-            .min(nfeeds.max(1));
+        let profile_readers = io_profile.verify_io_workers();
+        let nreaders = if profile_readers > 0 {
+            // rotational profile: one reader keeps feed order strictly
+            // sequential; the channel still decouples reads from the gf
+            // engine, so only the disk stream is serialized
+            profile_readers.min(nfeeds.max(1))
+        } else {
+            max_workers
+                .unwrap_or_else(|| {
+                    std::thread::available_parallelism()
+                        .map(|n| n.get())
+                        .unwrap_or(4)
+                })
+                .max(1)
+                .min(16)
+                .min(nfeeds.max(1))
+        };
         {
             use std::sync::atomic::{AtomicUsize, Ordering as AOrd};
             use std::sync::mpsc::sync_channel;
             let next = AtomicUsize::new(0);
             let feeds = &feeds;
             // readers may run ahead of submission by at most this many
-            // slices; staging backpressure below applies on top
-            let bound = nreaders * 2 + 4;
+            // slices, additionally byte-bounded: slice_count*size grows
+            // with the slice size while the channel is only read-ahead
+            let bound = (nreaders * 2 + 4).min(((256usize << 20) / slice_size.max(1)).max(4));
             let (tx, rx) = sync_channel::<(usize, SliceBuf, Vec<u16>)>(bound);
+            // pooled feed buffers: fresh vec! per input was alloc/free-churned
+            // across reader and pack threads, which fragments glibc's
+            // per-thread arenas into ~0.7x the input size. Reclaim hands the
+            // storage back here once the backend has consumed it.
+            let pool_bufs = ((768usize << 20) / slice_size.max(1)).clamp(4, 256);
+            let feed_pool = BufferPool::new(Vec::new(), slice_size, pool_bufs);
             let io_error = std::sync::Mutex::new(None::<std::io::Error>);
             let io_error_ref = &io_error;
+            let feed_pool = &feed_pool;
             std::thread::scope(|scope| -> std::result::Result<(), RepairError> {
                 for _ in 0..nreaders {
                     let next = &next;
@@ -450,7 +498,7 @@ pub fn repair_set_with_progress(
                                 }
                             }
                             let f = &mut cache.as_mut().unwrap().1;
-                            let mut data = vec![0u8; slice_size];
+                            let mut data = feed_pool.get();
                             let read_len = feed.len.min(slice_size);
                             let io_ok = (|| {
                                 if f.seek(SeekFrom::Start(feed.offset)).is_err() {
@@ -465,12 +513,17 @@ pub fn repair_set_with_progress(
                                 ));
                                 return;
                             }
+                            // pooled storage is recycled - the unread tail of
+                            // a partial slice must be zeros, not stale bytes
+                            data[read_len..slice_size].fill(0);
+                            let reclaim = feed_pool.clone();
                             // token = feed index + 1: unique regardless of
                             // completion order
                             if tx
                                 .send((
                                     i,
-                                    SliceBuf::new(data.into_boxed_slice(), slice_size),
+                                    SliceBuf::new(data.into_boxed_slice(), slice_size)
+                                        .with_reclaim(move |v| reclaim.put(v)),
                                     feed.coeffs.clone(),
                                 ))
                                 .is_err()
@@ -675,10 +728,15 @@ pub fn repair_set_with_progress(
         //    blocks: open read-write WITHOUT truncating and only overwrite
         //    missing/displaced positions. In-place data is already correct
         //    on disk and is never re-read, so nothing can be clobbered.
-        // B) file absent or wrong size: full rewrite. Every present block
-        //    is first buffered into memory - the create() truncation may
-        //    otherwise destroy the very data being copied when the target
-        //    file itself carried in-place blocks.
+        // B) file absent or wrong size: full rewrite into a temp file in the
+        //    same directory, then rename over the target. In-place data
+        //    lives in the target itself (InPlace requires source == target
+        //    at the aligned offset), and the target stays intact until the
+        //    rename - so blocks stream from live reads instead of a
+        //    whole-file memory buffer, and an interrupted repair loses no
+        //    already-correct data. Displaced copies are still pre-buffered
+        //    above because a different target's rename could clobber their
+        //    source before its own write pass reads it.
         let target_is_source = target.is_file()
             && std::fs::metadata(&target).map(|m| m.len()).unwrap_or(0) == desc.size
             && fv.slices.iter().any(|s| s.state == SliceState::InPlace);
@@ -714,39 +772,72 @@ pub fn repair_set_with_progress(
                 wrote_any = true;
             }
         } else {
-            // full rewrite: buffer every present block first
-            let mut buffered: HashMap<usize, Vec<u8>> = HashMap::new();
-            for (idx, slice) in fv.slices.iter().enumerate() {
-                let global = (fv.first_slice + idx as u64) as usize;
-                let (_, _, len) = pos_info[&global];
-                match slice.state {
-                    SliceState::InPlace => {
-                        let data = read_block_padded(&slice.source, slice.offset, slice.len, len)?;
-                        report_bytes(len as u64);
-                        buffered.insert(idx, data);
+            // full rewrite: stream blocks into a temp sibling and rename
+            let mut tmp_os = target.clone().into_os_string();
+            tmp_os.push(".parpar-tmp");
+            let tmp = PathBuf::from(tmp_os);
+            let _ = std::fs::remove_file(&tmp); // leftover from a dead run
+            let write_result: std::io::Result<()> = (|| {
+                let mut out = File::create(&tmp)?;
+                out.set_len(desc.size)?;
+                // InPlace sources are always the target itself, kept intact
+                // until the rename, so reads can run live in write order
+                let mut source_cache: Option<(PathBuf, File)> = None;
+                let mut buf: Vec<u8> = Vec::new();
+                for (idx, slice) in fv.slices.iter().enumerate() {
+                    let global = (fv.first_slice + idx as u64) as usize;
+                    let (_, _, len) = pos_info[&global];
+                    let out_off = idx as u64 * slice_size as u64;
+                    match slice.state {
+                        SliceState::InPlace => {
+                            let need_open =
+                                !matches!(&source_cache, Some((p, _)) if p == &slice.source);
+                            if need_open {
+                                source_cache =
+                                    Some((slice.source.clone(), File::open(&slice.source)?));
+                            }
+                            let f = &mut source_cache.as_mut().unwrap().1;
+                            let take = slice.len.min(len);
+                            buf.resize(len, 0);
+                            f.seek(SeekFrom::Start(slice.offset))?;
+                            // the scan confirmed `take` bytes exist - a short
+                            // read means the source changed under us, which
+                            // must abort rather than write zeroes
+                            f.read_exact(&mut buf[..take])?;
+                            buf[take..len].fill(0);
+                            out.seek(SeekFrom::Start(out_off))?;
+                            out.write_all(&buf[..len])?;
+                            report_bytes(len as u64);
+                            report.blocks_copied += 1;
+                            wrote_any = true;
+                        }
+                        SliceState::Displaced => {
+                            let data = &displaced_data[&global];
+                            out.seek(SeekFrom::Start(out_off))?;
+                            out.write_all(&data[..len])?;
+                            report.blocks_copied += 1;
+                            wrote_any = true;
+                        }
+                        SliceState::Missing => {
+                            if let Some(data) = reconstructed.get(&global) {
+                                out.seek(SeekFrom::Start(out_off))?;
+                                out.write_all(&data[..len])?;
+                                wrote_any = true;
+                            }
+                        }
                     }
-                    SliceState::Displaced => {
-                        buffered.insert(idx, displaced_data[&global].clone());
-                    }
-                    SliceState::Missing => {}
                 }
+                Ok(())
+            })();
+            if let Err(e) = write_result {
+                let _ = std::fs::remove_file(&tmp);
+                return Err(e.into());
             }
-            let mut out = File::create(&target)?;
-            out.set_len(desc.size)?;
-            for (idx, _slice) in fv.slices.iter().enumerate() {
-                let global = (fv.first_slice + idx as u64) as usize;
-                let (_, _, len) = pos_info[&global];
-                let out_off = idx as u64 * slice_size as u64;
-                if let Some(data) = buffered.get(&idx) {
-                    out.seek(SeekFrom::Start(out_off))?;
-                    out.write_all(data)?;
-                    report.blocks_copied += 1;
-                    wrote_any = true;
-                } else if let Some(data) = reconstructed.get(&global) {
-                    out.seek(SeekFrom::Start(out_off))?;
-                    out.write_all(&data[..len])?;
-                    wrote_any = true;
-                }
+            // rename over the target atomically; Windows refuses to replace
+            // an existing destination, so fall back to remove+rename there
+            if std::fs::rename(&tmp, &target).is_err() {
+                std::fs::remove_file(&target)?;
+                std::fs::rename(&tmp, &target)?;
             }
         }
         if wrote_any {
@@ -768,6 +859,7 @@ pub fn repair_set_with_progress(
                     slice_size as u64,
                     &ifsc.entries,
                     max_workers,
+                    io_gate,
                     byte_progress,
                 )?,
                 None => verify_file_hash(&target, desc.size, &desc.md5)?,
@@ -825,6 +917,7 @@ fn verify_file_slices_parallel(
     slice_size: u64,
     entries: &[([u8; 16], u32)],
     max_workers: Option<usize>,
+    io_gate: Option<&crate::readers::IoGate>,
     progress: Option<&(dyn Fn(u64) + Sync)>,
 ) -> std::io::Result<bool> {
     let n_slices = entries.len() as u64;
@@ -862,6 +955,7 @@ fn verify_file_slices_parallel(
                     // read the contiguous byte run covering these slices in one go
                     let start_byte = first * slice_size;
                     let end_byte = (last * slice_size).min(size);
+                    let _permit = io_gate.map(|g| g.acquire());
                     let mut f = match File::open(path) {
                         Ok(f) => f,
                         Err(_) => {
@@ -879,6 +973,7 @@ fn verify_file_slices_parallel(
                         failed.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         continue;
                     }
+                    drop(_permit);
                     let mut processed_bytes = 0u64;
                     for idx in first..last {
                         let off = (idx * slice_size - start_byte) as usize;

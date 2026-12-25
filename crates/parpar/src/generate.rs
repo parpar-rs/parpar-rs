@@ -410,9 +410,12 @@ pub struct GenOpts {
     pub chunk_read_throttle: Option<ThrottleSpec>, // null
     pub read_buffers: f64,                         // 8
     pub read_hash_queue: f64,                      // 5
-    pub num_threads: Option<i32>,                  // null
-    pub gf_method: Option<MethodRef>,              // null => auto
-    pub loop_tile_size: f64,                       // 0
+    /// Internal profile policy: serialize first-pass reads across files for
+    /// rotational storage instead of interleaving several open files.
+    pub sequential_input: bool,
+    pub num_threads: Option<i32>,     // null
+    pub gf_method: Option<MethodRef>, // null => auto
+    pub loop_tile_size: f64,          // 0
     pub opencl_devices: Vec<OclDevOpt>,
     pub cpu_min_chunk_size: f64, // 65536
     // values the JS solver writes back into `o`
@@ -481,6 +484,7 @@ impl Default for GenOpts {
             chunk_read_throttle: None,
             read_buffers: 8.0,
             read_hash_queue: 5.0,
+            sequential_input: false,
             num_threads: None,
             gf_method: None,
             loop_tile_size: 0.0,
@@ -2264,7 +2268,19 @@ impl GenOpts {
     pub fn from_cli(cfg: &crate::args::CliConfig) -> Self {
         use crate::args::CliConfig as C;
         let ppo = &cfg.ppo;
+        let io_tuning = crate::io_profile::resolve_creation_tuning(
+            ppo.io_profile,
+            ppo.chunk_read_threads,
+            ppo.read_buffers,
+            ppo.read_hash_queue,
+            ppo.rec_data_size,
+        );
         let mut o = GenOpts::default();
+        o.chunk_read_threads = io_tuning.chunk_read_threads;
+        o.read_buffers = io_tuning.read_buffers;
+        o.read_hash_queue = io_tuning.read_hash_queue;
+        o.rec_data_size = io_tuning.rec_data_size;
+        o.sequential_input = io_tuning.sequential_input;
         let C {
             min_slice_size,
             max_slice_size,

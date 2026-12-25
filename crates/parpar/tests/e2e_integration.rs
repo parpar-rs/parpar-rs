@@ -151,19 +151,18 @@ fn cli_large_slice_adaptive_read_layout() {
         adaptive.contains(" * max 4 buffers"),
         "adaptive run did not reduce read buffers: {adaptive}"
     );
-    let grouping = parpar_gf16::method_info(parpar_gf16::kernel::auto_id())
-        .target_grouping
-        .max(1) as f64;
-    let expected_batch = grouping.min(4.0).max(1.0);
-    assert_eq!(
-        input_batch(&adaptive),
-        expected_batch,
-        "adaptive input batching did not follow kernel grouping: {adaptive}"
-    );
     let explicit = run("-m160M", &["--seq-read-size", "4M"]);
     assert!(
         explicit.contains("Input pass(es)    : 2"),
         "explicit read size should disable adaptation: {explicit}"
+    );
+    // the explicit-read-size run resolves the default input batch; adaptive
+    // layout selection must not shrink it below that compute efficiency floor
+    let expected_batch = input_batch(&explicit);
+    assert_eq!(
+        input_batch(&adaptive),
+        expected_batch,
+        "adaptive input batching did not keep the resolved default: {adaptive}"
     );
 
     let par2_bin = PathBuf::from(env!("CARGO_BIN_EXE_par2"));
@@ -188,6 +187,75 @@ fn cli_large_slice_adaptive_read_layout() {
         input_batch(&compat),
         expected_batch,
         "compat memory limit was not applied to adaptive batching: {compat}"
+    );
+}
+
+#[test]
+fn cli_io_profile_creation_tuning() {
+    let _guard = CLI_TEST_MUTEX.lock().unwrap();
+    let rust_bin = PathBuf::from(env!("CARGO_BIN_EXE_parpar"));
+    let dir = std::env::temp_dir().join("e2e_io_profile_creation");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let names = ["p0.bin", "p1.bin", "p2.bin", "p3.bin"];
+    for (i, name) in names.iter().enumerate() {
+        let input = vec![0x61u8 + i as u8; 10 * 1024 * 1024];
+        std::fs::write(dir.join(name), input).unwrap();
+    }
+
+    let run = |output: &str, extra: &[&str]| {
+        let mut args = vec!["-O", "-s4", "-r50%", "-t4", "-o", output];
+        args.extend_from_slice(extra);
+        args.extend_from_slice(&names);
+        let out = std::process::Command::new(&rust_bin)
+            .args(&args)
+            .current_dir(&dir)
+            .output()
+            .unwrap();
+        assert!(
+            out.status.success(),
+            "generation failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        String::from_utf8_lossy(&out.stderr).into_owned()
+    };
+
+    let hdd = run("out-hdd", &["--io-profile=hdd"]);
+    assert!(
+        hdd.contains("Input pass(es)    : 1"),
+        "HDD profile did not prefer a one-pass layout: {hdd}"
+    );
+    assert!(
+        hdd.contains(" * max 4 buffers"),
+        "HDD profile did not apply its read queue: {hdd}"
+    );
+
+    let ssd = run("out-ssd", &["--io-profile=ssd"]);
+    assert!(
+        ssd.contains("Input pass(es)    : 1"),
+        "SSD profile did not prefer a one-pass layout: {ssd}"
+    );
+    assert!(
+        ssd.contains(" * max 16 buffers"),
+        "SSD profile did not apply its read queue: {ssd}"
+    );
+
+    let overridden = run("out-rb2", &["--io-profile=hdd", "--read-buffers", "2"]);
+    assert!(
+        overridden.contains(" * max 2 buffers"),
+        "explicit read buffer count did not override the profile: {overridden}"
+    );
+
+    let explicit_layout = run("out-seq", &["--io-profile=hdd", "--seq-read-size", "4M"]);
+    assert!(
+        explicit_layout.contains("Input pass(es)    : 3"),
+        "explicit read size did not disable profile layout adaptation: {explicit_layout}"
+    );
+
+    let limited = run("out-m120", &["--io-profile=hdd", "-m120M"]);
+    assert!(
+        limited.contains("Input pass(es)    : 2"),
+        "explicit memory limit did not constrain profile layout selection: {limited}"
     );
 }
 

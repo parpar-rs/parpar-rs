@@ -273,6 +273,17 @@ fn run_create(args: &CompatArgs) -> ExitCode {
     if args.auto_slice_size {
         pargv.push("--auto-slice-size".into());
     }
+    if args.io_profile != parpar::io_profile::IoProfile::Auto {
+        pargv.push(format!(
+            "--io-profile={}",
+            match args.io_profile {
+                parpar::io_profile::IoProfile::Balanced => "balanced",
+                parpar::io_profile::IoProfile::Hdd => "hdd",
+                parpar::io_profile::IoProfile::Ssd => "ssd",
+                parpar::io_profile::IoProfile::Auto => unreachable!(),
+            }
+        ));
+    }
     if let Some(t) = args.threads {
         pargv.push("-t".into());
         pargv.push(format!("{}", t));
@@ -649,8 +660,14 @@ fn run_verify(args: &CompatArgs, repair: bool) -> ExitCode {
     let max_workers = args.threads.map(|t| t as usize);
     let verify_progress: Option<&(dyn Fn(VerifyProgress) + Sync)> =
         if quiet { None } else { Some(&progress_cb) };
-    let verification_result =
-        verify_set_with_progress(&set, &base_dir, &scan_extra, max_workers, verify_progress);
+    let verification_result = verify_set_with_progress(
+        &set,
+        &base_dir,
+        &scan_extra,
+        max_workers,
+        args.io_profile,
+        verify_progress,
+    );
     progress.finish();
     let verification = match verification_result {
         Ok(v) => v,
@@ -739,8 +756,14 @@ fn run_verify(args: &CompatArgs, repair: bool) -> ExitCode {
     // Repair phase transitions also carry status output ("Verifying
     // repaired files"), so this callback stays connected even when the
     // byte meter itself is hidden in quiet mode.
-    let repair_result =
-        repair_set_with_progress(&set, verification, &base_dir, max_workers, Some(&repair_cb));
+    let repair_result = repair_set_with_progress(
+        &set,
+        verification,
+        &base_dir,
+        max_workers,
+        args.io_profile,
+        Some(&repair_cb),
+    );
     progress.finish();
     match repair_result {
         Ok(report) => {

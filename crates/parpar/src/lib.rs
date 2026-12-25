@@ -13,6 +13,7 @@ pub mod creation;
 pub mod dump;
 pub mod fileinfo;
 pub mod generate;
+pub mod io_profile;
 pub mod native_backend;
 pub mod outfile;
 pub mod packets;

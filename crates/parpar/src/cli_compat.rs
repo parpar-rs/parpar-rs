@@ -6,6 +6,7 @@
 //! the same validation errors. Verbatim behavior matters because this
 //! binary is a drop-in replacement driven by existing scripts.
 
+use crate::io_profile::IoProfile;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +63,9 @@ pub struct CompatArgs {
     /// parpar-rs extension: allow the slice size to scale up automatically
     /// when an explicitly small block size would exceed the 32768-block ceiling.
     pub auto_slice_size: bool,
+    /// parpar-rs extension: storage IO policy; `auto` detects the storage
+    /// backing the input data.
+    pub io_profile: IoProfile,
 }
 
 /// Determine the operation from the invocation program name
@@ -156,6 +160,7 @@ pub fn parse(argv0_op: Option<Operation>, args: &[String]) -> ParseOutcome {
         recoveryfilecount: 0,
         recurse: false,
         auto_slice_size: false,
+        io_profile: IoProfile::Auto,
     };
 
     let mut blockcount_set = false;
@@ -191,6 +196,23 @@ pub fn parse(argv0_op: Option<Operation>, args: &[String]) -> ParseOutcome {
                 );
             }
             out.auto_slice_size = true;
+            idx += 1;
+            continue;
+        }
+        if options && (a == "--io-profile" || a.starts_with("--io-profile=")) {
+            let val = if let Some(v) = a.strip_prefix("--io-profile=") {
+                v.to_string()
+            } else {
+                idx += 1;
+                if idx >= args.len() {
+                    return ParseOutcome::Error("Invalid io-profile option: --io-profile".into());
+                }
+                args[idx].clone()
+            };
+            match IoProfile::parse(&val) {
+                Some(p) => out.io_profile = p,
+                None => return ParseOutcome::Error(format!("Invalid io-profile option: {}", a)),
+            }
             idx += 1;
             continue;
         }
@@ -589,6 +611,8 @@ pub fn usage_text() -> String {
      \x20 -m<n>    : Memory (in MB) to use\n\
      \x20 -t<n>    : Number of threads used for main processing\n\
      \x20 -T<n>    : Number of files hashed in parallel\n\
+     \x20 --io-profile=<auto|balanced|hdd|ssd>\n\
+     \x20            : Storage IO policy (extension; auto = detect)\n\
      \x20 --       : Treat all following arguments as filenames\n\
      Options: (verify or repair)\n\
      \x20 -p       : Purge backup files and par files on successful recovery or\n\
