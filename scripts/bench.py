@@ -178,9 +178,16 @@ def detach_ramdisk(mp, dev):
         pass
 
 
+def link_or_copy(src, dst):
+    try:
+        os.link(src, dst)
+    except OSError:
+        shutil.copy2(src, dst)
+
+
 def copytree_files(src, names, dst):
     for n in names:
-        shutil.copy2(os.path.join(src, n), os.path.join(dst, n))
+        link_or_copy(os.path.join(src, n), os.path.join(dst, n))
 
 
 def main():
@@ -274,7 +281,8 @@ def main():
         csingle = os.path.join(workdir, "csingle")
         shutil.rmtree(csingle, ignore_errors=True)
         os.makedirs(csingle)
-        shutil.copy2(os.path.join(data, "single.bin"), csingle)
+        link_or_copy(os.path.join(data, "single.bin"),
+                     os.path.join(csingle, "single.bin"))
         t("create-single-parpar", rm_par2(csingle),
           [pp, "-s" + SLICE, "-r" + REDUNDANCY, "-o", "set"] + mflag +
           ["--", "single.bin"], csingle)
@@ -328,6 +336,8 @@ def main():
             def damage(d):
                 def _f():
                     victim = os.path.join(d, "file5.bin")
+                    if os.path.lexists(victim):
+                        os.remove(victim)
                     shutil.copy2(os.path.join(data, "multi", "file5.bin"),
                                  victim)
                     with open(victim, "r+b") as f:
@@ -358,6 +368,8 @@ def main():
                         buf = f.read()
                     cut0 = 40 * 1024 * 1024
                     cut1 = 47 * 1024 * 1024 + 512 * 1024
+                    if os.path.lexists(victim):
+                        os.remove(victim)
                     with open(victim, "wb") as f:
                         f.write(buf[:cut0] + buf[cut1:])
                 return _f
