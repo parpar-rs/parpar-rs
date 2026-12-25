@@ -158,11 +158,11 @@ Wall clock (cpu time in parentheses). Lower is better.
 | multi | **8.85 s** (31 cpu-s) | 18.23 s (70 cpu-s) | 9.14 s (30 cpu-s) |
 | single | 11.51 s (41 cpu-s) | 19.82 s (76 cpu-s) | **9.51 s** (32 cpu-s) |
 | **Apple M4** | | | |
-| multi | **0.41 s** (2.5 cpu-s) | 0.40 s (2.2 cpu-s) | 0.72 s (2 cpu-s) |
-| single | 1.60 s (8.5 cpu-s) | **1.45 s** (7.2 cpu-s) | 1.72 s (7.2 cpu-s) |
+| multi | **2.71 s** (20.1 cpu-s) | 4.22 s (26.9 cpu-s) | 4.00 s (23.5 cpu-s) |
+| single | **3.34 s** (22.2 cpu-s) | 4.42 s (28.3 cpu-s) | 4.20 s (24.8 cpu-s) |
 | **Apple M3** | | | |
-| multi | **0.39 s** (2.9 cpu-s) | 0.40 s (2.6 cpu-s) | 0.78 s (2.2 cpu-s) |
-| single | 1.59 s (9.2 cpu-s) | **1.47 s** (7.8 cpu-s) | 1.71 s (7.6 cpu-s) |
+| multi | **2.24 s** (22.7 cpu-s) | 4.03 s (32.3 cpu-s) | 3.85 s (26.6 cpu-s) |
+| single | **3.32 s** (24.3 cpu-s) | 4.44 s (34.3 cpu-s) | 4.07 s (27.5 cpu-s) |
 | **Cortex-A72** | | | |
 | multi | **5.18 s** (17 cpu-s) | 8.24 s (28 cpu-s) | 5.36 s (17 cpu-s) |
 | single | 17.32 s (55 cpu-s) | 29.87 s (103 cpu-s) | **16.73 s** (59 cpu-s) |
@@ -495,11 +495,11 @@ baseline is turbo.
 | single | **1.23 s** (5 cpu-s) | 3.94 s (4 cpu-s) | **3.2x** |
 | multi | **1.19 s** (5 cpu-s) | 2.22 s (4 cpu-s) | **1.87x** |
 | **Apple M4** | | | |
-| single | **0.31 s** (2.1 cpu-s) | 1.45 s (1.5 cpu-s) | **4.68x** |
-| multi | **0.17 s** (1.1 cpu-s) | 0.41 s (0.7 cpu-s) | **2.41x** |
+| single | **0.50 s** (3.8 cpu-s) | 2.82 s (2.8 cpu-s) | **5.64x** |
+| multi | **0.50 s** (3.8 cpu-s) | 1.56 s (2.9 cpu-s) | **3.12x** |
 | **Apple M3** | | | |
-| single | **0.21 s** (2.2 cpu-s) | 1.46 s (1.5 cpu-s) | **6.95x** |
-| multi | **0.11 s** (1.1 cpu-s) | 0.41 s (0.8 cpu-s) | **3.73x** |
+| single | **0.42 s** (4.3 cpu-s) | 2.99 s (3 cpu-s) | **7.12x** |
+| multi | **0.41 s** (4.2 cpu-s) | 1.64 s (3 cpu-s) | **4x** |
 | **Cortex-A72** | | | |
 | single | **1.86 s** (7 cpu-s) | 7.22 s (7 cpu-s) | **3.88x** |
 | multi | **0.97 s** (3 cpu-s) | 1.92 s (4 cpu-s) | **1.98x** |
@@ -548,8 +548,8 @@ byte-identically.
 | Zen 4 (7950X3D) | **1.97 s** | 2.92 s | **1.48x** |
 | Zen 5 | **0.90 s** | 0.99 s | **1.1x** |
 | Alder Lake-N (N100) | **3.80 s** (12 cpu-s) | 3.82 s (8 cpu-s) | 1.01x |
-| Apple M4 | **0.47 s** (2 cpu-s) | 0.74 s (1.4 cpu-s) | **1.57x** |
-| Apple M3 | **0.41 s** (2.2 cpu-s) | 0.71 s (1.4 cpu-s) | **1.73x** |
+| Apple M4 | **1.37 s** (6.9 cpu-s) | 2.36 s (5.3 cpu-s) | **1.72x** |
+| Apple M3 | **1.16 s** (7.8 cpu-s) | 2.38 s (5.6 cpu-s) | **2.05x** |
 | Cortex-A72 | **4.29 s** (12 cpu-s) | 4.75 s (11 cpu-s) | **1.11x** |
 | Atom N2800 (200 MiB, 10 MiB damage) | **1.47 s** | 2.44 s | **1.66x** |
 | Core 2 Duo E7500 (256 MiB, 8 MiB damage) | **1.66 s** | - | - |
@@ -587,8 +587,8 @@ the missing slices. Same measurement protocol as repair.
 | Zen 4 (7950X3D) | **2.07 s** | 2.78 s | **1.34x** |
 | Zen 5 | **0.87 s** | 0.94 s | **1.08x** |
 | Alder Lake-N (N100) | 3.75 s (11 cpu-s) | **3.39 s** (7 cpu-s) | 0.9x |
-| Apple M4 | **0.43 s** (1.8 cpu-s) | 0.60 s (1.2 cpu-s) | **1.4x** |
-| Apple M3 | **0.40 s** (2.1 cpu-s) | 0.57 s (1.2 cpu-s) | **1.42x** |
+| Apple M4 | **1.40 s** (6.3 cpu-s) | 2.21 s (4.4 cpu-s) | **1.58x** |
+| Apple M3 | **1.17 s** (6.9 cpu-s) | 2.21 s (4.6 cpu-s) | **1.89x** |
 | Cortex-A72 | **3.90 s** (11 cpu-s) | 4.05 s (9 cpu-s) | 1.04x |
 
 The test files use independent random contents, so displaced slices

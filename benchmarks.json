@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-25",
+  "updated": "2026-12-26",
   "implementations": [
     {
       "id": "parpar-rs",
@@ -209,7 +209,7 @@
       "cores": "8 CPU",
       "isa": "NEON, PMULL, SHA3",
       "kernel": "CLMul (SHA3)",
-      "dataset": "small",
+      "dataset": "full",
       "upstream_parpar_version": "0.6.0"
     },
     {
@@ -221,7 +221,7 @@
       "cores": "11 CPU",
       "isa": "NEON, PMULL, SHA3",
       "kernel": "CLMul (SHA3)",
-      "dataset": "small",
+      "dataset": "full",
       "upstream_parpar_version": "0.6.0"
     },
     {
@@ -674,16 +674,16 @@
       ],
       "measurements": {
         "parpar-rs": {
-          "wall": 0.41,
-          "cpu": 2.5
+          "wall": 2.71,
+          "cpu": 20.1
         },
         "upstream-parpar": {
-          "wall": 0.4,
-          "cpu": 2.2
+          "wall": 4.22,
+          "cpu": 26.9
         },
         "par2cmdline-turbo": {
-          "wall": 0.72,
-          "cpu": 2
+          "wall": 4.0,
+          "cpu": 23.5
         }
       }
     },
@@ -691,20 +691,20 @@
       "system": "apple-m4",
       "operation": "create-single",
       "best": [
-        "upstream-parpar"
+        "parpar-rs"
       ],
       "measurements": {
         "parpar-rs": {
-          "wall": 1.6,
-          "cpu": 8.5
+          "wall": 3.34,
+          "cpu": 22.2
         },
         "upstream-parpar": {
-          "wall": 1.45,
-          "cpu": 7.2
+          "wall": 4.42,
+          "cpu": 28.3
         },
         "par2cmdline-turbo": {
-          "wall": 1.72,
-          "cpu": 7.2
+          "wall": 4.2,
+          "cpu": 24.8
         }
       }
     },
@@ -716,16 +716,16 @@
       ],
       "measurements": {
         "parpar-rs": {
-          "wall": 0.39,
-          "cpu": 2.9
+          "wall": 2.24,
+          "cpu": 22.7
         },
         "upstream-parpar": {
-          "wall": 0.4,
-          "cpu": 2.6
+          "wall": 4.03,
+          "cpu": 32.3
         },
         "par2cmdline-turbo": {
-          "wall": 0.78,
-          "cpu": 2.2
+          "wall": 3.85,
+          "cpu": 26.6
         }
       }
     },
@@ -733,20 +733,20 @@
       "system": "apple-m3",
       "operation": "create-single",
       "best": [
-        "upstream-parpar"
+        "parpar-rs"
       ],
       "measurements": {
         "parpar-rs": {
-          "wall": 1.59,
-          "cpu": 9.2
+          "wall": 3.32,
+          "cpu": 24.3
         },
         "upstream-parpar": {
-          "wall": 1.47,
-          "cpu": 7.8
+          "wall": 4.44,
+          "cpu": 34.3
         },
         "par2cmdline-turbo": {
-          "wall": 1.71,
-          "cpu": 7.6
+          "wall": 4.07,
+          "cpu": 27.5
         }
       }
     },
@@ -1182,12 +1182,12 @@
       ],
       "measurements": {
         "parpar-rs": {
-          "wall": 0.31,
-          "cpu": 2.1
+          "wall": 0.5,
+          "cpu": 3.8
         },
         "par2cmdline-turbo": {
-          "wall": 1.45,
-          "cpu": 1.5
+          "wall": 2.82,
+          "cpu": 2.8
         }
       }
     },
@@ -1199,12 +1199,12 @@
       ],
       "measurements": {
         "parpar-rs": {
-          "wall": 0.17,
-          "cpu": 1.1
+          "wall": 0.5,
+          "cpu": 3.8
         },
         "par2cmdline-turbo": {
-          "wall": 0.41,
-          "cpu": 0.7
+          "wall": 1.56,
+          "cpu": 2.9
         }
       }
     },
@@ -1216,12 +1216,12 @@
       ],
       "measurements": {
         "parpar-rs": {
-          "wall": 0.21,
-          "cpu": 2.2
+          "wall": 0.42,
+          "cpu": 4.3
         },
         "par2cmdline-turbo": {
-          "wall": 1.46,
-          "cpu": 1.5
+          "wall": 2.99,
+          "cpu": 3.0
         }
       }
     },
@@ -1233,12 +1233,12 @@
       ],
       "measurements": {
         "parpar-rs": {
-          "wall": 0.11,
-          "cpu": 1.1
+          "wall": 0.41,
+          "cpu": 4.2
         },
         "par2cmdline-turbo": {
-          "wall": 0.41,
-          "cpu": 0.8
+          "wall": 1.64,
+          "cpu": 3.0
         }
       }
     },
@@ -1504,12 +1504,12 @@
       ],
       "measurements": {
         "parpar-rs": {
-          "wall": 0.47,
-          "cpu": 2
+          "wall": 1.37,
+          "cpu": 6.9
         },
         "par2cmdline-turbo": {
-          "wall": 0.74,
-          "cpu": 1.4
+          "wall": 2.36,
+          "cpu": 5.3
         }
       }
     },
@@ -1521,12 +1521,12 @@
       ],
       "measurements": {
         "parpar-rs": {
-          "wall": 0.41,
-          "cpu": 2.2
+          "wall": 1.16,
+          "cpu": 7.8
         },
         "par2cmdline-turbo": {
-          "wall": 0.71,
-          "cpu": 1.4
+          "wall": 2.38,
+          "cpu": 5.6
         }
       }
     },
@@ -1760,12 +1760,12 @@
       ],
       "measurements": {
         "parpar-rs": {
-          "wall": 0.43,
-          "cpu": 1.8
+          "wall": 1.4,
+          "cpu": 6.3
         },
         "par2cmdline-turbo": {
-          "wall": 0.6,
-          "cpu": 1.2
+          "wall": 2.21,
+          "cpu": 4.4
         }
       }
     },
@@ -1777,12 +1777,12 @@
       ],
       "measurements": {
         "parpar-rs": {
-          "wall": 0.4,
-          "cpu": 2.1
+          "wall": 1.17,
+          "cpu": 6.9
         },
         "par2cmdline-turbo": {
-          "wall": 0.57,
-          "cpu": 1.2
+          "wall": 2.21,
+          "cpu": 4.6
         }
       }
     },
