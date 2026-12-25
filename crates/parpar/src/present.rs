@@ -449,6 +449,7 @@ impl Ticker {
     /// Start the 200ms ticker; `total_progress`/`hash_factor`/
     /// `write_factor_per_pass`/`input_slices` are the JS formula terms.
     /// `sink` is 'stderr'|'stdout'|'none' (JS --progress).
+    #[allow(clippy::too_many_arguments)]
     pub fn start(
         sink: String,
         json: bool,
