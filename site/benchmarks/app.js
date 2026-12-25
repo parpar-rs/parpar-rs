@@ -15,12 +15,6 @@
     "repair-corrupt",
     "scan-misalign",
   ];
-  const SPEEDUP_OPERATION_ORDER = [
-    "verify-single",
-    "verify-multi",
-    "repair-corrupt",
-    "scan-misalign",
-  ];
   const SPEEDUP_POSITIVE = "#16a34a";
   const SPEEDUP_NEGATIVE = "#dc2626";
 
@@ -35,7 +29,7 @@
   const state = {
     comparisonOperation: "create-multi",
     comparisonMetric: "wall",
-    speedupOperation: "verify-single",
+    speedupOperation: "create-multi",
   };
 
   function el(name, className, text) {
@@ -363,14 +357,25 @@
     appendMeasurementNotes(container, rows);
   }
 
+  function speedupReferenceId(operation) {
+    return (operationsById.get(operation) || {}).speedup_reference || null;
+  }
+
+  function speedupReferenceName(referenceId) {
+    if (referenceId === "upstream-parpar") return "upstream ParPar";
+    return (implementationsById.get(referenceId) || {}).name || referenceId || "reference";
+  }
+
   function speedupRows(operation) {
+    const referenceId = speedupReferenceId(operation);
     const rows = [];
+    if (!referenceId) return rows;
     for (const system of benchmarkData.systems) {
       const result = resultFor(system.id, operation);
       if (!result) continue;
       const parparRs = result.measurements["parpar-rs"];
-      const turbo = result.measurements["par2cmdline-turbo"];
-      const ratio = parparRs && turbo ? turbo.wall / parparRs.wall : null;
+      const reference = result.measurements[referenceId];
+      const ratio = parparRs && reference ? reference.wall / parparRs.wall : null;
       if (ratio !== null && Number.isFinite(ratio)) rows.push({ system, result, ratio });
     }
     rows.sort((a, b) => b.ratio - a.ratio);
@@ -387,8 +392,9 @@
 
     const operation = state.speedupOperation;
     const rows = speedupRows(operation);
+    const referenceName = speedupReferenceName(speedupReferenceId(operation));
     if (!rows.length) {
-      chart.appendChild(emptyState("No paired parpar-rs/turbo measurements for this operation."));
+      chart.appendChild(emptyState(`No paired parpar-rs/${referenceName} measurements for this operation.`));
       return;
     }
 
@@ -399,7 +405,7 @@
     const plotHeight = rows.length * rowHeight;
     const height = margin.top + plotHeight + margin.bottom;
     const operationName = (operationsById.get(operation) || {}).name || operation;
-    const svg = makeSvg(CHART_WIDTH, height, `${operationName} speedup over par2cmdline-turbo`);
+    const svg = makeSvg(CHART_WIDTH, height, `${operationName} speedup over ${referenceName}`);
     addXAxis(svg, scale, margin.left, margin.top, plotWidth, plotHeight);
 
     rows.forEach(({ system, ratio }, index) => {
@@ -442,7 +448,7 @@
     }
 
     chart.appendChild(svg);
-    note.textContent = `${rows.length} systems shown, sorted by wall-clock ratio.`;
+    note.textContent = `${rows.length} systems shown versus ${referenceName}, sorted by wall-clock ratio.`;
     appendMeasurementNotes(notes, rows);
   }
 
@@ -529,7 +535,7 @@
     });
 
     const speedupSelect = document.getElementById("speedup-operation");
-    const speedupEntries = operationEntries(SPEEDUP_OPERATION_ORDER)
+    const speedupEntries = operationEntries()
       .filter(([operation]) => speedupRows(operation).length);
     fillSelect(speedupSelect, speedupEntries, state.speedupOperation);
     speedupSelect.addEventListener("change", () => {

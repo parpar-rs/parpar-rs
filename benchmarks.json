@@ -20,37 +20,43 @@
       "id": "create-multi",
       "name": "Create multi-file",
       "short_name": "multi",
-      "section": "creation"
+      "section": "creation",
+      "speedup_reference": "upstream-parpar"
     },
     {
       "id": "create-single",
       "name": "Create single-file",
       "short_name": "single",
-      "section": "creation"
+      "section": "creation",
+      "speedup_reference": "upstream-parpar"
     },
     {
       "id": "verify-multi",
       "name": "Verify multi-file",
       "short_name": "multi",
-      "section": "verification"
+      "section": "verification",
+      "speedup_reference": "par2cmdline-turbo"
     },
     {
       "id": "verify-single",
       "name": "Verify single-file",
       "short_name": "single",
-      "section": "verification"
+      "section": "verification",
+      "speedup_reference": "par2cmdline-turbo"
     },
     {
       "id": "repair-corrupt",
       "name": "Repair corruption",
       "short_name": "repair",
-      "section": "repair"
+      "section": "repair",
+      "speedup_reference": "par2cmdline-turbo"
     },
     {
       "id": "scan-misalign",
       "name": "Scan misaligned damage",
       "short_name": "scan",
-      "section": "scan"
+      "section": "scan",
+      "speedup_reference": "par2cmdline-turbo"
     }
   ],
   "datasets": [

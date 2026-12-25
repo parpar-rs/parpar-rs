@@ -86,6 +86,8 @@ def validate(data):
             raise ValueError(f"unknown operation section: {operation.get('id')}")
         if operation["id"] not in SECTION_OPERATIONS[operation["section"]]:
             raise ValueError(f"operation not in its section: {operation['id']}")
+        if operation.get("speedup_reference") not in implementations:
+            raise ValueError(f"unknown speedup reference for operation: {operation['id']}")
 
     for system in data["systems"]:
         if system.get("dataset") not in datasets:
