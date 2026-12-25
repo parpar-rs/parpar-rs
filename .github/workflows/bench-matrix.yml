@@ -1,11 +1,12 @@
 name: Bench matrix (experimental)
 
-# Coverage on hosted-runner CPUs we can't reach otherwise: Apple
+# Dispatch coverage on hosted-runner CPUs we can't reach otherwise: Apple
 # Silicon VM (macos-15), Azure ARM/Neoverse-N2 (ubuntu-24.04-arm),
 # Azure Zen 3 (ubuntu-latest), Azure Zen 4c (windows-latest), Intel
-# Mac Coffee Lake (macos-15-intel). Reference binaries are fetched
-# per-OS so CI rows carry turbo/ParPar comparison columns; results
-# land in BENCHMARKS.md's "CI-hosted runners" section.
+# Mac Coffee Lake (macos-15-intel). These shared runners are too noisy
+# for benchmark evidence, so artifacts are smoke/dispatch data only and
+# are not part of benchmarks.json, BENCHMARKS.md or the project-site
+# dashboard.
 on:
   push:
     branches: [master, exp/bench-matrix]
@@ -33,22 +34,19 @@ jobs:
       - name: identify CPU
         shell: bash
         run: |
-          {
-            set -x
-            echo "runner: $RUNNER_OS $RUNNER_ARCH"
-            uname -a
-            case "$RUNNER_OS" in
-              Linux)
-                lscpu | grep -i 'model name' || true
-                lscpu | grep -i flags | tr ' ' '\n' | \
-                  grep -xE 'avx2|avx512f|avx512bw|avx512vl|avx512vbmi|gfni|sse4_2|pmull|sha3' | sort -u || true ;;
-              macOS)
-                sysctl -n machdep.cpu.brand_string || true
-                sysctl hw 2>/dev/null | grep -i 'optional' | head -20 || true ;;
-              Windows)
-                powershell -NoProfile -Command "(Get-CimInstance Win32_Processor).Name" || true ;;
-            esac
-          } 2>&1 | tee runner-info.txt
+          set -x
+          uname -a
+          case "$RUNNER_OS" in
+            Linux)
+              lscpu | grep -i 'model name' || true
+              lscpu | grep -i flags | tr ' ' '\n' | \
+                grep -xE 'avx2|avx512f|avx512bw|avx512vl|avx512vbmi|gfni|sse4_2|pmull|sha3' | sort -u || true ;;
+            macOS)
+              sysctl -n machdep.cpu.brand_string || true
+              sysctl hw 2>/dev/null | grep -i 'optional' | head -20 || true ;;
+            Windows)
+              powershell -NoProfile -Command "(Get-CimInstance Win32_Processor).Name" || true ;;
+          esac
 
       - name: mount tmpfs workdir (linux)
         if: runner.os == 'Linux'
@@ -94,15 +92,10 @@ jobs:
         shell: bash
         run: |
           PY=$(command -v python3 || command -v python)
-          CMD=("$PY" scripts/bench.py --small)
-          if [ -n "${TURBO_BIN:-}" ]; then
-            CMD+=(--turbo "$TURBO_BIN" --ref "$REF_BIN")
-          fi
-          CMD+=(--tag "ci-$RUNNER_OS-$RUNNER_ARCH")
-          if [ "$RUNNER_OS" = Linux ]; then
-            CMD+=(--workdir /tmp/bench-tmpfs)
-          fi
-          "${CMD[@]}" | tee bench-results.txt
+          WD=""; [ "$RUNNER_OS" = Linux ] && WD="--workdir /tmp/bench-tmpfs"
+          REFS=""; [ -n "$TURBO_BIN" ] && REFS="--turbo $TURBO_BIN --ref $REF_BIN"
+          "$PY" scripts/bench.py --small $REFS \
+            --tag "ci-$RUNNER_OS-$RUNNER_ARCH" $WD | tee bench-results.txt
 
       # Forced-method create sweep: every implemented kernel name from
       # GF_METHODS. Unsupported methods FAIL fast (clean exit), supported
@@ -111,10 +104,7 @@ jobs:
         shell: bash
         run: |
           PY=$(command -v python3 || command -v python)
-          BASE=("$PY" scripts/bench.py --small --no-build)
-          if [ "$RUNNER_OS" = Linux ]; then
-            BASE+=(--workdir /tmp/bench-tmpfs)
-          fi
+          WD=""; [ "$RUNNER_OS" = Linux ] && WD="--workdir /tmp/bench-tmpfs"
           METHODS="lookup lookup-sse 3p_lookup \
             shuffle-neon clmul-neon clmul-sha3 \
             shuffle128-sve shuffle128-sve2 shuffle512-sve2 clmul-sve2 \
@@ -124,76 +114,20 @@ jobs:
             affine-sse affine-avx2 affine-avx512 \
             affine2x-sse affine2x-avx2 affine2x-avx512"
           for m in $METHODS; do
-            "${BASE[@]}" --create-only \
-              --method "$m" --tag "ci-$RUNNER_OS-$RUNNER_ARCH-m=$m" \
+            "$PY" scripts/bench.py --small --no-build --create-only \
+              --method "$m" --tag "ci-$RUNNER_OS-$RUNNER_ARCH-m=$m" $WD \
               | tee -a bench-results.txt || true
           done
           # env-toggle A/B on the auto-picked kernel
-          PARPAR_NO_PACKED=1 "${BASE[@]}" \
-            --create-only --tag "ci-$RUNNER_OS-$RUNNER_ARCH-nopacked" \
+          PARPAR_NO_PACKED=1 "$PY" scripts/bench.py --small --no-build \
+            --create-only --tag "ci-$RUNNER_OS-$RUNNER_ARCH-nopacked" $WD \
             | tee -a bench-results.txt || true
-          PARPAR_CTRL_PREFETCH=1 "${BASE[@]}" \
-            --create-only --tag "ci-$RUNNER_OS-$RUNNER_ARCH-ctrlpf" \
+          PARPAR_CTRL_PREFETCH=1 "$PY" scripts/bench.py --small --no-build \
+            --create-only --tag "ci-$RUNNER_OS-$RUNNER_ARCH-ctrlpf" $WD \
             | tee -a bench-results.txt || true
 
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: bench-matrix-${{ matrix.label }}
-          path: |
-            bench-results.txt
-            runner-info.txt
-
-  publish-site:
-    name: publish benchmark site
-    needs: bench
-    if: github.ref_name == 'master'
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    permissions:
-      contents: write
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          path: source
-      - uses: actions/download-artifact@v8
-        with:
-          pattern: bench-matrix-*
-          path: bench-artifacts
-          merge-multiple: false
-      - uses: actions/checkout@v7
-        with:
-          ref: gh-pages
-          path: gh-pages
-          fetch-depth: 0
-      - name: render, commit and push gh-pages
-        working-directory: gh-pages
-        shell: bash
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          for attempt in 1 2 3; do
-            echo "publish attempt $attempt"
-            python3 ../source/scripts/build_bench_site.py \
-              --artifacts ../bench-artifacts \
-              --site . \
-              --static ../source/site \
-              --run-id "$GITHUB_RUN_ID" \
-              --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/$GITHUB_RUN_ID" \
-              --sha "$GITHUB_SHA" \
-              --branch "$GITHUB_REF_NAME" \
-              --repository "${{ github.server_url }}/${{ github.repository }}"
-            if [ -z "$(git status --porcelain)" ]; then
-              echo "benchmark site already up to date"
-              exit 0
-            fi
-            git add index.html .nojekyll assets benchmarks
-            git commit -m "Update benchmark dashboard"
-            if git push origin HEAD:gh-pages; then
-              exit 0
-            fi
-            git fetch origin gh-pages
-            git reset --hard origin/gh-pages
-          done
-          echo "failed to push gh-pages after 3 attempts" >&2
-          exit 1
+          path: bench-results.txt

@@ -1,0 +1,1890 @@
+{
+  "schema": 1,
+  "updated": "2026-12-25",
+  "implementations": [
+    {
+      "id": "parpar-rs",
+      "name": "parpar-rs"
+    },
+    {
+      "id": "upstream-parpar",
+      "name": "ParPar"
+    },
+    {
+      "id": "par2cmdline-turbo",
+      "name": "par2cmdline-turbo"
+    }
+  ],
+  "operations": [
+    {
+      "id": "create-multi",
+      "name": "Create multi-file",
+      "short_name": "multi",
+      "section": "creation"
+    },
+    {
+      "id": "create-single",
+      "name": "Create single-file",
+      "short_name": "single",
+      "section": "creation"
+    },
+    {
+      "id": "verify-multi",
+      "name": "Verify multi-file",
+      "short_name": "multi",
+      "section": "verification"
+    },
+    {
+      "id": "verify-single",
+      "name": "Verify single-file",
+      "short_name": "single",
+      "section": "verification"
+    },
+    {
+      "id": "repair-corrupt",
+      "name": "Repair corruption",
+      "short_name": "repair",
+      "section": "repair"
+    },
+    {
+      "id": "scan-misalign",
+      "name": "Scan misaligned damage",
+      "short_name": "scan",
+      "section": "scan"
+    }
+  ],
+  "datasets": [
+    {
+      "id": "full",
+      "name": "full dataset",
+      "single": "2 GiB",
+      "multi": "20 x 100 MiB"
+    },
+    {
+      "id": "small",
+      "name": "reduced small dataset",
+      "single": "1 GiB",
+      "multi": "10 x 50 MiB"
+    },
+    {
+      "id": "atom-200m",
+      "name": "reduced Atom dataset",
+      "single": "200 MiB",
+      "multi": "4 x 50 MiB"
+    },
+    {
+      "id": "legacy-256m",
+      "name": "reduced legacy dataset",
+      "total": "256 MiB"
+    },
+    {
+      "id": "kirkwood-16m",
+      "name": "16 MiB Kirkwood dataset",
+      "single": "1 file",
+      "multi": "8 x 2 MiB",
+      "slice_size": "256 KiB"
+    }
+  ],
+  "systems": [
+    {
+      "id": "sandy-bridge",
+      "name": "Sandy Bridge",
+      "result_name": "Sandy Bridge",
+      "arch": "x86-64",
+      "cpu": "2x Intel Xeon E5-2670, 2.60GHz",
+      "cores": "16C/32T",
+      "isa": "AVX, SSSE3",
+      "kernel": "Shuffle (SSSE3)",
+      "dataset": "full",
+      "upstream_parpar_version": "0.6.0"
+    },
+    {
+      "id": "broadwell",
+      "name": "Broadwell",
+      "result_name": "Broadwell",
+      "arch": "x86-64",
+      "cpu": "2x Intel Xeon E5-2680 v4, 2.40GHz",
+      "cores": "28C/56T",
+      "isa": "AVX2",
+      "kernel": "Shuffle (AVX2)",
+      "dataset": "full",
+      "upstream_parpar_version": "0.6.0"
+    },
+    {
+      "id": "neoverse-n1",
+      "name": "Neoverse-N1",
+      "result_name": "Neoverse-N1",
+      "arch": "aarch64",
+      "cpu": "Ampere Neoverse-N1",
+      "cores": "12",
+      "isa": "NEON, PMULL",
+      "kernel": "CLMul (NEON)",
+      "dataset": "full",
+      "upstream_parpar_version": "0.4.6"
+    },
+    {
+      "id": "zen1",
+      "name": "Zen 1",
+      "result_name": "Zen 1",
+      "arch": "x86-64",
+      "cpu": "Ryzen 7 1700X",
+      "cores": "8C/16T",
+      "isa": "AVX2",
+      "kernel": "Shuffle (AVX2)",
+      "dataset": "full",
+      "upstream_parpar_version": "0.6.0"
+    },
+    {
+      "id": "kabylake-r",
+      "name": "Kaby Lake-R",
+      "result_name": "Kaby Lake-R",
+      "arch": "x86-64",
+      "cpu": "Intel Core i7-8550U, 1.80GHz",
+      "cores": "4C/8T",
+      "isa": "AVX2",
+      "kernel": "Shuffle (AVX2)",
+      "dataset": "full",
+      "upstream_parpar_version": "0.6.0"
+    },
+    {
+      "id": "zen3",
+      "name": "Zen 3",
+      "result_name": "Zen 3",
+      "arch": "x86-64",
+      "cpu": "Ryzen 7 5800X",
+      "cores": "8C/16T",
+      "isa": "AVX2, VAES, VPCLMULQDQ",
+      "kernel": "Shuffle (AVX2)",
+      "dataset": "full",
+      "upstream_parpar_version": "0.6.0"
+    },
+    {
+      "id": "zen4",
+      "name": "Zen 4",
+      "result_name": "Zen 4 (7950X3D)",
+      "arch": "x86-64",
+      "cpu": "Ryzen 9 7950X3D",
+      "cores": "8 CPU",
+      "isa": "GFNI, AVX-512, VBMI",
+      "kernel": "Affine (GFNI+AVX512)",
+      "dataset": "full",
+      "upstream_parpar_version": "0.6.0"
+    },
+    {
+      "id": "zen5",
+      "name": "Zen 5",
+      "result_name": "Zen 5",
+      "arch": "x86-64",
+      "cpu": "Ryzen 9 9950X",
+      "cores": "4 CPU",
+      "isa": "GFNI, AVX-512, VBMI",
+      "kernel": "Affine (GFNI+AVX512)",
+      "dataset": "small",
+      "upstream_parpar_version": "0.6.0"
+    },
+    {
+      "id": "alder-lake-n",
+      "name": "Alder Lake-N",
+      "result_name": "Alder Lake-N (N100)",
+      "arch": "x86-64",
+      "cpu": "Intel N100 (Gracemont)",
+      "cores": "4C/4T",
+      "isa": "GFNI, AVX2, VAES, VPCLMULQDQ",
+      "kernel": "Affine (GFNI+AVX2)",
+      "dataset": "full",
+      "upstream_parpar_version": "0.6.0"
+    },
+    {
+      "id": "apple-m4",
+      "name": "Apple M4",
+      "result_name": "Apple M4",
+      "arch": "aarch64",
+      "cpu": "Apple M4",
+      "cores": "8 CPU",
+      "isa": "NEON, PMULL, SHA3",
+      "kernel": "CLMul (SHA3)",
+      "dataset": "small",
+      "upstream_parpar_version": "0.6.0"
+    },
+    {
+      "id": "apple-m3",
+      "name": "Apple M3",
+      "result_name": "Apple M3",
+      "arch": "aarch64",
+      "cpu": "Apple M3",
+      "cores": "11 CPU",
+      "isa": "NEON, PMULL, SHA3",
+      "kernel": "CLMul (SHA3)",
+      "dataset": "small",
+      "upstream_parpar_version": "0.6.0"
+    },
+    {
+      "id": "cortex-a72",
+      "name": "Cortex-A72",
+      "result_name": "Cortex-A72",
+      "arch": "aarch64",
+      "cpu": "Broadcom BCM2711 Cortex-A72, 1.50GHz (Pi 4)",
+      "cores": "4C/4T",
+      "isa": "NEON, CRC32",
+      "kernel": "CLMul (NEON)",
+      "dataset": "small",
+      "upstream_parpar_version": "0.6.0"
+    },
+    {
+      "id": "atom-n2800",
+      "name": "Atom N2800",
+      "result_name": "Atom N2800",
+      "arch": "x86-64",
+      "cpu": "Intel Atom N2800, 1.86GHz (Bonnell)",
+      "cores": "2C/4T",
+      "isa": "SSSE3 (no SSE4/AVX)",
+      "kernel": "XOR-Jit (SSE2)",
+      "dataset": "atom-200m",
+      "upstream_parpar_version": null
+    },
+    {
+      "id": "core2-duo",
+      "name": "Core 2 Duo",
+      "result_name": "Core 2 Duo E7500",
+      "arch": "x86-64",
+      "cpu": "Intel Core 2 Duo E7500, 2.93GHz (Wolfdale)",
+      "cores": "2C/2T",
+      "isa": "SSSE3 (no SSE4.2/AVX)",
+      "kernel": "Shuffle (SSSE3)",
+      "dataset": "legacy-256m",
+      "upstream_parpar_version": null
+    },
+    {
+      "id": "athlon-ii-x4",
+      "name": "Athlon II X4",
+      "result_name": "Athlon II X4 630",
+      "arch": "x86-64",
+      "cpu": "AMD Athlon II X4 630, 2.80GHz (K10/Propus)",
+      "cores": "4C/4T",
+      "isa": "SSE3+SSE4a (no SSSE3!)",
+      "kernel": "XOR-Jit (SSE2)",
+      "dataset": "legacy-256m",
+      "upstream_parpar_version": null
+    },
+    {
+      "id": "kirkwood",
+      "name": "Kirkwood",
+      "result_name": "Kirkwood",
+      "arch": "armv5te",
+      "cpu": "Marvell Feroceon 88FR131, 1.20GHz",
+      "cores": "1",
+      "isa": "(none: no NEON/SIMD)",
+      "kernel": "Lookup",
+      "dataset": "kirkwood-16m",
+      "upstream_parpar_version": null
+    }
+  ],
+  "results": [
+    {
+      "system": "sandy-bridge",
+      "operation": "create-multi",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 4.57,
+          "cpu": 135
+        },
+        "upstream-parpar": {
+          "wall": 15.42,
+          "cpu": 452
+        },
+        "par2cmdline-turbo": {
+          "wall": 8.12,
+          "cpu": 98
+        }
+      }
+    },
+    {
+      "system": "sandy-bridge",
+      "operation": "create-single",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 7.42,
+          "cpu": 137
+        },
+        "upstream-parpar": {
+          "wall": 16.22,
+          "cpu": 475
+        },
+        "par2cmdline-turbo": {
+          "wall": 8.38,
+          "cpu": 102
+        }
+      }
+    },
+    {
+      "system": "broadwell",
+      "operation": "create-multi",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 3.01,
+          "cpu": 98
+        },
+        "upstream-parpar": {
+          "wall": 3.79,
+          "cpu": 114
+        },
+        "par2cmdline-turbo": {
+          "wall": 7.41,
+          "cpu": 128
+        }
+      }
+    },
+    {
+      "system": "broadwell",
+      "operation": "create-single",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 6.42,
+          "cpu": 110
+        },
+        "upstream-parpar": {
+          "wall": 6.63,
+          "cpu": 133
+        },
+        "par2cmdline-turbo": {
+          "wall": 7.29,
+          "cpu": 134
+        }
+      }
+    },
+    {
+      "system": "neoverse-n1",
+      "operation": "create-multi",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 6.43,
+          "cpu": 52
+        },
+        "upstream-parpar": {
+          "wall": 7.53,
+          "cpu": 71
+        },
+        "par2cmdline-turbo": {
+          "wall": 9.39,
+          "cpu": 70
+        }
+      }
+    },
+    {
+      "system": "neoverse-n1",
+      "operation": "create-single",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 6.82,
+          "cpu": 55
+        },
+        "upstream-parpar": {
+          "wall": 8.07,
+          "cpu": 76
+        },
+        "par2cmdline-turbo": {
+          "wall": 12.04,
+          "cpu": 72
+        }
+      }
+    },
+    {
+      "system": "zen1",
+      "operation": "create-multi",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 5.69,
+          "cpu": 82
+        },
+        "upstream-parpar": {
+          "wall": 6.23,
+          "cpu": 82
+        },
+        "par2cmdline-turbo": {
+          "wall": 6.86,
+          "cpu": 67
+        }
+      }
+    },
+    {
+      "system": "zen1",
+      "operation": "create-single",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 6.01,
+          "cpu": 85
+        },
+        "upstream-parpar": {
+          "wall": 6.61,
+          "cpu": 86
+        },
+        "par2cmdline-turbo": {
+          "wall": 7.09,
+          "cpu": 69
+        }
+      }
+    },
+    {
+      "system": "kabylake-r",
+      "operation": "create-multi",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 6.85,
+          "cpu": 51
+        },
+        "upstream-parpar": {
+          "wall": 8.22,
+          "cpu": 57
+        },
+        "par2cmdline-turbo": {
+          "wall": 8.83,
+          "cpu": 55
+        }
+      }
+    },
+    {
+      "system": "kabylake-r",
+      "operation": "create-single",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 7.83,
+          "cpu": 60
+        },
+        "upstream-parpar": {
+          "wall": 8.42,
+          "cpu": 60
+        },
+        "par2cmdline-turbo": {
+          "wall": 8.98,
+          "cpu": 57
+        }
+      }
+    },
+    {
+      "system": "zen3",
+      "operation": "create-multi",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 3.42,
+          "cpu": 31
+        },
+        "upstream-parpar": {
+          "wall": 3.6,
+          "cpu": 31
+        },
+        "par2cmdline-turbo": {
+          "wall": 4.75,
+          "cpu": 38
+        }
+      }
+    },
+    {
+      "system": "zen3",
+      "operation": "create-single",
+      "best": [
+        "upstream-parpar"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 4.22,
+          "cpu": 31
+        },
+        "upstream-parpar": {
+          "wall": 3.9,
+          "cpu": 32
+        },
+        "par2cmdline-turbo": {
+          "wall": 4.89,
+          "cpu": 35
+        }
+      }
+    },
+    {
+      "system": "zen4",
+      "operation": "create-multi",
+      "best": [
+        "upstream-parpar"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 2.62,
+          "cpu": 14
+        },
+        "upstream-parpar": {
+          "wall": 2,
+          "cpu": 13
+        },
+        "par2cmdline-turbo": {
+          "wall": 4.26,
+          "cpu": 13
+        }
+      }
+    },
+    {
+      "system": "zen4",
+      "operation": "create-single",
+      "best": [
+        "upstream-parpar"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 4.61,
+          "cpu": 18
+        },
+        "upstream-parpar": {
+          "wall": 4.15,
+          "cpu": 15
+        },
+        "par2cmdline-turbo": {
+          "wall": 4.43,
+          "cpu": 12
+        }
+      }
+    },
+    {
+      "system": "zen5",
+      "operation": "create-multi",
+      "best": [
+        "upstream-parpar"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 1.61,
+          "cpu": 4
+        },
+        "upstream-parpar": {
+          "wall": 0.81,
+          "cpu": 3
+        },
+        "par2cmdline-turbo": {
+          "wall": 1.41,
+          "cpu": 3
+        }
+      },
+      "notes": "Reduced dataset (1 GiB single + 10 x 50 MiB multi). turbo is ahead of parpar-rs in wall clock on this small 4-core VM, while upstream ParPar is fastest overall."
+    },
+    {
+      "system": "zen5",
+      "operation": "create-single",
+      "best": [
+        "upstream-parpar"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 1.4,
+          "cpu": 4
+        },
+        "upstream-parpar": {
+          "wall": 1.11,
+          "cpu": 3
+        },
+        "par2cmdline-turbo": {
+          "wall": 1.41,
+          "cpu": 3
+        }
+      }
+    },
+    {
+      "system": "alder-lake-n",
+      "operation": "create-multi",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 8.85,
+          "cpu": 31
+        },
+        "upstream-parpar": {
+          "wall": 18.23,
+          "cpu": 70
+        },
+        "par2cmdline-turbo": {
+          "wall": 9.14,
+          "cpu": 30
+        }
+      }
+    },
+    {
+      "system": "alder-lake-n",
+      "operation": "create-single",
+      "best": [
+        "par2cmdline-turbo"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 11.51,
+          "cpu": 41
+        },
+        "upstream-parpar": {
+          "wall": 19.82,
+          "cpu": 76
+        },
+        "par2cmdline-turbo": {
+          "wall": 9.51,
+          "cpu": 32
+        }
+      },
+      "notes": "Documented low-core exception: turbo leads single-file creation on the four-core Gracemont host; serial input hashing and pipeline overhead dominate this shape."
+    },
+    {
+      "system": "apple-m4",
+      "operation": "create-multi",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.41,
+          "cpu": 2.5
+        },
+        "upstream-parpar": {
+          "wall": 0.4,
+          "cpu": 2.2
+        },
+        "par2cmdline-turbo": {
+          "wall": 0.72,
+          "cpu": 2
+        }
+      }
+    },
+    {
+      "system": "apple-m4",
+      "operation": "create-single",
+      "best": [
+        "upstream-parpar"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 1.6,
+          "cpu": 8.5
+        },
+        "upstream-parpar": {
+          "wall": 1.45,
+          "cpu": 7.2
+        },
+        "par2cmdline-turbo": {
+          "wall": 1.72,
+          "cpu": 7.2
+        }
+      }
+    },
+    {
+      "system": "apple-m3",
+      "operation": "create-multi",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.39,
+          "cpu": 2.9
+        },
+        "upstream-parpar": {
+          "wall": 0.4,
+          "cpu": 2.6
+        },
+        "par2cmdline-turbo": {
+          "wall": 0.78,
+          "cpu": 2.2
+        }
+      }
+    },
+    {
+      "system": "apple-m3",
+      "operation": "create-single",
+      "best": [
+        "upstream-parpar"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 1.59,
+          "cpu": 9.2
+        },
+        "upstream-parpar": {
+          "wall": 1.47,
+          "cpu": 7.8
+        },
+        "par2cmdline-turbo": {
+          "wall": 1.71,
+          "cpu": 7.6
+        }
+      }
+    },
+    {
+      "system": "cortex-a72",
+      "operation": "create-multi",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 5.18,
+          "cpu": 17
+        },
+        "upstream-parpar": {
+          "wall": 8.24,
+          "cpu": 28
+        },
+        "par2cmdline-turbo": {
+          "wall": 5.36,
+          "cpu": 17
+        }
+      }
+    },
+    {
+      "system": "cortex-a72",
+      "operation": "create-single",
+      "best": [
+        "par2cmdline-turbo"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 17.32,
+          "cpu": 55
+        },
+        "upstream-parpar": {
+          "wall": 29.87,
+          "cpu": 103
+        },
+        "par2cmdline-turbo": {
+          "wall": 16.73,
+          "cpu": 59
+        }
+      }
+    },
+    {
+      "system": "atom-n2800",
+      "operation": "create-multi",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 2.75
+        },
+        "par2cmdline-turbo": {
+          "wall": 2.78,
+          "cpu": 7.6
+        }
+      }
+    },
+    {
+      "system": "atom-n2800",
+      "operation": "create-single",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 2.78
+        },
+        "par2cmdline-turbo": {
+          "wall": 2.84,
+          "cpu": 7.7
+        }
+      }
+    },
+    {
+      "system": "core2-duo",
+      "operation": "create-single",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 1.47,
+          "cpu": 2.5
+        },
+        "par2cmdline-turbo": {
+          "wall": 1.49,
+          "cpu": 2.4
+        }
+      }
+    },
+    {
+      "system": "athlon-ii-x4",
+      "operation": "create-single",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 1.57,
+          "cpu": 4.8
+        },
+        "par2cmdline-turbo": {
+          "wall": 1.56,
+          "cpu": 4.5
+        }
+      }
+    },
+    {
+      "system": "kirkwood",
+      "operation": "create-multi",
+      "best": [],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 4.06,
+          "cpu": 3.5
+        }
+      }
+    },
+    {
+      "system": "kirkwood",
+      "operation": "create-single",
+      "best": [],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 4.05,
+          "cpu": 3.4
+        }
+      }
+    },
+    {
+      "system": "sandy-bridge",
+      "operation": "verify-single",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.6,
+          "cpu": 8
+        },
+        "par2cmdline-turbo": {
+          "wall": 6.17,
+          "cpu": 6
+        }
+      }
+    },
+    {
+      "system": "sandy-bridge",
+      "operation": "verify-multi",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.59,
+          "cpu": 7
+        },
+        "par2cmdline-turbo": {
+          "wall": 3.24,
+          "cpu": 6
+        }
+      }
+    },
+    {
+      "system": "broadwell",
+      "operation": "verify-single",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.9,
+          "cpu": 10
+        },
+        "par2cmdline-turbo": {
+          "wall": 6.01,
+          "cpu": 6
+        }
+      }
+    },
+    {
+      "system": "broadwell",
+      "operation": "verify-multi",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.88,
+          "cpu": 10
+        },
+        "par2cmdline-turbo": {
+          "wall": 3.77,
+          "cpu": 7
+        }
+      }
+    },
+    {
+      "system": "neoverse-n1",
+      "operation": "verify-single",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.6,
+          "cpu": 6
+        },
+        "par2cmdline-turbo": {
+          "wall": 5.71,
+          "cpu": 6
+        }
+      }
+    },
+    {
+      "system": "neoverse-n1",
+      "operation": "verify-multi",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.68,
+          "cpu": 6
+        },
+        "par2cmdline-turbo": {
+          "wall": 3.08,
+          "cpu": 6
+        }
+      }
+    },
+    {
+      "system": "zen1",
+      "operation": "verify-single",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.66,
+          "cpu": 8
+        },
+        "par2cmdline-turbo": {
+          "wall": 3.77,
+          "cpu": 4
+        }
+      }
+    },
+    {
+      "system": "zen1",
+      "operation": "verify-multi",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.64,
+          "cpu": 8
+        },
+        "par2cmdline-turbo": {
+          "wall": 2.1,
+          "cpu": 4
+        }
+      }
+    },
+    {
+      "system": "kabylake-r",
+      "operation": "verify-single",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.74,
+          "cpu": 5
+        },
+        "par2cmdline-turbo": {
+          "wall": 3.23,
+          "cpu": 3
+        }
+      }
+    },
+    {
+      "system": "kabylake-r",
+      "operation": "verify-multi",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.71,
+          "cpu": 5
+        },
+        "par2cmdline-turbo": {
+          "wall": 1.87,
+          "cpu": 4
+        }
+      }
+    },
+    {
+      "system": "zen3",
+      "operation": "verify-single",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.53
+        },
+        "par2cmdline-turbo": {
+          "wall": 3.13
+        }
+      }
+    },
+    {
+      "system": "zen3",
+      "operation": "verify-multi",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.55
+        },
+        "par2cmdline-turbo": {
+          "wall": 1.48
+        }
+      }
+    },
+    {
+      "system": "zen4",
+      "operation": "verify-single",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.51
+        },
+        "par2cmdline-turbo": {
+          "wall": 3.89
+        }
+      }
+    },
+    {
+      "system": "zen4",
+      "operation": "verify-multi",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.5
+        },
+        "par2cmdline-turbo": {
+          "wall": 2.09
+        }
+      }
+    },
+    {
+      "system": "zen5",
+      "operation": "verify-single",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.33
+        },
+        "par2cmdline-turbo": {
+          "wall": 1.25
+        }
+      }
+    },
+    {
+      "system": "zen5",
+      "operation": "verify-multi",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.38
+        },
+        "par2cmdline-turbo": {
+          "wall": 0.67
+        }
+      }
+    },
+    {
+      "system": "alder-lake-n",
+      "operation": "verify-single",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 1.23,
+          "cpu": 5
+        },
+        "par2cmdline-turbo": {
+          "wall": 3.94,
+          "cpu": 4
+        }
+      }
+    },
+    {
+      "system": "alder-lake-n",
+      "operation": "verify-multi",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 1.19,
+          "cpu": 5
+        },
+        "par2cmdline-turbo": {
+          "wall": 2.22,
+          "cpu": 4
+        }
+      }
+    },
+    {
+      "system": "apple-m4",
+      "operation": "verify-single",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.31,
+          "cpu": 2.1
+        },
+        "par2cmdline-turbo": {
+          "wall": 1.45,
+          "cpu": 1.5
+        }
+      }
+    },
+    {
+      "system": "apple-m4",
+      "operation": "verify-multi",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.17,
+          "cpu": 1.1
+        },
+        "par2cmdline-turbo": {
+          "wall": 0.41,
+          "cpu": 0.7
+        }
+      }
+    },
+    {
+      "system": "apple-m3",
+      "operation": "verify-single",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.21,
+          "cpu": 2.2
+        },
+        "par2cmdline-turbo": {
+          "wall": 1.46,
+          "cpu": 1.5
+        }
+      }
+    },
+    {
+      "system": "apple-m3",
+      "operation": "verify-multi",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.11,
+          "cpu": 1.1
+        },
+        "par2cmdline-turbo": {
+          "wall": 0.41,
+          "cpu": 0.8
+        }
+      }
+    },
+    {
+      "system": "cortex-a72",
+      "operation": "verify-single",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 1.86,
+          "cpu": 7
+        },
+        "par2cmdline-turbo": {
+          "wall": 7.22,
+          "cpu": 7
+        }
+      }
+    },
+    {
+      "system": "cortex-a72",
+      "operation": "verify-multi",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.97,
+          "cpu": 3
+        },
+        "par2cmdline-turbo": {
+          "wall": 1.92,
+          "cpu": 4
+        }
+      }
+    },
+    {
+      "system": "atom-n2800",
+      "operation": "verify-single",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.71
+        },
+        "par2cmdline-turbo": {
+          "wall": 1.87
+        }
+      }
+    },
+    {
+      "system": "atom-n2800",
+      "operation": "verify-multi",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.8
+        },
+        "par2cmdline-turbo": {
+          "wall": 1.02
+        }
+      }
+    },
+    {
+      "system": "core2-duo",
+      "operation": "verify-single",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.5
+        },
+        "par2cmdline-turbo": {
+          "wall": 1.16
+        }
+      }
+    },
+    {
+      "system": "athlon-ii-x4",
+      "operation": "verify-single",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.31
+        },
+        "par2cmdline-turbo": {
+          "wall": 1.18
+        }
+      }
+    },
+    {
+      "system": "kirkwood",
+      "operation": "verify-single",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.65,
+          "cpu": 0.5
+        }
+      }
+    },
+    {
+      "system": "sandy-bridge",
+      "operation": "repair-corrupt",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 2.81,
+          "cpu": 47
+        },
+        "par2cmdline-turbo": {
+          "wall": 5.24,
+          "cpu": 16
+        }
+      }
+    },
+    {
+      "system": "broadwell",
+      "operation": "repair-corrupt",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 3.08
+        },
+        "par2cmdline-turbo": {
+          "wall": 5.23
+        }
+      }
+    },
+    {
+      "system": "neoverse-n1",
+      "operation": "repair-corrupt",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 3.87,
+          "cpu": 20
+        },
+        "par2cmdline-turbo": {
+          "wall": 5.34,
+          "cpu": 15
+        }
+      }
+    },
+    {
+      "system": "zen1",
+      "operation": "repair-corrupt",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 2.7,
+          "cpu": 24
+        },
+        "par2cmdline-turbo": {
+          "wall": 3.6,
+          "cpu": 12
+        }
+      }
+    },
+    {
+      "system": "kabylake-r",
+      "operation": "repair-corrupt",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 2.48,
+          "cpu": 13
+        },
+        "par2cmdline-turbo": {
+          "wall": 3.09,
+          "cpu": 8
+        }
+      }
+    },
+    {
+      "system": "zen3",
+      "operation": "repair-corrupt",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 1.62,
+          "cpu": 11
+        },
+        "par2cmdline-turbo": {
+          "wall": 2.36,
+          "cpu": 6
+        }
+      }
+    },
+    {
+      "system": "zen4",
+      "operation": "repair-corrupt",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 1.97
+        },
+        "par2cmdline-turbo": {
+          "wall": 2.92
+        }
+      }
+    },
+    {
+      "system": "zen5",
+      "operation": "repair-corrupt",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.9
+        },
+        "par2cmdline-turbo": {
+          "wall": 0.99
+        }
+      }
+    },
+    {
+      "system": "alder-lake-n",
+      "operation": "repair-corrupt",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 3.8,
+          "cpu": 12
+        },
+        "par2cmdline-turbo": {
+          "wall": 3.82,
+          "cpu": 8
+        }
+      }
+    },
+    {
+      "system": "apple-m4",
+      "operation": "repair-corrupt",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.47,
+          "cpu": 2
+        },
+        "par2cmdline-turbo": {
+          "wall": 0.74,
+          "cpu": 1.4
+        }
+      }
+    },
+    {
+      "system": "apple-m3",
+      "operation": "repair-corrupt",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.41,
+          "cpu": 2.2
+        },
+        "par2cmdline-turbo": {
+          "wall": 0.71,
+          "cpu": 1.4
+        }
+      }
+    },
+    {
+      "system": "cortex-a72",
+      "operation": "repair-corrupt",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 4.29,
+          "cpu": 12
+        },
+        "par2cmdline-turbo": {
+          "wall": 4.75,
+          "cpu": 11
+        }
+      }
+    },
+    {
+      "system": "kirkwood",
+      "operation": "repair-corrupt",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 3.03,
+          "cpu": 1.9
+        }
+      },
+      "note": "1 block"
+    },
+    {
+      "system": "atom-n2800",
+      "operation": "repair-corrupt",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 1.47
+        },
+        "par2cmdline-turbo": {
+          "wall": 2.44
+        }
+      },
+      "note": "10 MiB damage"
+    },
+    {
+      "system": "core2-duo",
+      "operation": "repair-corrupt",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 1.66
+        }
+      },
+      "note": "8 MiB damage"
+    },
+    {
+      "system": "athlon-ii-x4",
+      "operation": "repair-corrupt",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 1.51
+        },
+        "par2cmdline-turbo": {
+          "wall": 3.58
+        }
+      },
+      "note": "8 MiB damage"
+    },
+    {
+      "system": "sandy-bridge",
+      "operation": "scan-misalign",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 2.28,
+          "cpu": 30
+        },
+        "par2cmdline-turbo": {
+          "wall": 4.86,
+          "cpu": 13
+        }
+      }
+    },
+    {
+      "system": "broadwell",
+      "operation": "scan-misalign",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 3.07
+        },
+        "par2cmdline-turbo": {
+          "wall": 5.13
+        }
+      }
+    },
+    {
+      "system": "neoverse-n1",
+      "operation": "scan-misalign",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 2.91,
+          "cpu": 16
+        },
+        "par2cmdline-turbo": {
+          "wall": 4.84,
+          "cpu": 11
+        }
+      }
+    },
+    {
+      "system": "zen1",
+      "operation": "scan-misalign",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 2.75,
+          "cpu": 23
+        },
+        "par2cmdline-turbo": {
+          "wall": 3.25,
+          "cpu": 10
+        }
+      }
+    },
+    {
+      "system": "kabylake-r",
+      "operation": "scan-misalign",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 2.44,
+          "cpu": 12
+        },
+        "par2cmdline-turbo": {
+          "wall": 2.72,
+          "cpu": 6
+        }
+      }
+    },
+    {
+      "system": "zen3",
+      "operation": "scan-misalign",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 1.68
+        },
+        "par2cmdline-turbo": {
+          "wall": 2.13
+        }
+      }
+    },
+    {
+      "system": "zen4",
+      "operation": "scan-misalign",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 2.07
+        },
+        "par2cmdline-turbo": {
+          "wall": 2.78
+        }
+      }
+    },
+    {
+      "system": "zen5",
+      "operation": "scan-misalign",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.87
+        },
+        "par2cmdline-turbo": {
+          "wall": 0.94
+        }
+      }
+    },
+    {
+      "system": "alder-lake-n",
+      "operation": "scan-misalign",
+      "best": [
+        "par2cmdline-turbo"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 3.75,
+          "cpu": 11
+        },
+        "par2cmdline-turbo": {
+          "wall": 3.39,
+          "cpu": 7
+        }
+      },
+      "notes": "Documented low-core exception: turbo wins the sliding scan on the four-core Gracemont host; parallel scan overhead outweighs the serialization it avoids."
+    },
+    {
+      "system": "apple-m4",
+      "operation": "scan-misalign",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.43,
+          "cpu": 1.8
+        },
+        "par2cmdline-turbo": {
+          "wall": 0.6,
+          "cpu": 1.2
+        }
+      }
+    },
+    {
+      "system": "apple-m3",
+      "operation": "scan-misalign",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 0.4,
+          "cpu": 2.1
+        },
+        "par2cmdline-turbo": {
+          "wall": 0.57,
+          "cpu": 1.2
+        }
+      }
+    },
+    {
+      "system": "cortex-a72",
+      "operation": "scan-misalign",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 3.9,
+          "cpu": 11
+        },
+        "par2cmdline-turbo": {
+          "wall": 4.05,
+          "cpu": 9
+        }
+      }
+    }
+  ],
+  "adaptive_memory": [
+    {
+      "effective_memory": "2-4 GiB",
+      "strip_positions": "41 (original)",
+      "logical_input_traffic": "1.976x",
+      "solver_memory_print": "327.48 MiB",
+      "estimated_process_peak": "not adaptive"
+    },
+    {
+      "effective_memory": "8 GiB",
+      "strip_positions": "16",
+      "logical_input_traffic": "1.938x",
+      "solver_memory_print": "511.68 MiB",
+      "estimated_process_peak": "0.87 GiB"
+    },
+    {
+      "effective_memory": "16 GiB",
+      "strip_positions": "6",
+      "logical_input_traffic": "1.833x",
+      "solver_memory_print": "1364.48 MiB",
+      "estimated_process_peak": "2.00 GiB"
+    },
+    {
+      "effective_memory": "24 GiB",
+      "strip_positions": "4",
+      "logical_input_traffic": "1.750x",
+      "solver_memory_print": "2046.72 MiB",
+      "estimated_process_peak": "2.90 GiB"
+    },
+    {
+      "effective_memory": "32 GiB",
+      "strip_positions": "3",
+      "logical_input_traffic": "1.667x",
+      "solver_memory_print": "2728.96 MiB",
+      "estimated_process_peak": "3.81 GiB"
+    },
+    {
+      "effective_memory": "64 GiB automatic",
+      "strip_positions": "2",
+      "logical_input_traffic": "1.500x",
+      "solver_memory_print": "4093.44 MiB",
+      "estimated_process_peak": "5.62 GiB (5.71 GiB measured)"
+    },
+    {
+      "effective_memory": "64 GiB, explicit `-m12G`",
+      "strip_positions": "1",
+      "logical_input_traffic": "1.000x",
+      "solver_memory_print": "8186.87 MiB",
+      "estimated_process_peak": "11.04 GiB"
+    }
+  ],
+  "one_pass_ceiling": [
+    {
+      "implementation": "ParPar v0.6.0 reference binary",
+      "input_passes": 42,
+      "wall_seconds": 48.11,
+      "cpu_seconds": 213.0,
+      "sys_seconds": 30.4,
+      "solver_memory": "15.7 MiB",
+      "peak_rss": "24 MiB"
+    },
+    {
+      "implementation": "animetosho/parpar git master `f4fe1ce`, node/native addon",
+      "input_passes": 42,
+      "wall_seconds": 31.75,
+      "cpu_seconds": 239.0,
+      "sys_seconds": 29.0,
+      "solver_memory": "15.7 MiB",
+      "peak_rss": "66 MiB"
+    },
+    {
+      "implementation": "parpar-rs before adaptive creation",
+      "input_passes": 42,
+      "wall_seconds": 36.46,
+      "cpu_seconds": 251.0,
+      "sys_seconds": 37.1,
+      "solver_memory": "19.6 MiB",
+      "peak_rss": "140 MiB"
+    },
+    {
+      "implementation": "parpar-rs one-pass, high-memory tuning",
+      "input_passes": 1,
+      "wall_seconds": 25.04,
+      "cpu_seconds": 269.0,
+      "sys_seconds": 15.2,
+      "solver_memory": "504.3 MiB",
+      "peak_rss": "1.11 GiB"
+    }
+  ]
+}

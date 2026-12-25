@@ -1,5 +1,8 @@
 # Benchmarks
 
+<!-- GENERATED FILE - edit benchmarks.json for data or BENCHMARKS.md.tmpl
+     for text, then run: python3 scripts/render_benchmarks.py -->
+
 Methodology, reproduction instructions, and results for parpar-rs
 performance measurements.
 
@@ -30,6 +33,8 @@ verify/repair implementation; built from source on each machine).
   overwrite). Reported wall clocks are medians. cpu time (user +
   system) is captured alongside: it exposes *efficiency* separately
   from *latency*.
+- Speedup ratios in the generated tables are derived from those wall
+  clock medians; they are not separate measurements.
 - All machines are shared/noisy; treat differences under ~5% as noise.
 
 ## Regression gating
@@ -141,10 +146,10 @@ Wall clock (cpu time in parentheses). Lower is better.
 | multi | **6.85 s** (51 cpu-s) | 8.22 s (57 cpu-s) | 8.83 s (55 cpu-s) |
 | single | **7.83 s** (60 cpu-s) | 8.42 s (60 cpu-s) | 8.98 s (57 cpu-s) |
 | **Zen 3** | | | |
-| multi | **3.42 s** (31 cpu-s) | 3.6 s (31 cpu-s) | 4.75 s (38 cpu-s) |
-| single | 4.22 s (31 cpu-s) | **3.9 s** (32 cpu-s) | 4.89 s (35 cpu-s) |
+| multi | **3.42 s** (31 cpu-s) | 3.60 s (31 cpu-s) | 4.75 s (38 cpu-s) |
+| single | 4.22 s (31 cpu-s) | **3.90 s** (32 cpu-s) | 4.89 s (35 cpu-s) |
 | **Zen 4 (7950X3D)** | | | |
-| multi | 2.62 s (14 cpu-s) | **2.0 s** (13 cpu-s) | 4.26 s (13 cpu-s) |
+| multi | 2.62 s (14 cpu-s) | **2.00 s** (13 cpu-s) | 4.26 s (13 cpu-s) |
 | single | 4.61 s (18 cpu-s) | **4.15 s** (15 cpu-s) | 4.43 s (12 cpu-s) |
 | **Zen 5** | | | |
 | multi | 1.61 s (4 cpu-s) | **0.81 s** (3 cpu-s) | 1.41 s (3 cpu-s) |
@@ -153,7 +158,7 @@ Wall clock (cpu time in parentheses). Lower is better.
 | multi | **8.85 s** (31 cpu-s) | 18.23 s (70 cpu-s) | 9.14 s (30 cpu-s) |
 | single | 11.51 s (41 cpu-s) | 19.82 s (76 cpu-s) | **9.51 s** (32 cpu-s) |
 | **Apple M4** | | | |
-| multi | **0.41 s** (2.5 cpu-s) | 0.40 s (2.2 cpu-s) | 0.72 s (2.0 cpu-s) |
+| multi | **0.41 s** (2.5 cpu-s) | 0.40 s (2.2 cpu-s) | 0.72 s (2 cpu-s) |
 | single | 1.60 s (8.5 cpu-s) | **1.45 s** (7.2 cpu-s) | 1.72 s (7.2 cpu-s) |
 | **Apple M3** | | | |
 | multi | **0.39 s** (2.9 cpu-s) | 0.40 s (2.6 cpu-s) | 0.78 s (2.2 cpu-s) |
@@ -182,7 +187,10 @@ Wall clock (cpu time in parentheses). Lower is better.
   wins the wall clock, and wins decisively on the small Zen 5 VM. The
   residual delta is pipeline-side (feed and recovery-hash lanes), not
   the multiply: in isolation both kernels reach ~55 GB/s/core on the
-  7950X3D.
+  7950X3D. The reduced-size Zen 5 row is also the one creation row
+  outside the N100 where turbo edges parpar-rs wall clock (1.41 vs
+  1.61 s multi); that small-VM row is internally consistent but its
+  absolute numbers are not comparable with the full-size rows.
 - **ParPar also wins the single-file shape on all three newer x86
   machines and both Apple boxes** - within one file the input checksum
   is a serial dependency, and the reference's fused read/hash/prepare
@@ -408,7 +416,7 @@ layout is more memory-conservative and normally uses four read buffers:
 | implementation | input passes | wall | cpu | sys | solver memory | peak RSS |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | ParPar v0.6.0 reference binary | 42 | 48.11 s | 213 cpu-s | 30.4 s | 15.7 MiB | 24 MiB |
-| animetosho/parpar git master `f4fe1ce`, node/native addon | 42 | 31.75 s | 239 cpu-s | 29.0 s | 15.7 MiB | 66 MiB |
+| animetosho/parpar git master `f4fe1ce`, node/native addon | 42 | 31.75 s | 239 cpu-s | 29 s | 15.7 MiB | 66 MiB |
 | parpar-rs before adaptive creation | 42 | 36.46 s | 251 cpu-s | 37.1 s | 19.6 MiB | 140 MiB |
 | parpar-rs one-pass, high-memory tuning | 1 | 25.04 s | 269 cpu-s | 15.2 s | 504.3 MiB | 1.11 GiB |
 
@@ -461,47 +469,47 @@ baseline is turbo.
 | --- | --- | --- | --- |
 | **Sandy Bridge** | | | |
 | single | **0.60 s** (8 cpu-s) | 6.17 s (6 cpu-s) | **10.3x** |
-| multi | **0.59 s** (7 cpu-s) | 3.24 s (6 cpu-s) | **5.5x** |
+| multi | **0.59 s** (7 cpu-s) | 3.24 s (6 cpu-s) | **5.49x** |
 | **Broadwell** | | | |
-| single | **0.90 s** (10 cpu-s) | 6.01 s (6 cpu-s) | **6.7x** |
-| multi | **0.88 s** (10 cpu-s) | 3.77 s (7 cpu-s) | **4.3x** |
+| single | **0.90 s** (10 cpu-s) | 6.01 s (6 cpu-s) | **6.68x** |
+| multi | **0.88 s** (10 cpu-s) | 3.77 s (7 cpu-s) | **4.28x** |
 | **Neoverse-N1** | | | |
-| single | **0.60 s** (6 cpu-s) | 5.71 s (6 cpu-s) | **9.5x** |
-| multi | **0.68 s** (6 cpu-s) | 3.08 s (6 cpu-s) | **4.5x** |
+| single | **0.60 s** (6 cpu-s) | 5.71 s (6 cpu-s) | **9.52x** |
+| multi | **0.68 s** (6 cpu-s) | 3.08 s (6 cpu-s) | **4.53x** |
 | **Zen 1** | | | |
-| single | **0.66 s** (8 cpu-s) | 3.77 s (4 cpu-s) | **5.7x** |
-| multi | **0.64 s** (8 cpu-s) | 2.10 s (4 cpu-s) | **3.3x** |
+| single | **0.66 s** (8 cpu-s) | 3.77 s (4 cpu-s) | **5.71x** |
+| multi | **0.64 s** (8 cpu-s) | 2.10 s (4 cpu-s) | **3.28x** |
 | **Kaby Lake-R** | | | |
-| single | **0.74 s** (5 cpu-s) | 3.23 s (3 cpu-s) | **4.4x** |
-| multi | **0.71 s** (5 cpu-s) | 1.87 s (4 cpu-s) | **2.6x** |
+| single | **0.74 s** (5 cpu-s) | 3.23 s (3 cpu-s) | **4.36x** |
+| multi | **0.71 s** (5 cpu-s) | 1.87 s (4 cpu-s) | **2.63x** |
 | **Zen 3** | | | |
-| single | **0.53 s** | 3.13 s | **5.8x** |
-| multi | **0.55 s** | 1.48 s | **2.7x** |
+| single | **0.53 s** | 3.13 s | **5.91x** |
+| multi | **0.55 s** | 1.48 s | **2.69x** |
 | **Zen 4 (7950X3D)** | | | |
-| single | **0.51 s** | 3.89 s | **7.6x** |
-| multi | **0.50 s** | 2.09 s | **4.2x** |
+| single | **0.51 s** | 3.89 s | **7.63x** |
+| multi | **0.50 s** | 2.09 s | **4.18x** |
 | **Zen 5** | | | |
-| single | **0.33 s** | 1.25 s | **3.7x** |
-| multi | **0.38 s** | 0.67 s | **1.8x** |
+| single | **0.33 s** | 1.25 s | **3.79x** |
+| multi | **0.38 s** | 0.67 s | **1.76x** |
 | **Alder Lake-N (N100)** | | | |
 | single | **1.23 s** (5 cpu-s) | 3.94 s (4 cpu-s) | **3.2x** |
-| multi | **1.19 s** (5 cpu-s) | 2.22 s (4 cpu-s) | **1.9x** |
+| multi | **1.19 s** (5 cpu-s) | 2.22 s (4 cpu-s) | **1.87x** |
 | **Apple M4** | | | |
-| single | **0.31 s** (2.1 cpu-s) | 1.45 s (1.5 cpu-s) | **4.7x** |
-| multi | **0.17 s** (1.1 cpu-s) | 0.41 s (0.7 cpu-s) | **2.4x** |
+| single | **0.31 s** (2.1 cpu-s) | 1.45 s (1.5 cpu-s) | **4.68x** |
+| multi | **0.17 s** (1.1 cpu-s) | 0.41 s (0.7 cpu-s) | **2.41x** |
 | **Apple M3** | | | |
-| single | **0.21 s** (2.2 cpu-s) | 1.46 s (1.5 cpu-s) | **7.0x** |
-| multi | **0.11 s** (1.1 cpu-s) | 0.41 s (0.8 cpu-s) | **3.7x** |
+| single | **0.21 s** (2.2 cpu-s) | 1.46 s (1.5 cpu-s) | **6.95x** |
+| multi | **0.11 s** (1.1 cpu-s) | 0.41 s (0.8 cpu-s) | **3.73x** |
 | **Cortex-A72** | | | |
-| single | **1.86 s** (7 cpu-s) | 7.22 s (7 cpu-s) | **3.9x** |
-| multi | **0.97 s** (3 cpu-s) | 1.92 s (4 cpu-s) | **2.0x** |
+| single | **1.86 s** (7 cpu-s) | 7.22 s (7 cpu-s) | **3.88x** |
+| multi | **0.97 s** (3 cpu-s) | 1.92 s (4 cpu-s) | **1.98x** |
 | **Atom N2800** (200 MiB) | | | |
-| single | **0.71 s** | 1.87 s | **2.6x** |
-| multi | **0.80 s** | 1.02 s | **1.3x** |
+| single | **0.71 s** | 1.87 s | **2.63x** |
+| multi | **0.80 s** | 1.02 s | **1.27x** |
 | **Core 2 Duo E7500** (256 MiB) | | | |
-| single | **0.50 s** | 1.16 s | **2.3x** |
+| single | **0.50 s** | 1.16 s | **2.32x** |
 | **Athlon II X4 630** (256 MiB) | | | |
-| single | **0.31 s** | 1.18 s | **3.8x** |
+| single | **0.31 s** | 1.18 s | **3.81x** |
 | **Kirkwood** (16 MiB) | | | |
 | single | **0.65 s** (0.5 cpu-s) | - | - |
 
@@ -531,22 +539,22 @@ byte-identically.
 
 | workload | parpar-rs | par2cmdline-turbo | speedup |
 | --- | --- | --- | --- |
-| Sandy Bridge | **2.81 s** (47 cpu-s) | 5.24 s (16 cpu-s) | **1.9x** |
+| Sandy Bridge | **2.81 s** (47 cpu-s) | 5.24 s (16 cpu-s) | **1.86x** |
 | Broadwell | **3.08 s** | 5.23 s | **1.7x** |
-| Neoverse-N1 | **3.87 s** (20 cpu-s) | 5.34 s (15 cpu-s) | **1.4x** |
-| Zen 1 | **2.70 s** (24 cpu-s) | 3.60 s (12 cpu-s) | **1.3x** |
+| Neoverse-N1 | **3.87 s** (20 cpu-s) | 5.34 s (15 cpu-s) | **1.38x** |
+| Zen 1 | **2.70 s** (24 cpu-s) | 3.60 s (12 cpu-s) | **1.33x** |
 | Kaby Lake-R | **2.48 s** (13 cpu-s) | 3.09 s (8 cpu-s) | **1.25x** |
-| Zen 3 | **1.62 s** (11 cpu-s) | 2.36 s (6 cpu-s) | **1.45x** |
-| Zen 4 (7950X3D) | **1.97 s** | 2.92 s | **1.5x** |
+| Zen 3 | **1.62 s** (11 cpu-s) | 2.36 s (6 cpu-s) | **1.46x** |
+| Zen 4 (7950X3D) | **1.97 s** | 2.92 s | **1.48x** |
 | Zen 5 | **0.90 s** | 0.99 s | **1.1x** |
 | Alder Lake-N (N100) | **3.80 s** (12 cpu-s) | 3.82 s (8 cpu-s) | 1.01x |
-| Apple M4 | **0.47 s** (2.0 cpu-s) | 0.74 s (1.4 cpu-s) | **1.6x** |
-| Apple M3 | **0.41 s** (2.2 cpu-s) | 0.71 s (1.4 cpu-s) | **1.7x** |
-| Cortex-A72 | **4.29 s** (12 cpu-s) | 4.75 s (11 cpu-s) | **1.1x** |
-| Kirkwood (1 block, 16 MiB set) | **3.03 s** (1.9 cpu-s) | - |
-| **Atom N2800** (200 MiB, 10 MiB damage) | **1.47 s** | 2.44 s | **1.7x** |
-| **Core 2 Duo E7500** (256 MiB, 8 MiB damage) | **1.66 s** | - | |
-| **Athlon II X4 630** (256 MiB, 8 MiB damage) | **1.51 s** | 3.58 s | **2.4x** |
+| Apple M4 | **0.47 s** (2 cpu-s) | 0.74 s (1.4 cpu-s) | **1.57x** |
+| Apple M3 | **0.41 s** (2.2 cpu-s) | 0.71 s (1.4 cpu-s) | **1.73x** |
+| Cortex-A72 | **4.29 s** (12 cpu-s) | 4.75 s (11 cpu-s) | **1.11x** |
+| Atom N2800 (200 MiB, 10 MiB damage) | **1.47 s** | 2.44 s | **1.66x** |
+| Core 2 Duo E7500 (256 MiB, 8 MiB damage) | **1.66 s** | - | - |
+| Athlon II X4 630 (256 MiB, 8 MiB damage) | **1.51 s** | 3.58 s | **2.37x** |
+| Kirkwood (16 MiB, 1 block) | **3.03 s** (1.9 cpu-s) | - | - |
 
 Structure of the win: verification contributes only ~0.6 s of the
 aarch64 wall clock. Reconstruction feeds all 2000 input slices (2 GiB)
@@ -570,18 +578,18 @@ the missing slices. Same measurement protocol as repair.
 
 | workload | parpar-rs | par2cmdline-turbo | speedup |
 | --- | --- | --- | --- |
-| Sandy Bridge | **2.28 s** (30 cpu-s) | 4.86 s (13 cpu-s) | **2.1x** |
-| Broadwell | **3.07 s** | 5.13 s | **1.7x** |
-| Neoverse-N1 | **2.91 s** (16 cpu-s) | 4.84 s (11 cpu-s) | **1.7x** |
-| Zen 1 | **2.75 s** (23 cpu-s) | 3.25 s (10 cpu-s) | **1.2x** |
-| Kaby Lake-R | **2.44 s** (12 cpu-s) | 2.72 s (6 cpu-s) | **1.1x** |
-| Zen 3 | **1.68 s** | 2.13 s | **1.26x** |
-| Zen 4 (7950X3D) | **2.07 s** | 2.78 s | **1.35x** |
-| Zen 5 | **0.87 s** | 0.94 s | **1.1x** |
-| Alder Lake-N (N100) | 3.75 s (11 cpu-s) | **3.39 s** (7 cpu-s) | 0.90x |
+| Sandy Bridge | **2.28 s** (30 cpu-s) | 4.86 s (13 cpu-s) | **2.13x** |
+| Broadwell | **3.07 s** | 5.13 s | **1.67x** |
+| Neoverse-N1 | **2.91 s** (16 cpu-s) | 4.84 s (11 cpu-s) | **1.66x** |
+| Zen 1 | **2.75 s** (23 cpu-s) | 3.25 s (10 cpu-s) | **1.18x** |
+| Kaby Lake-R | **2.44 s** (12 cpu-s) | 2.72 s (6 cpu-s) | **1.11x** |
+| Zen 3 | **1.68 s** | 2.13 s | **1.27x** |
+| Zen 4 (7950X3D) | **2.07 s** | 2.78 s | **1.34x** |
+| Zen 5 | **0.87 s** | 0.94 s | **1.08x** |
+| Alder Lake-N (N100) | 3.75 s (11 cpu-s) | **3.39 s** (7 cpu-s) | 0.9x |
 | Apple M4 | **0.43 s** (1.8 cpu-s) | 0.60 s (1.2 cpu-s) | **1.4x** |
-| Apple M3 | **0.40 s** (2.1 cpu-s) | 0.57 s (1.2 cpu-s) | **1.4x** |
-| Cortex-A72 | **3.90 s** (11 cpu-s) | 4.05 s (9 cpu-s) | **1.04x** |
+| Apple M3 | **0.40 s** (2.1 cpu-s) | 0.57 s (1.2 cpu-s) | **1.42x** |
+| Cortex-A72 | **3.90 s** (11 cpu-s) | 4.05 s (9 cpu-s) | 1.04x |
 
 The test files use independent random contents, so displaced slices
 must genuinely be found by the scan - byte-identical copies would let
@@ -594,68 +602,11 @@ serialization it avoids.
 
 ## CI-hosted runners
 
-`bench-matrix.yml` runs the same `--small` suite plus a forced-method
-kernel sweep on GitHub-hosted runners (workflow_dispatch or every
-master push), fetching the same pinned turbo v1.5.0 / ParPar v0.6.0
-reference binaries. These are shared ~4-vCPU virtual machines, so
-absolute numbers are noisier than the dedicated-hardware rows above -
-treat them as dispatch-coverage datapoints, not precise rankings.
-
-| runner | actual CPU | kernel selected |
-| --- | --- | --- |
-| macos-15 | Apple M1 (Virtual) | CLMul (NEON) |
-| ubuntu-24.04-arm | Ampere Neoverse-N2 | CLMul (SHA3) |
-| ubuntu-latest | AMD EPYC 7763 (Zen 3) | Shuffle (AVX2) |
-| windows-latest | AMD EPYC 9V45 (Zen 4c) | GFNI/AVX-512 path |
-| macos-15-intel | Intel Core i7-8700B (Coffee Lake) | Shuffle (AVX2) |
-
-Creation, wall clock (median-of-3, `--small` dataset):
-
-| workload | parpar-rs | ParPar | turbo |
-| --- | --- | --- | --- |
-| **macos-15 (M1)** | | | |
-| multi | **1.22 s** | 1.56 s | 1.25 s |
-| single | 3.63 s | 4.17 s | **3.36 s** |
-| **ubuntu-24.04-arm (N2)** | | | |
-| multi | **1.04 s** | 1.61 s | 1.21 s |
-| single | **3.16 s** | 4.41 s | 3.69 s |
-| **ubuntu-latest (Zen 3)** | | | |
-| multi | **0.54 s** | 1.00 s | 0.79 s |
-| single | 1.74 s | 2.61 s | **1.71 s** |
-| **windows-latest (Zen 4c)** | | | |
-| multi | **0.60 s** | 1.01 s | 0.78 s |
-| single | **1.61 s** | 2.23 s | 1.67 s |
-| **macos-15-intel (Coffee Lake)** | | | |
-| multi | **0.93 s** | 1.27 s | 1.17 s |
-| single | 4.03 s | **3.03 s** | 3.61 s |
-
-verify / repair / scan, parpar-rs vs turbo (wall):
-
-| runner | verify-single | verify-multi | repair | scan |
-| --- | --- | --- | --- | --- |
-| macos-15 (M1) | **0.73** / 1.85 | **0.34** / 0.51 | 0.94 / 0.94 | 0.91 / **0.75** |
-| ubuntu-24.04-arm (N2) | **0.48** / 1.89 | **0.23** / 0.51 | **0.69** / 0.99 | **0.66** / 0.82 |
-| ubuntu-latest (Zen 3) | **0.47** / 1.41 | **0.23** / 0.38 | 0.69 / 0.70 | 0.67 / **0.57** |
-| windows-latest (Zen 4c) | **0.43** / 1.49 | **0.22** / 0.41 | **0.53** / 0.69 | **0.51** / 0.59 |
-| macos-15-intel | **0.48** / 1.60 | **0.23** / 0.43 | **0.85** / 0.91 | **0.77** / 0.84 |
-
-Sweep notes:
-
-- Everywhere the auto pick lands on (or within noise of) the fastest
-  measured kernel - no dispatch gaps found on hosted silicon.
-- Zen 4c (windows-latest) is the first dense-core Zen measurement:
-  `shuffle-vbmi` (0.55 s) edges `affine-avx512` (0.61 s) as expected
-  on a narrow AVX-512 core.
-- Neoverse-N2 reports +SHA3 and the sha3 path runs; CLMul leads as
-  on N1. parpar-rs wins every row on this runner - the cleanest
-  aarch64 result in the matrix.
-- The apple-silicon runner is an M1 VM (not M3/M4-class), so it
-  cannot improve the Apple table rows - it confirms the no-SHA3
-  aarch64 dispatch picks CLMul (NEON).
-- Single-file creation still goes to the reference implementations
-  on three of five runners (serial MD5 lane), mirroring the
-  dedicated-hardware pattern; multi-file creation is ours on all
-  five.
+GitHub-hosted runners are shared and noisy, so their timing results are
+deliberately excluded from this benchmark document, `benchmarks.json`
+and the project-site dashboard. The bench-matrix workflow remains
+useful as end-to-end kernel-dispatch coverage, not as benchmark
+evidence.
 
 ## Reproducing
 
@@ -756,17 +707,18 @@ CI runs `bench.py --small` on every push (ubuntu x64/arm64, windows,
 macOS) as an end-to-end smoke: RESULT lines and per-run artifacts are
 in the `bench.py` job of the Test Rust workflow. Hosted runners are
 far noisier than the 5% rule above, so the job asserts nothing - it is
-for trending, not gating.
+end-to-end smoke and dispatch coverage, not benchmark evidence.
 
-After successful master runs, the bench-matrix workflow aggregates its
-artifacts with `scripts/build_bench_site.py` and publishes a static
-dashboard to
-[parpar-rs.github.io/parpar-rs/benchmarks/](https://parpar-rs.github.io/parpar-rs/benchmarks/).
-The generator parses the `RESULT|tag|label|wall|cpu` lines, writes
-`benchmarks/data/latest.json` plus a rolling 120-run baseline history,
-and overlays the dependency-free files from `site/` onto `gh-pages`;
-the APT repository tree is not part of the generated output and is left
-untouched.
+The numeric benchmark tables in this file are generated from
+`benchmarks.json`, the single source of truth for curated measurements.
+Implementation IDs are explicit: `parpar-rs` is this project,
+`upstream-parpar` is the upstream ParPar reference implementation, and
+`par2cmdline-turbo` is the turbo reference implementation. Update the
+JSON file and edit `BENCHMARKS.md.tmpl` for explanatory text, then run
+`python3 scripts/render_benchmarks.py`. The project-site
+[dashboard](https://parpar-rs.github.io/parpar-rs/benchmarks/) reads the
+same curated JSON; measurements taken on GitHub-hosted shared runners
+are excluded because they are not reliable benchmark evidence.
 
 Windows note: the release binary crashes with `0xC000001D` (illegal
 `popcnt` in bundled mimalloc, upstream microsoft/mimalloc#1291) on

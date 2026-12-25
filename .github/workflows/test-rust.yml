@@ -242,9 +242,10 @@ jobs:
 
   # End-to-end benchmark smoke on real runners: runs the
   # create/verify/repair/scan suite (--small, ~3 GiB peak) and prints
-  # RESULT|tag|label|wall|cpu lines plus a summary into the log for
-  # trending. Numbers are informational only - hosted runners are too
-  # noisy for meaningful floors; perf_gate does the asserting.
+  # RESULT|tag|label|wall|cpu lines plus a summary into the log as
+  # end-to-end smoke output. Numbers are informational only - hosted
+  # runners are too noisy for benchmark evidence; perf_gate does the
+  # asserting.
   bench:
     strategy:
       fail-fast: false

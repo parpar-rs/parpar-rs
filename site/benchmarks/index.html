@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>parpar-rs benchmarks</title>
-  <meta name="description" content="Automated parpar-rs benchmark results">
+  <meta name="description" content="Curated parpar-rs benchmark results">
   <link rel="icon" href="data:,">
   <link rel="stylesheet" href="../assets/style.css">
   <script src="app.js" defer></script>
@@ -20,17 +20,17 @@
 
     <header class="page-header">
       <h1>Benchmarks</h1>
-      <p>Median-of-3 measurements from the CI benchmark matrix. Times are in seconds; lower is better.</p>
-      <p class="muted" id="run-meta">Loading benchmark data…</p>
+      <p>Curated median-of-3 measurements on controlled hardware. Times are in seconds; lower is better. Measurements from shared GitHub-hosted runners are excluded.</p>
+      <p class="muted" id="run-meta">Loading benchmark data...</p>
     </header>
 
-    <noscript><p class="panel">JavaScript is required to render the benchmark charts. The underlying JSON data is in <a href="data/latest.json">latest.json</a>.</p></noscript>
+    <noscript><p class="panel">JavaScript is required to render the benchmark charts. The underlying JSON data is in <a href="data/benchmarks.json">benchmarks.json</a>.</p></noscript>
 
     <section class="panel" aria-labelledby="comparison-title">
       <div class="section-heading">
         <div>
           <h2 id="comparison-title">Implementation comparison</h2>
-          <p>parpar-rs, upstream ParPar and par2cmdline-turbo on the same runners.</p>
+          <p>Compare implementations within each system row. Dataset sizes differ on some low-memory systems, so absolute times are not comparable across systems. Differences below 5% are noise per the measurement methodology.</p>
         </div>
         <div class="controls">
           <label>Operation
@@ -48,62 +48,41 @@
       <div id="comparison-table" class="table-wrap"></div>
     </section>
 
-    <section class="panel" aria-labelledby="kernel-title">
+    <section class="panel" aria-labelledby="speedup-title">
       <div class="section-heading">
         <div>
-          <h2 id="kernel-title">GF16 kernel sweep</h2>
-          <p>Forced-method creation measurements. Unsupported kernels are omitted from the chart.</p>
-        </div>
-        <div class="controls">
-          <label>Runner
-            <select id="kernel-runner"></select>
-          </label>
-          <label>Operation
-            <select id="kernel-operation">
-              <option value="create-single">Create single-file</option>
-              <option value="create-multi">Create multi-file</option>
-            </select>
-          </label>
-          <label>Metric
-            <select id="kernel-metric">
-              <option value="wall">wall time</option>
-              <option value="cpu">cpu time</option>
-            </select>
-          </label>
-        </div>
-      </div>
-      <div id="kernel-chart" class="chart"></div>
-      <div id="kernel-unsupported"></div>
-    </section>
-
-    <section class="panel" aria-labelledby="history-title">
-      <div class="section-heading">
-        <div>
-          <h2 id="history-title">History</h2>
-          <p>Baseline results across recent benchmark runs.</p>
+          <h2 id="speedup-title">Speedup over par2cmdline-turbo</h2>
+          <p>Wall-clock ratio: values above 1x mean parpar-rs is faster, below 1x mean turbo is faster. Differences below 5% are noise; rows without both measurements are omitted.</p>
         </div>
         <div class="controls">
           <label>Operation
-            <select id="history-operation"></select>
-          </label>
-          <label>Implementation
-            <select id="history-implementation"></select>
-          </label>
-          <label>Metric
-            <select id="history-metric">
-              <option value="wall">wall time</option>
-              <option value="cpu">cpu time</option>
-            </select>
+            <select id="speedup-operation"></select>
           </label>
         </div>
       </div>
-      <div id="history-chart" class="chart"></div>
-      <p class="muted" id="history-note"></p>
+      <div id="speedup-chart" class="chart"></div>
+      <p class="muted" id="speedup-note"></p>
+      <div id="speedup-notes"></div>
     </section>
 
-    <section class="panel" aria-labelledby="runners-title">
-      <h2 id="runners-title">Runner details</h2>
-      <div id="runner-details"></div>
+    <section class="panel" aria-labelledby="systems-title">
+      <h2 id="systems-title">Test systems</h2>
+      <p class="muted">Hardware, selected kernel and dataset used for each curated row.</p>
+      <div id="system-table" class="table-wrap"></div>
+    </section>
+
+    <section class="panel" aria-labelledby="creation-memory-title">
+      <h2 id="creation-memory-title">Creation memory scaling</h2>
+      <p class="muted">Adaptive creation measurements from the memory-limited Skylake-SP investigation. These rows are specific to that experiment and are separate from the cross-system tables.</p>
+      <h3>Adaptive memory layout</h3>
+      <div id="adaptive-table" class="table-wrap"></div>
+      <h3>High-memory one-pass ceiling</h3>
+      <div id="onepass-table" class="table-wrap"></div>
+    </section>
+
+    <section class="panel" aria-labelledby="methodology-title">
+      <h2 id="methodology-title">Methodology and data</h2>
+      <p>The canonical data is <a href="data/benchmarks.json">benchmarks.json</a>. Detailed methodology, caveats and reproduction instructions are in <a href="__REPOSITORY_URL__/blob/master/BENCHMARKS.md">BENCHMARKS.md</a>.</p>
     </section>
   </main>
 </body>

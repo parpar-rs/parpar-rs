@@ -1,0 +1,111 @@
+name: Publish project site
+
+on:
+  push:
+    branches: [master]
+    paths:
+      - "benchmarks.json"
+      - "BENCHMARKS.md"
+      - "BENCHMARKS.md.tmpl"
+      - "site/**"
+      - "scripts/benchmark_data.py"
+      - "scripts/render_benchmarks.py"
+      - "scripts/build_bench_site.py"
+      - ".github/workflows/publish-site.yml"
+  pull_request:
+    paths:
+      - "benchmarks.json"
+      - "BENCHMARKS.md"
+      - "BENCHMARKS.md.tmpl"
+      - "site/**"
+      - "scripts/benchmark_data.py"
+      - "scripts/render_benchmarks.py"
+      - "scripts/build_bench_site.py"
+      - ".github/workflows/publish-site.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    name: validate benchmark data and site
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: check rendered benchmark document
+        run: python3 scripts/render_benchmarks.py --check
+
+      - name: build static site smoke test
+        run: |
+          set -euo pipefail
+          out=/tmp/parpar-site-test
+          rm -rf "$out"
+          python3 scripts/build_bench_site.py --site "$out" --force \
+            --repository "${{ github.server_url }}/${{ github.repository }}"
+          test -s "$out/index.html"
+          test -s "$out/benchmarks/index.html"
+          test -s "$out/benchmarks/app.js"
+          test -s "$out/benchmarks/data/benchmarks.json"
+          test -s "$out/benchmarks/data/publish.json"
+          grep -q "${{ github.server_url }}/${{ github.repository }}" "$out/index.html"
+          python3 -m json.tool "$out/benchmarks/data/benchmarks.json" >/dev/null
+
+  publish:
+    name: publish gh-pages
+    needs: validate
+    if: github.event_name != 'pull_request' && github.ref_name == 'master'
+    runs-on: ubuntu-latest
+    concurrency: project-site-publish
+    permissions:
+      contents: write
+    steps:
+      - name: checkout source
+        uses: actions/checkout@v7
+        with:
+          path: source
+
+      - name: checkout gh-pages
+        uses: actions/checkout@v7
+        with:
+          ref: gh-pages
+          path: gh-pages
+          fetch-depth: 0
+
+      - name: render, commit and push gh-pages
+        working-directory: gh-pages
+        shell: bash
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            echo "publish attempt $attempt"
+            python3 ../source/scripts/build_bench_site.py \
+              --data ../source/benchmarks.json \
+              --static ../source/site \
+              --site . \
+              --run-id "${{ github.run_id }}" \
+              --run-url "${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}" \
+              --sha "${{ github.sha }}" \
+              --branch "${{ github.ref_name }}" \
+              --repository "${{ github.server_url }}/${{ github.repository }}"
+
+            git add index.html .nojekyll assets benchmarks
+            if git diff --cached --quiet; then
+              echo "no project-site changes"
+              exit 0
+            fi
+            git -c user.name="github-actions[bot]" \
+              -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+              commit -m "Publish curated benchmark dashboard"
+            if git push origin HEAD:gh-pages; then
+              echo "push-ok"
+              exit 0
+            fi
+            echo "push-rejected; rebasing generated site onto origin/gh-pages"
+            git fetch origin gh-pages
+            git reset --hard origin/gh-pages
+            sleep 3
+          done
+          echo "failed to push gh-pages after 3 attempts" >&2
+          exit 1

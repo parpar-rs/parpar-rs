@@ -238,9 +238,9 @@ Because recovery computation overlaps the input pipeline, wall clock
 barely moves between 0% and 50% redundancy - redundancy is effectively
 free at typical levels. Numbers move with every release; current
 measurements, methodology and the reproduction harness
-(`scripts/bench.py`) live in [BENCHMARKS.md](BENCHMARKS.md). A
-CI-generated dashboard with current comparison and kernel-sweep charts
-is published at
+(`scripts/bench.py`) live in [BENCHMARKS.md](BENCHMARKS.md). An
+interactive dashboard generated from the curated controlled-hardware
+benchmark data is published at
 [parpar-rs.github.io/parpar-rs/benchmarks/](https://parpar-rs.github.io/parpar-rs/benchmarks/).
 The pipeline uses parallel per-file MD5 lane
 workers, zero-copy slice handoff to the compute backend, a persistent

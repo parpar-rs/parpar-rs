@@ -2,33 +2,40 @@
   const SVG_NS = "http://www.w3.org/2000/svg";
   const CHART_WIDTH = 940;
   const IMPLEMENTATION_COLORS = {
-    parpar: "#2563eb",
-    ref: "#7c3aed",
-    turbo: "#dc2626",
+    "parpar-rs": "#2563eb",
+    "upstream-parpar": "#7c3aed",
+    "par2cmdline-turbo": "#dc2626",
   };
-  const RUNNER_COLORS = ["#2563eb", "#0891b2", "#dc2626", "#7c3aed", "#ca8a04", "#16a34a"];
+  const IMPLEMENTATION_ORDER = ["parpar-rs", "upstream-parpar", "par2cmdline-turbo"];
   const OPERATION_ORDER = [
     "create-multi",
     "create-single",
-    "verify-multi",
     "verify-single",
+    "verify-multi",
     "repair-corrupt",
     "scan-misalign",
   ];
-  const IMPLEMENTATION_ORDER = ["parpar", "ref", "turbo"];
+  const SPEEDUP_OPERATION_ORDER = [
+    "verify-single",
+    "verify-multi",
+    "repair-corrupt",
+    "scan-misalign",
+  ];
+  const SPEEDUP_POSITIVE = "#16a34a";
+  const SPEEDUP_NEGATIVE = "#dc2626";
 
-  let latest = null;
-  let history = null;
+  let benchmarkData = null;
+  let publishData = null;
+  let resultIndex = new Map();
+  let systemsById = new Map();
+  let operationsById = new Map();
+  let implementationsById = new Map();
+  let datasetsById = new Map();
 
   const state = {
     comparisonOperation: "create-multi",
     comparisonMetric: "wall",
-    kernelRunner: "",
-    kernelOperation: "create-single",
-    kernelMetric: "wall",
-    historyOperation: "create-multi",
-    historyImplementation: "parpar",
-    historyMetric: "wall",
+    speedupOperation: "verify-single",
   };
 
   function el(name, className, text) {
@@ -57,11 +64,42 @@
     return svg;
   }
 
+  function clear(node) {
+    while (node.firstChild) node.removeChild(node.firstChild);
+  }
+
+  function emptyState(message) {
+    return el("div", "empty-state", message);
+  }
+
   function fmt(value) {
-    if (!Number.isFinite(value)) return "—";
+    if (!Number.isFinite(value)) return "-";
     if (value >= 100) return value.toFixed(0);
     if (value >= 10) return value.toFixed(1);
     return value.toFixed(2);
+  }
+
+  function fmtWall(value) {
+    return value.toFixed(2);
+  }
+
+  function fmtCpu(value) {
+    return value.toFixed(2).replace(/0+$/, "").replace(/\.$/, "");
+  }
+
+  function fmtMetric(value, metric) {
+    return metric === "cpu" ? fmtCpu(value) : fmtWall(value);
+  }
+
+  function fmtSpeedup(value) {
+    if (!Number.isFinite(value)) return "-";
+    const precision = value >= 10 ? 1 : 2;
+    const text = value.toFixed(precision).replace(/0+$/, "").replace(/\.$/, "");
+    return `${text}x`;
+  }
+
+  function fmtTick(value) {
+    return fmt(value).replace(/\.0+$/, "").replace(/(\.\d*?)0+$/, "$1");
   }
 
   function tickScale(maxValue) {
@@ -71,7 +109,7 @@
     const raw = maxValue / 4;
     const magnitude = 10 ** Math.floor(Math.log10(raw));
     const normalized = raw / magnitude;
-    const multiplier = normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 5 ? 5 : 10;
+    const multiplier = normalized <= 1 ? 1 : normalized <= 2 ? 2 : normalized <= 2.5 ? 2.5 : normalized <= 3 ? 3 : normalized <= 5 ? 5 : 10;
     const step = multiplier * magnitude;
     const count = Math.ceil(maxValue / step);
     const ticks = [];
@@ -79,17 +117,12 @@
     return { top: count * step, ticks };
   }
 
-  function emptyState(message) {
-    return el("div", "empty-state", message);
-  }
-
-  function clear(node) {
-    while (node.firstChild) node.removeChild(node.firstChild);
-  }
-
-  function fetchJson(path) {
+  function fetchJson(path, optional = false) {
     return fetch(path).then((response) => {
-      if (!response.ok) throw new Error(`${path}: HTTP ${response.status}`);
+      if (!response.ok) {
+        if (optional) return null;
+        throw new Error(`${path}: HTTP ${response.status}`);
+      }
       return response.json();
     });
   }
@@ -99,40 +132,55 @@
     return preferred.filter((key) => keys.includes(key)).concat(rest);
   }
 
-  function operationKeys() {
-    return orderedKeys(Object.keys(latest.operations || {}), OPERATION_ORDER);
-  }
-
-  function implementationKeys() {
-    return orderedKeys(Object.keys(latest.implementations || {}), IMPLEMENTATION_ORDER);
-  }
-
-  function fillSelect(select, entries) {
+  function fillSelect(select, entries, selected) {
     clear(select);
     for (const [value, label] of entries) {
       const option = el("option", "", label);
       option.value = value;
       select.appendChild(option);
     }
+    select.value = selected;
   }
 
-  function operationEntries() {
-    return operationKeys().map((key) => [key, latest.operations[key] || key]);
+  function operationEntries(order = OPERATION_ORDER) {
+    const ids = orderedKeys(benchmarkData.operations.map((operation) => operation.id), order);
+    return ids.map((id) => [id, (operationsById.get(id) || {}).name || id]);
   }
 
-  function implementationEntries() {
-    return implementationKeys().map((key) => [key, latest.implementations[key] || key]);
+  function resultFor(systemId, operation) {
+    return resultIndex.get(`${systemId}|${operation}`);
   }
 
-  function runnerEntries() {
-    return latest.artifacts.map((artifact) => [artifact.runner, artifact.runner_name]);
+  function measurementValue(measurement, metric) {
+    if (!measurement) return null;
+    const value = measurement[metric];
+    return Number.isFinite(value) ? value : null;
   }
 
-  function metricLabel(metric) {
-    return metric === "cpu" ? "cpu time" : "wall time";
+  function measurementText(measurement) {
+    if (!measurement) return "-";
+    let text = `${fmtWall(measurement.wall)} s`;
+    if (Number.isFinite(measurement.cpu)) text += ` (${fmtCpu(measurement.cpu)} cpu-s)`;
+    return text;
   }
 
-  function renderLegend(container, entries) {
+  function datasetShortLabel(system) {
+    const dataset = datasetsById.get(system.dataset) || {};
+    if (system.dataset === "full") return "full";
+    if (system.dataset === "small") return "small";
+    if (dataset.total) return dataset.total;
+    if (dataset.single && /MiB|GiB/.test(dataset.single)) return dataset.single;
+    return dataset.name || system.dataset;
+  }
+
+  function datasetLongLabel(system) {
+    const dataset = datasetsById.get(system.dataset) || {};
+    if (dataset.single && dataset.multi) return `${dataset.single} single, ${dataset.multi} multi`;
+    if (dataset.total) return `${dataset.total} total`;
+    return dataset.name || system.dataset;
+  }
+
+  function renderLegend(entries) {
     const legend = el("div", "legend");
     for (const [label, color] of entries) {
       const item = el("span", "legend-item");
@@ -142,7 +190,7 @@
       item.appendChild(document.createTextNode(label));
       legend.appendChild(item);
     }
-    container.appendChild(legend);
+    return legend;
   }
 
   function addYAxis(svg, scale, left, top, height, width) {
@@ -153,7 +201,7 @@
       }));
       svg.appendChild(svgEl("text", {
         x: left - 8, y: y + 4, "text-anchor": "end",
-      }, fmt(tick)));
+      }, fmtTick(tick)));
     }
     svg.appendChild(svgEl("line", {
       class: "axis-line", x1: left, x2: left, y1: top, y2: top + height,
@@ -168,7 +216,7 @@
       }));
       svg.appendChild(svgEl("text", {
         x, y: top + height + 18, "text-anchor": "middle",
-      }, fmt(tick)));
+      }, fmtTick(tick)));
     }
     svg.appendChild(svgEl("line", {
       class: "axis-line", x1: left, x2: left + width, y1: top + height, y2: top + height,
@@ -176,383 +224,354 @@
   }
 
   function renderComparison() {
-    const container = document.getElementById("comparison-chart");
+    const chart = document.getElementById("comparison-chart");
     const tableContainer = document.getElementById("comparison-table");
-    clear(container);
+    clear(chart);
     clear(tableContainer);
 
+    const operation = state.comparisonOperation;
     const metric = state.comparisonMetric;
-    const rows = latest.results.filter((row) => (
-      row.variant === "baseline" && row.operation === state.comparisonOperation
-    ));
+    const rows = benchmarkData.systems
+      .map((system) => ({ system, result: resultFor(system.id, operation) }))
+      .filter((entry) => entry.result);
     if (!rows.length) {
-      container.appendChild(emptyState("No comparison results for this operation."));
+      chart.appendChild(emptyState("No results for this operation."));
       return;
     }
 
-    const runnerOrder = latest.artifacts.map((artifact) => artifact.runner);
-    const runners = [...new Set(rows.map((row) => row.runner))]
-      .sort((a, b) => runnerOrder.indexOf(a) - runnerOrder.indexOf(b));
-    const implementations = orderedKeys(
-      [...new Set(rows.map((row) => row.implementation))],
-      IMPLEMENTATION_ORDER,
-    );
-    const rowMap = new Map(rows.map((row) => [`${row.runner}|${row.implementation}`, row]));
-    const maxValue = Math.max(...rows.map((row) => row[metric]));
-    const scale = tickScale(maxValue);
+    const implementations = IMPLEMENTATION_ORDER.filter((implementation) => rows.some(({ result }) => (
+      measurementValue(result.measurements[implementation], metric) !== null
+    )));
+    if (!implementations.length) {
+      chart.appendChild(emptyState(`No ${metric} measurements for this operation.`));
+      return;
+    }
 
-    const height = 340;
-    const margin = { top: 18, right: 18, bottom: 54, left: 54 };
+    const values = [];
+    for (const { result } of rows) {
+      for (const implementation of implementations) {
+        const value = measurementValue(result.measurements[implementation], metric);
+        if (value !== null) values.push(value);
+      }
+    }
+    const scale = tickScale(Math.max(...values));
+    const height = 410;
+    const margin = { top: 24, right: 18, bottom: 104, left: 56 };
     const plotWidth = CHART_WIDTH - margin.left - margin.right;
     const plotHeight = height - margin.top - margin.bottom;
+    const operationName = (operationsById.get(operation) || {}).name || operation;
     const svg = makeSvg(
       CHART_WIDTH,
       height,
-      `${latest.operations[state.comparisonOperation]} ${metricLabel(metric)} comparison`,
+      `${operationName} ${metric === "cpu" ? "cpu time" : "wall time"} comparison`,
     );
     addYAxis(svg, scale, margin.left, margin.top, plotHeight, plotWidth);
+    svg.appendChild(svgEl("text", {
+      class: "axis-label", x: margin.left, y: 14,
+    }, "seconds"));
 
-    const groupWidth = plotWidth / runners.length;
-    const gap = 6;
-    const barWidth = Math.min(30, (groupWidth * 0.68 - gap * (implementations.length - 1)) / implementations.length);
-    runners.forEach((runner, runnerIndex) => {
-      const groupX = margin.left + runnerIndex * groupWidth;
+    const groupWidth = plotWidth / rows.length;
+    const gap = 4;
+    const barWidth = Math.max(5, Math.min(
+      24,
+      (groupWidth * 0.72 - gap * (implementations.length - 1)) / implementations.length,
+    ));
+
+    rows.forEach(({ system, result }, rowIndex) => {
+      const groupX = margin.left + rowIndex * groupWidth;
       const usedWidth = barWidth * implementations.length + gap * (implementations.length - 1);
       const startX = groupX + (groupWidth - usedWidth) / 2;
       implementations.forEach((implementation, implementationIndex) => {
-        const row = rowMap.get(`${runner}|${implementation}`);
-        if (!row) return;
-        const value = row[metric];
+        const measurement = result.measurements[implementation];
+        const value = measurementValue(measurement, metric);
+        if (value === null) return;
         const barHeight = (value / scale.top) * plotHeight;
         const x = startX + implementationIndex * (barWidth + gap);
         const y = margin.top + plotHeight - barHeight;
         const rect = svgEl("rect", {
-          x, y, width: barWidth, height: barHeight, fill: IMPLEMENTATION_COLORS[implementation] || "#64748b",
+          x,
+          y,
+          width: barWidth,
+          height: barHeight,
+          fill: IMPLEMENTATION_COLORS[implementation] || "#64748b",
         });
-        rect.appendChild(svgEl("title", {}, `${row.runner_name} ${row.implementation_name}: ${fmt(value)} s`));
+        const implementationName = (implementationsById.get(implementation) || {}).name || implementation;
+        rect.appendChild(svgEl("title", {}, `${system.result_name}, ${implementationName}: ${fmtMetric(value, metric)} s`));
         svg.appendChild(rect);
-        svg.appendChild(svgEl("text", {
-          x: x + barWidth / 2,
-          y: y - 4,
-          "text-anchor": "middle",
-        }, fmt(value)));
       });
-      const runnerName = rows.find((row) => row.runner === runner)?.runner_name || runner;
+
+      const labelX = groupX + groupWidth / 2;
+      const labelY = height - margin.bottom + 18;
       svg.appendChild(svgEl("text", {
-        class: "axis-label",
-        x: groupX + groupWidth / 2,
-        y: margin.top + plotHeight + 28,
-        "text-anchor": "middle",
-      }, runnerName));
+        x: labelX,
+        y: labelY,
+        "text-anchor": "end",
+        transform: `rotate(-32 ${labelX} ${labelY})`,
+      }, system.result_name));
     });
-    svg.appendChild(svgEl("line", {
-      class: "axis-line",
-      x1: margin.left,
-      x2: margin.left + plotWidth,
-      y1: margin.top + plotHeight,
-      y2: margin.top + plotHeight,
-    }));
-    container.appendChild(svg);
-    renderLegend(container, implementations.map((implementation) => [
-      latest.implementations[implementation] || implementation,
+
+    chart.appendChild(renderLegend(implementations.map((implementation) => [
+      (implementationsById.get(implementation) || {}).name || implementation,
       IMPLEMENTATION_COLORS[implementation] || "#64748b",
-    ]));
-    renderComparisonTable(tableContainer, runners, implementations, rowMap, metric);
+    ])));
+    chart.appendChild(svg);
+    renderComparisonTable(tableContainer, rows, implementations);
   }
 
-  function renderComparisonTable(container, runners, implementations, rowMap, metric) {
+  function appendMeasurementNotes(container, rows) {
+    const notedRows = rows.filter(({ result }) => result.notes);
+    if (!notedRows.length) return;
+    const box = el("div", "measurement-notes");
+    box.appendChild(el("strong", "", "Measurement notes"));
+    const list = el("ul");
+    for (const { system, result } of notedRows) {
+      list.appendChild(el("li", "", `${system.result_name}: ${result.notes}`));
+    }
+    box.appendChild(list);
+    container.appendChild(box);
+  }
+
+  function renderComparisonTable(container, rows, implementations) {
     const table = el("table");
     const thead = el("thead");
     const headRow = el("tr");
-    headRow.appendChild(el("th", "", "Runner"));
-    for (const implementation of implementations) {
-      headRow.appendChild(el("th", "", latest.implementations[implementation] || implementation));
+    for (const label of ["system", "dataset", ...implementations.map((implementation) => (
+      (implementationsById.get(implementation) || {}).name || implementation
+    )), "winner"]) {
+      headRow.appendChild(el("th", "", label));
     }
     thead.appendChild(headRow);
     table.appendChild(thead);
 
     const tbody = el("tbody");
-    runners.forEach((runner) => {
+    for (const { system, result } of rows) {
       const tr = el("tr");
-      const first = rowMap.get(`${runner}|${implementations[0]}`) ||
-        implementations.map((implementation) => rowMap.get(`${runner}|${implementation}`)).find(Boolean);
-      tr.appendChild(el("td", "", first?.runner_name || runner));
-      implementations.forEach((implementation) => {
-        const row = rowMap.get(`${runner}|${implementation}`);
-        tr.appendChild(el("td", "", row ? `${fmt(row[metric])} s` : "—"));
-      });
+      tr.appendChild(el("td", "", system.result_name));
+      tr.appendChild(el("td", "", datasetShortLabel(system)));
+      for (const implementation of implementations) {
+        const td = el("td", result.best.includes(implementation) ? "best" : "", measurementText(result.measurements[implementation]));
+        tr.appendChild(td);
+      }
+      const winners = result.best.map((implementation) => (
+        (implementationsById.get(implementation) || {}).name || implementation
+      ));
+      tr.appendChild(el("td", "", winners.length ? winners.join(" / ") : "-"));
       tbody.appendChild(tr);
-    });
+    }
     table.appendChild(tbody);
     container.appendChild(table);
-    const note = el("p", "muted table-note", `${metricLabel(metric)} in seconds; lower is better`);
-    container.appendChild(note);
+    appendMeasurementNotes(container, rows);
   }
 
-  function renderKernel() {
-    const container = document.getElementById("kernel-chart");
-    const unsupported = document.getElementById("kernel-unsupported");
-    clear(container);
-    clear(unsupported);
+  function speedupRows(operation) {
+    const rows = [];
+    for (const system of benchmarkData.systems) {
+      const result = resultFor(system.id, operation);
+      if (!result) continue;
+      const parparRs = result.measurements["parpar-rs"];
+      const turbo = result.measurements["par2cmdline-turbo"];
+      const ratio = parparRs && turbo ? turbo.wall / parparRs.wall : null;
+      if (ratio !== null && Number.isFinite(ratio)) rows.push({ system, result, ratio });
+    }
+    rows.sort((a, b) => b.ratio - a.ratio);
+    return rows;
+  }
 
-    const metric = state.kernelMetric;
-    const rows = latest.results.filter((row) => (
-      row.variant === "method" &&
-      row.runner === state.kernelRunner &&
-      row.operation === state.kernelOperation
-    ));
+  function renderSpeedup() {
+    const chart = document.getElementById("speedup-chart");
+    const note = document.getElementById("speedup-note");
+    const notes = document.getElementById("speedup-notes");
+    clear(chart);
+    clear(notes);
+    note.textContent = "";
+
+    const operation = state.speedupOperation;
+    const rows = speedupRows(operation);
     if (!rows.length) {
-      container.appendChild(emptyState("No forced-method results for this runner."));
+      chart.appendChild(emptyState("No paired parpar-rs/turbo measurements for this operation."));
       return;
     }
-    rows.sort((a, b) => a[metric] - b[metric] || a.method.localeCompare(b.method));
 
-    const maxValue = Math.max(...rows.map((row) => row[metric]));
-    const scale = tickScale(maxValue);
-    const rowHeight = 28;
-    const margin = { top: 12, right: 74, bottom: 42, left: 190 };
+    const scale = tickScale(Math.max(...rows.map((row) => row.ratio), 1));
+    const rowHeight = 27;
+    const margin = { top: 12, right: 72, bottom: 42, left: 178 };
     const plotWidth = CHART_WIDTH - margin.left - margin.right;
     const plotHeight = rows.length * rowHeight;
     const height = margin.top + plotHeight + margin.bottom;
-    const svg = makeSvg(
-      CHART_WIDTH,
-      height,
-      `${latest.operations[state.kernelOperation]} kernel sweep on ${state.kernelRunner}`,
-    );
+    const operationName = (operationsById.get(operation) || {}).name || operation;
+    const svg = makeSvg(CHART_WIDTH, height, `${operationName} speedup over par2cmdline-turbo`);
     addXAxis(svg, scale, margin.left, margin.top, plotWidth, plotHeight);
 
-    rows.forEach((row, index) => {
-      const y = margin.top + index * rowHeight;
-      const width = (row[metric] / scale.top) * plotWidth;
+    rows.forEach(({ system, ratio }, index) => {
+      const y = margin.top + index * rowHeight + 4;
+      const width = (ratio / scale.top) * plotWidth;
       svg.appendChild(svgEl("text", {
-        class: "axis-label",
         x: margin.left - 10,
-        y: y + rowHeight / 2 + 4,
+        y: y + 13,
         "text-anchor": "end",
-      }, row.method));
+      }, system.result_name));
       const rect = svgEl("rect", {
         x: margin.left,
-        y: y + 4,
+        y,
         width,
         height: rowHeight - 9,
-        fill: IMPLEMENTATION_COLORS.parpar,
+        fill: ratio >= 1 ? SPEEDUP_POSITIVE : SPEEDUP_NEGATIVE,
       });
-      rect.appendChild(svgEl("title", {}, `${row.method}: ${fmt(row[metric])} s`));
+      rect.appendChild(svgEl("title", {}, `${system.result_name}: ${fmtSpeedup(ratio)}`));
       svg.appendChild(rect);
       svg.appendChild(svgEl("text", {
         x: margin.left + width + 7,
-        y: y + rowHeight / 2 + 4,
-      }, `${fmt(row[metric])} s`));
-    });
-    container.appendChild(svg);
-
-    const successful = new Set(rows.map((row) => row.method));
-    const failed = [...new Set(latest.failures
-      .filter((row) => (
-        row.variant === "method" &&
-        row.runner === state.kernelRunner &&
-        row.operation === state.kernelOperation &&
-        !successful.has(row.method)
-      ))
-      .map((row) => row.method))].sort();
-    if (failed.length) {
-      const details = el("details", "inline-details");
-      details.appendChild(el("summary", "", `${failed.length} kernels not available on this runner`));
-      details.appendChild(el("p", "muted", failed.join(", ")));
-      unsupported.appendChild(details);
-    }
-  }
-
-  function runnerDisplayName(slug) {
-    return latest.artifacts.find((artifact) => artifact.runner === slug)?.runner_name || slug;
-  }
-
-  function renderHistory() {
-    const container = document.getElementById("history-chart");
-    const note = document.getElementById("history-note");
-    clear(container);
-    note.textContent = "";
-
-    const runs = (history?.runs || []).slice().sort((a, b) => Number(a.id) - Number(b.id));
-    const metricIndex = state.historyMetric === "cpu" ? 4 : 3;
-    const series = new Map();
-    runs.forEach((run, runIndex) => {
-      for (const row of run.results || []) {
-        const [runner, operation, implementation] = row;
-        if (operation !== state.historyOperation || implementation !== state.historyImplementation) continue;
-        if (!series.has(runner)) series.set(runner, []);
-        series.get(runner).push({
-          x: runIndex,
-          y: row[metricIndex],
-          run,
-        });
-      }
+        y: y + 13,
+      }, fmtSpeedup(ratio)));
     });
 
-    const pointCount = [...series.values()].reduce((sum, points) => sum + points.length, 0);
-    if (!pointCount) {
-      container.appendChild(emptyState("No history for this selection yet."));
-      return;
-    }
-
-    const maxValue = Math.max(...[...series.values()].flat().map((point) => point.y));
-    const scale = tickScale(maxValue);
-    const height = 320;
-    const margin = { top: 18, right: 22, bottom: 54, left: 54 };
-    const plotWidth = CHART_WIDTH - margin.left - margin.right;
-    const plotHeight = height - margin.top - margin.bottom;
-    const svg = makeSvg(
-      CHART_WIDTH,
-      height,
-      `${latest.operations[state.historyOperation]} ${state.historyImplementation} history`,
-    );
-    addYAxis(svg, scale, margin.left, margin.top, plotHeight, plotWidth);
-
-    const xFor = (index) => {
-      if (runs.length === 1) return margin.left + plotWidth / 2;
-      return margin.left + (index / (runs.length - 1)) * plotWidth;
-    };
-    const yFor = (value) => margin.top + plotHeight - (value / scale.top) * plotHeight;
-
-    [...series.keys()].sort().forEach((runner, seriesIndex) => {
-      const color = RUNNER_COLORS[seriesIndex % RUNNER_COLORS.length];
-      const points = series.get(runner).sort((a, b) => a.x - b.x);
-      if (points.length > 1) {
-        const path = points.map((point, index) => (
-          `${index === 0 ? "M" : "L"}${xFor(point.x).toFixed(2)},${yFor(point.y).toFixed(2)}`
-        )).join(" ");
-        svg.appendChild(svgEl("path", {
-          d: path,
-          fill: "none",
-          stroke: color,
-          "stroke-width": 2,
-        }));
-      }
-      for (const point of points) {
-        const circle = svgEl("circle", {
-          cx: xFor(point.x),
-          cy: yFor(point.y),
-          r: 4,
-          fill: color,
-        });
-        const sha = String(point.run.sha || "").slice(0, 8);
-        circle.appendChild(svgEl("title", {}, `${runnerDisplayName(runner)} ${sha}: ${fmt(point.y)} s`));
-        svg.appendChild(circle);
-      }
-    });
-
-    const xLabelCount = Math.min(5, runs.length);
-    const labelIndexes = new Set();
-    for (let i = 0; i < xLabelCount; i += 1) {
-      labelIndexes.add(Math.round((i / Math.max(1, xLabelCount - 1)) * (runs.length - 1)));
-    }
-    [...labelIndexes].sort((a, b) => a - b).forEach((index) => {
-      const sha = String(runs[index]?.sha || "").slice(0, 7);
+    if (scale.top > 1) {
+      const parityX = margin.left + (1 / scale.top) * plotWidth;
+      svg.appendChild(svgEl("line", {
+        class: "axis-line",
+        x1: parityX,
+        x2: parityX,
+        y1: margin.top,
+        y2: margin.top + plotHeight,
+      }));
       svg.appendChild(svgEl("text", {
-        x: xFor(index),
-        y: margin.top + plotHeight + 28,
+        x: parityX,
+        y: margin.top + plotHeight + 34,
         "text-anchor": "middle",
-      }, sha));
-    });
-    svg.appendChild(svgEl("line", {
-      class: "axis-line",
-      x1: margin.left,
-      x2: margin.left + plotWidth,
-      y1: margin.top + plotHeight,
-      y2: margin.top + plotHeight,
-    }));
-    container.appendChild(svg);
-    renderLegend(container, [...series.keys()].sort().map((runner, index) => [
-      runnerDisplayName(runner),
-      RUNNER_COLORS[index % RUNNER_COLORS.length],
-    ]));
-
-    if (runs.length < 2) {
-      note.textContent = "Trend lines become meaningful after the next published benchmark run.";
+      }, "parity"));
     }
+
+    chart.appendChild(svg);
+    note.textContent = `${rows.length} systems shown, sorted by wall-clock ratio.`;
+    appendMeasurementNotes(notes, rows);
   }
 
-  function renderRunnerDetails() {
-    const container = document.getElementById("runner-details");
+  function appendObjectTable(container, columns, rows) {
     clear(container);
-    const list = el("div", "runner-details");
-    for (const artifact of latest.artifacts) {
-      const details = el("details");
-      const summary = el("summary", "", `${artifact.runner_name} - ${artifact.results} results, ${artifact.failures} unsupported-method failures`);
-      const pre = el("pre", "", artifact.runner_info || "No runner identification was captured for this artifact.");
-      details.appendChild(summary);
-      details.appendChild(pre);
-      list.appendChild(details);
+    const table = el("table");
+    const thead = el("thead");
+    const headRow = el("tr");
+    for (const column of columns) headRow.appendChild(el("th", "", column.label));
+    thead.appendChild(headRow);
+    table.appendChild(thead);
+    const tbody = el("tbody");
+    for (const row of rows) {
+      const tr = el("tr");
+      for (const column of columns) {
+        const value = typeof column.value === "function" ? column.value(row) : row[column.key];
+        tr.appendChild(el("td", column.className || "", value === undefined || value === null || value === "" ? "-" : String(value)));
+      }
+      tbody.appendChild(tr);
     }
-    container.appendChild(list);
+    table.appendChild(tbody);
+    container.appendChild(table);
   }
 
-  function renderMetadata() {
-    const node = document.getElementById("run-meta");
-    clear(node);
-    node.appendChild(document.createTextNode(`Updated ${latest.generated_at.replace("T", " ").replace("Z", " UTC")} from commit `));
-    const commit = el("a", "", String(latest.run.sha || "unknown").slice(0, 10));
-    commit.href = `${latest.repository}/commit/${latest.run.sha}`;
-    node.appendChild(commit);
-    if (latest.run.url) {
-      node.appendChild(document.createTextNode(" - "));
-      const run = el("a", "", "CI run");
-      run.href = latest.run.url;
-      node.appendChild(run);
-    }
+  function renderSystems() {
+    appendObjectTable(document.getElementById("system-table"), [
+      { key: "result_name", label: "system" },
+      { key: "arch", label: "arch" },
+      { key: "cpu", label: "CPU" },
+      { key: "cores", label: "cores" },
+      { key: "isa", label: "relevant ISA" },
+      { key: "kernel", label: "kernel" },
+      { key: "upstream_parpar_version", label: "ParPar ref" },
+      { label: "dataset", value: (system) => datasetLongLabel(system) },
+    ], benchmarkData.systems);
   }
 
-  function renderAll() {
-    renderMetadata();
-    renderComparison();
-    renderKernel();
-    renderHistory();
-    renderRunnerDetails();
+  function renderSpecialTables() {
+    appendObjectTable(document.getElementById("adaptive-table"), [
+      { key: "effective_memory", label: "effective memory" },
+      { key: "strip_positions", label: "strip positions" },
+      { key: "logical_input_traffic", label: "logical input traffic" },
+      { key: "solver_memory_print", label: "solver memory print" },
+      { key: "estimated_process_peak", label: "estimated process peak" },
+    ], benchmarkData.adaptive_memory || []);
+
+    appendObjectTable(document.getElementById("onepass-table"), [
+      { key: "implementation", label: "implementation" },
+      { key: "input_passes", label: "input passes" },
+      { label: "wall", value: (row) => `${fmtWall(row.wall_seconds)} s` },
+      { label: "cpu", value: (row) => `${fmtCpu(row.cpu_seconds)} cpu-s` },
+      { label: "sys", value: (row) => `${fmtCpu(row.sys_seconds)} s` },
+      { key: "solver_memory", label: "solver memory" },
+      { key: "peak_rss", label: "peak RSS" },
+    ], benchmarkData.one_pass_ceiling || []);
   }
 
-  function populateControls() {
-    fillSelect(document.getElementById("comparison-operation"), operationEntries());
-    fillSelect(document.getElementById("history-operation"), operationEntries());
-    fillSelect(document.getElementById("history-implementation"), implementationEntries());
-    fillSelect(document.getElementById("kernel-runner"), runnerEntries());
-
-    if (!runnerEntries().some(([runner]) => runner === state.kernelRunner)) {
-      state.kernelRunner = latest.artifacts.find((artifact) => artifact.runner === "azure-x64")?.runner ||
-        latest.artifacts[0]?.runner || "";
-    }
-
-    const bindings = [
-      ["comparison-operation", "comparisonOperation"],
-      ["comparison-metric", "comparisonMetric"],
-      ["kernel-runner", "kernelRunner"],
-      ["kernel-operation", "kernelOperation"],
-      ["kernel-metric", "kernelMetric"],
-      ["history-operation", "historyOperation"],
-      ["history-implementation", "historyImplementation"],
-      ["history-metric", "historyMetric"],
+  function renderMeta() {
+    const meta = document.getElementById("run-meta");
+    const parts = [
+      `${benchmarkData.results.length} results`,
+      `${benchmarkData.systems.length} systems`,
+      `data updated ${benchmarkData.updated || "unknown"}`,
     ];
-    for (const [id, key] of bindings) {
-      const select = document.getElementById(id);
-      select.value = state[key];
-      select.addEventListener("change", () => {
-        state[key] = select.value;
-        renderAll();
-      });
+    if (publishData && publishData.run && publishData.run.sha && publishData.run.sha !== "unknown") {
+      parts.push(`published from ${publishData.run.sha.slice(0, 8)}`);
+    }
+    meta.textContent = parts.join(" - ");
+  }
+
+  function initialiseControls() {
+    const comparisonSelect = document.getElementById("comparison-operation");
+    fillSelect(comparisonSelect, operationEntries(), state.comparisonOperation);
+    comparisonSelect.addEventListener("change", () => {
+      state.comparisonOperation = comparisonSelect.value;
+      renderComparison();
+    });
+
+    const metricSelect = document.getElementById("comparison-metric");
+    metricSelect.value = state.comparisonMetric;
+    metricSelect.addEventListener("change", () => {
+      state.comparisonMetric = metricSelect.value;
+      renderComparison();
+    });
+
+    const speedupSelect = document.getElementById("speedup-operation");
+    const speedupEntries = operationEntries(SPEEDUP_OPERATION_ORDER)
+      .filter(([operation]) => speedupRows(operation).length);
+    fillSelect(speedupSelect, speedupEntries, state.speedupOperation);
+    speedupSelect.addEventListener("change", () => {
+      state.speedupOperation = speedupSelect.value;
+      renderSpeedup();
+    });
+  }
+
+  function buildIndexes() {
+    systemsById = new Map(benchmarkData.systems.map((system) => [system.id, system]));
+    operationsById = new Map(benchmarkData.operations.map((operation) => [operation.id, operation]));
+    implementationsById = new Map(benchmarkData.implementations.map((implementation) => [implementation.id, implementation]));
+    datasetsById = new Map(benchmarkData.datasets.map((dataset) => [dataset.id, dataset]));
+    resultIndex = new Map(benchmarkData.results.map((result) => [`${result.system}|${result.operation}`, result]));
+  }
+
+  function validateShape() {
+    for (const key of ["systems", "operations", "implementations", "datasets", "results"]) {
+      if (!Array.isArray(benchmarkData[key])) throw new Error(`benchmark data missing ${key}`);
     }
   }
 
-  async function init() {
-    try {
-      [latest, history] = await Promise.all([
-        fetchJson("data/latest.json"),
-        fetchJson("data/history.json"),
-      ]);
-      populateControls();
-      renderAll();
-    } catch (error) {
-      const node = document.getElementById("run-meta");
-      node.textContent = `Benchmark data could not be loaded: ${error.message}`;
-    }
+  function init() {
+    Promise.all([
+      fetchJson("data/benchmarks.json"),
+      fetchJson("data/publish.json", true),
+    ]).then(([data, publish]) => {
+      benchmarkData = data;
+      publishData = publish;
+      validateShape();
+      buildIndexes();
+      initialiseControls();
+      renderMeta();
+      renderComparison();
+      renderSpeedup();
+      renderSystems();
+      renderSpecialTables();
+    }).catch((error) => {
+      const meta = document.getElementById("run-meta");
+      meta.textContent = `Could not load benchmark data: ${error.message}`;
+      document.getElementById("comparison-chart").appendChild(emptyState("Benchmark data could not be loaded."));
+    });
   }
 
   init();
