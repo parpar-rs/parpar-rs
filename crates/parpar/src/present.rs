@@ -357,6 +357,11 @@ pub struct ProgressState {
     pub pass: u32,
     pub subpass: u32,
     pub info_shown: bool,
+    /// Input bytes handed to the processing pipeline, cumulative across
+    /// passes. Sampled only by the ticker to calculate its displayed rate.
+    pub input_bytes: u64,
+    /// Index of the input file for the most recently processed slice.
+    pub current_input_file: Option<usize>,
 }
 
 /// `Progress` event -> state counters (mirrors the JS callback).
@@ -367,20 +372,28 @@ impl ProgressState {
                 self.current_state = "Calculating".into();
                 self.pass = *p;
                 self.subpass = *c;
+                self.current_input_file = None;
             }
             Progress::BeginPass(p) => {
                 self.pass = *p;
             }
-            Progress::ProcessingSlice(_, _) => {
+            Progress::ProcessingSlice(fidx, _, len) => {
                 self.current_slice += 1.0;
                 self.cur_pass_slice += 1;
                 self.current_slice_frac = 0.0;
+                self.input_bytes += len;
+                self.current_input_file = Some(*fidx);
             }
             Progress::ProcessingSlicePart(frac) => {
                 self.current_slice_frac = *frac;
             }
             Progress::ChunkPassWrite(_, _) | Progress::PassWrite(_) => {
-                self.current_state = "Writing".into()
+                self.current_state = "Writing".into();
+                self.current_input_file = None;
+            }
+            Progress::InputData(fidx, len) => {
+                self.input_bytes += len;
+                self.current_input_file = Some(*fidx);
             }
             Progress::WritingFile(_, _, rsl, ts) => {
                 self.rec_slices_written += self.prg_last_rec_file_slices;
@@ -402,11 +415,24 @@ impl ProgressState {
                 self.rec_slices_written_frac = 0.0;
                 self.cur_pass_slice = 0;
             }
-            Progress::ClosingFiles => self.current_state = "Finalizing".into(),
+            Progress::ClosingFiles => {
+                self.current_state = "Finalizing".into();
+                self.current_input_file = None;
+            }
             _ => {}
         }
     }
 }
+
+/// Extra input-side information sampled by the normal progress tick. The
+/// worker pipeline only updates counters; formatting and rate calculation
+/// happen here, never in the read/compute hot path.
+struct ProgressDetails<'a> {
+    mb_per_sec: Option<f64>,
+    file_name: Option<&'a str>,
+}
+
+const INPUT_RATE_WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Shared progress-ticker state.
 pub struct Ticker {
@@ -431,6 +457,7 @@ impl Ticker {
         hash_factor: f64,
         input_slices: f64,
         state: Arc<Mutex<ProgressState>>,
+        input_files: Arc<Vec<String>>,
     ) -> Ticker {
         let stop = Arc::new(AtomicBool::new(false));
         let wake = Arc::new((Mutex::new(()), std::sync::Condvar::new()));
@@ -438,6 +465,8 @@ impl Ticker {
         let stop2 = stop.clone();
         let wake2 = wake.clone();
         let handle = std::thread::spawn(move || {
+            let mut input_samples = std::collections::VecDeque::with_capacity(32);
+            input_samples.push_back((std::time::Instant::now(), 0u64));
             while !stop2.load(Ordering::Relaxed) {
                 let (lock, cv) = &*wake2;
                 let g = lock.lock().unwrap();
@@ -457,12 +486,47 @@ impl Ticker {
                     current_progress += hash_factor * input_slices;
                 }
                 let perc = (current_progress / total_progress * 10000.0).floor() / 100.0;
-                write_progress(
+                let now = std::time::Instant::now();
+                let input_bytes = s.input_bytes;
+                input_samples.push_back((now, input_bytes));
+                // Backend input batching can be coarse; a short rolling
+                // window smooths those bursts without adding work outside
+                // this ticker thread.
+                while input_samples.len() > 1 {
+                    let too_old = input_samples
+                        .front()
+                        .map(|(t, _)| now.duration_since(*t) > INPUT_RATE_WINDOW)
+                        .unwrap_or(false);
+                    if !too_old {
+                        break;
+                    }
+                    input_samples.pop_front();
+                }
+                let (first_tick, first_bytes) = input_samples.front().copied().unwrap();
+                let elapsed = now.duration_since(first_tick).as_secs_f64();
+                let mb_per_sec = if elapsed > 0.0 {
+                    input_bytes.saturating_sub(first_bytes) as f64 / elapsed / 1_000_000.0
+                } else {
+                    0.0
+                };
+                let details = if s.current_state == "Calculating" {
+                    let file_name = s
+                        .current_input_file
+                        .and_then(|idx| input_files.get(idx).map(String::as_str));
+                    Some(ProgressDetails {
+                        mb_per_sec: Some(mb_per_sec),
+                        file_name,
+                    })
+                } else {
+                    None
+                };
+                write_progress_detail(
                     &sink,
                     json,
                     &s.current_state,
                     perc.min(99.99),
                     Some((s.pass, s.subpass, s.cur_pass_slice)),
+                    details,
                 );
                 drop(s);
             }
@@ -486,13 +550,60 @@ impl Ticker {
     }
 }
 
-/// `writeProgress` - JSON event or 'State: NN.NN%\r'.
-pub fn write_progress(
+fn format_progress_text(
+    state: &str,
+    percent: f64,
+    details: Option<ProgressDetails<'_>>,
+    is_tty: bool,
+) -> String {
+    // JS: parts = pct.toLocaleString().match(/^([0-9]+)([.,][0-9]+)?$/);
+    // parts[1]=lpad(int,3,' '), parts[2]=rpad(frac||'.',3,'0'),
+    // state=rpad(state,18,' ')
+    let pct_str = js_num(percent);
+    let (int_part, frac_part) = match pct_str.split_once('.') {
+        Some((i, f)) => (i.to_string(), format!(".{}", f)),
+        None => (pct_str, ".".to_string()),
+    };
+    let int_part = format!("{:>3}", int_part);
+    let frac_part = frac_part
+        .chars()
+        .chain(std::iter::repeat('0'))
+        .take(3)
+        .collect::<String>();
+    let state = format!("{:<18}", state);
+    let pct = format!("{}{}", int_part, frac_part);
+
+    let mut suffix = String::new();
+    if let Some(details) = details {
+        if let Some(rate) = details.mb_per_sec {
+            if rate.is_finite() {
+                suffix.push_str(&format!("  {:.1} MB/s", rate.max(0.0)));
+            }
+        }
+        if let Some(file_name) = details.file_name {
+            if !file_name.is_empty() {
+                suffix.push_str("  ");
+                suffix.push_str(file_name);
+            }
+        }
+    }
+
+    if is_tty {
+        // Variable-length rate/file text needs an explicit erase, unlike
+        // the original fixed-width percentage-only line.
+        format!("\x1b[0G\x1b[0K{}: \x1b[1m{}%\x1b[0m{}", state, pct, suffix)
+    } else {
+        format!("{}: {}%{}\r", state, pct, suffix)
+    }
+}
+
+fn write_progress_detail(
     sink: &str,
     json: bool,
     state: &str,
     percent: f64,
     extra: Option<(u32, u32, u64)>,
+    details: Option<ProgressDetails<'_>>,
 ) {
     if json {
         let mut o = serde_json::Map::new();
@@ -503,41 +614,30 @@ pub fn write_progress(
             o.insert("subpass".into(), serde_json::json!(subpass));
             o.insert("slice".into(), serde_json::json!(slice));
         }
+        if let Some(details) = details {
+            if let Some(rate) = details.mb_per_sec {
+                if rate.is_finite() {
+                    o.insert(
+                        "input_mb_per_sec".into(),
+                        jnum((rate * 1000.0).round() / 1000.0),
+                    );
+                }
+            }
+            if let Some(file_name) = details.file_name {
+                o.insert("file_name".into(), serde_json::json!(file_name));
+            }
+        }
         print_json("progress", o);
         return;
     }
     if sink != "stdout" && sink != "stderr" {
         return;
     }
-    // JS: parts = pct.toLocaleString().match(/^([0-9]+)([.,][0-9]+)?$/);
-    // parts[1]=lpad(int,3,' '), parts[2]=rpad(frac||'.',3,'0'),
-    // state=rpad(state,18,' ')
-    let pct_str = js_num(percent);
-    let (int_part, frac_part) = match pct_str.split_once('.') {
-        Some((i, f)) => (i.to_string(), format!(".{}", f)),
-        None => (pct_str, ".".to_string()),
-    };
-    let int_part = format!("{:>3}", int_part);
-    let frac_part = format!(
-        "{:<3}",
-        frac_part
-            .replace('.', ".")
-            .chars()
-            .chain(std::iter::repeat('0'))
-            .take(3)
-            .collect::<String>()
-    );
-    let state = format!("{:<18}", state);
-    let pct = format!("{}{}", int_part, frac_part);
     let is_tty = match sink {
         "stdout" => std::io::stdout().is_terminal(),
         _ => std::io::stderr().is_terminal(),
     };
-    let line = if is_tty {
-        format!("{}: \x1b[1m{}%\x1b[0m\x1b[0G", state, pct)
-    } else {
-        format!("{}: {}%\r", state, pct)
-    };
+    let line = format_progress_text(state, percent, details, is_tty);
     if sink == "stdout" {
         let mut h = std::io::stdout().lock();
         note_write_failure(h.write_all(line.as_bytes()).and_then(|_| h.flush()));
@@ -545,4 +645,58 @@ pub fn write_progress(
     }
     let mut h = std::io::stderr().lock();
     note_write_failure(h.write_all(line.as_bytes()).and_then(|_| h.flush()));
+}
+
+/// `writeProgress` - JSON event or 'State: NN.NN%\r'.
+pub fn write_progress(
+    sink: &str,
+    json: bool,
+    state: &str,
+    percent: f64,
+    extra: Option<(u32, u32, u64)>,
+) {
+    write_progress_detail(sink, json, state, percent, extra, None);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{format_progress_text, ProgressDetails, ProgressState};
+    use crate::pipeline::Progress;
+
+    #[test]
+    fn progress_text_preserves_legacy_format_without_details() {
+        assert_eq!(
+            format_progress_text("Calculating", 71.87, None, false),
+            "Calculating       :  71.87%\r"
+        );
+        assert_eq!(
+            format_progress_text("Finished", 100.0, None, false),
+            "Finished          : 100.00%\r"
+        );
+    }
+
+    #[test]
+    fn progress_text_appends_rate_and_filename() {
+        let details = ProgressDetails {
+            mb_per_sec: Some(123.44),
+            file_name: Some("dir/data.bin"),
+        };
+        assert_eq!(
+            format_progress_text("Calculating", 71.87, Some(details), false),
+            "Calculating       :  71.87%  123.4 MB/s  dir/data.bin\r"
+        );
+    }
+
+    #[test]
+    fn slice_events_update_input_rate_counters_and_current_file() {
+        let mut state = ProgressState::default();
+        state.on_event(&Progress::ProcessingSlice(2, 7, 4096));
+        assert_eq!(state.input_bytes, 4096);
+        assert_eq!(state.current_input_file, Some(2));
+        state.on_event(&Progress::InputData(1, 128));
+        assert_eq!(state.input_bytes, 4224);
+        assert_eq!(state.current_input_file, Some(1));
+        state.on_event(&Progress::PassWrite(0));
+        assert_eq!(state.current_input_file, None);
+    }
 }

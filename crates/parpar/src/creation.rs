@@ -538,6 +538,13 @@ where
     let gen_staging_buf_count = gen.proc_in_staging_buffer_count;
     let gen_input_slices = gen.input_slices;
     let cpu_name = crate::sysinfo::cpu_model();
+    let input_file_names = std::sync::Arc::new(
+        gen.par2
+            .files
+            .iter()
+            .map(|f| f.display_name.clone())
+            .collect::<Vec<_>>(),
+    );
     let mut drv = crate::pipeline::GenDriver::new(&mut gen).map_err(|e| e.to_string())?;
 
     let state = std::sync::Arc::new(std::sync::Mutex::new(present::ProgressState {
@@ -553,6 +560,7 @@ where
             hash_factor,
             gen_input_slices,
             state.clone(),
+            input_file_names,
         ))
     } else {
         None
