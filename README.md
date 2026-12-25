@@ -261,7 +261,10 @@ strip layout that fits a conservative process-memory estimate. Automatic
 selection is capped at 1/8 of effective memory and half of available
 memory, so the same binary remains safe on small machines; memory-limited
 systems automatically use finer partial passes or the original upstream
-layout. An explicit `-m` opts into larger layouts (for example full-slice
+layout. `--io-profile=hdd` and `--io-profile=ssd` relax the automatic
+layout budget to half of effective/available memory to prefer fewer
+physical input passes, and apply storage-specific read queue defaults.
+An explicit `-m` opts into larger layouts (for example full-slice
 single-pass creation on a large host), while `--seq-read-size` preserves
 the upstream behavior exactly. The estimator includes solver, read-buffer
 and in-flight write memory but is still not a hard RSS cap. Measured

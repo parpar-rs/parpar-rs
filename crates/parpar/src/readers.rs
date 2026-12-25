@@ -485,6 +485,7 @@ impl FileReaderData {
                 .find(|f| f.slot == self.reader_slot)
             {
                 f.hash_queue = f.hash_queue.saturating_sub(1);
+                self.reader.cv.notify_one();
             }
         }
         if self.refs == 0 {
@@ -606,6 +607,9 @@ pub struct FileSeqReader {
     inner: Arc<SeqInner>,
     req_slice_len: u64,
     req_chunk_len: u64,
+    /// serialize first-pass reads across files for rotational storage instead
+    /// of interleaving several open files
+    sequential_input: bool,
     /// producer thread also streams each file's bytes through the lane
     /// hasher(s); results ride out on the file's chunks
     lane_mode: LaneMode,
@@ -634,6 +638,7 @@ impl FileSeqReader {
             }),
             req_slice_len: 0,
             req_chunk_len: 0,
+            sequential_input: false,
             lane_mode: LaneMode::Off,
         }
     }
@@ -647,6 +652,12 @@ impl FileSeqReader {
     /// JS `reader.maxQueuePerFile = opts.readHashQueue`.
     pub fn set_max_queue_per_file(&mut self, v: u32) {
         self.inner.max_queue_per_file.store(v, Ordering::Relaxed);
+    }
+
+    /// Serialize reads across files: keep at most one file open and wait for
+    /// its hash queue to drain instead of opening another input position.
+    pub fn set_sequential_input(&mut self, v: bool) {
+        self.sequential_input = v;
     }
 
     /// JS `requireChunk(sliceLen, chunkLen)` - each returned buffer must
@@ -840,40 +851,61 @@ impl FileSeqReader {
             // inputs. Single-file inputs are unaffected (nothing more to
             // open) and read-ahead depth is unchanged, so the single-file
             // pipeline keeps its overlap.
-            let lane_target = self.lane_worker_count();
-            let eager_open = !st.file_queue.is_empty()
-                && !matches!(self.lane_mode, LaneMode::Off)
-                && st.open_files.len() < lane_target;
             let mut picked: Option<usize> = None;
-            if eager_open {
-                // fall through to the open-a-new-file branch below
-            } else if !st.open_files.is_empty() {
-                // round-robin across open files: pick the file with the
-                // fewest queued chunks rather than preferring the current
-                // one. Per-file MD5 chains are serial, so pipeline
-                // throughput scales with the number of chains advancing in
-                // parallel; filling one file's queue before moving to the
-                // next serializes emission order per file and strands the
-                // lane parallelism. Interleaving reads across files keeps
-                // every lane fed while per-file queues still provide the
-                // same read-ahead depth.
-                let maxq = self.inner.max_queue_per_file.load(Ordering::Relaxed);
-                let mut shortest = maxq;
-                let mut idx = usize::MAX;
-                for i in 0..st.open_files.len() {
-                    if st.open_files[i].hash_queue < shortest {
-                        shortest = st.open_files[i].hash_queue;
-                        idx = i;
-                    }
+            if self.sequential_input {
+                // Rotational profile: keep following the current file while
+                // its hash queue has room. If the queue is full, wait below
+                // instead of opening a second input position.
+                if !st.open_files.is_empty()
+                    && st.open_files[0].hash_queue
+                        < self.inner.max_queue_per_file.load(Ordering::Relaxed)
+                {
+                    picked = Some(0);
                 }
-                if idx != usize::MAX {
-                    picked = Some(idx);
+            } else {
+                let lane_target = self.lane_worker_count();
+                let eager_open = !st.file_queue.is_empty()
+                    && !matches!(self.lane_mode, LaneMode::Off)
+                    && st.open_files.len() < lane_target;
+                if eager_open {
+                    // fall through to the open-a-new-file branch below
+                } else if !st.open_files.is_empty() {
+                    // round-robin across open files: pick the file with the
+                    // fewest queued chunks rather than preferring the current
+                    // one. Per-file MD5 chains are serial, so pipeline
+                    // throughput scales with the number of chains advancing in
+                    // parallel; filling one file's queue before moving to the
+                    // next serializes emission order per file and strands the
+                    // lane parallelism. Interleaving reads across files keeps
+                    // every lane fed while per-file queues still provide the
+                    // same read-ahead depth.
+                    let maxq = self.inner.max_queue_per_file.load(Ordering::Relaxed);
+                    let mut shortest = maxq;
+                    let mut idx = usize::MAX;
+                    for i in 0..st.open_files.len() {
+                        if st.open_files[i].hash_queue < shortest {
+                            shortest = st.open_files[i].hash_queue;
+                            idx = i;
+                        }
+                    }
+                    if idx != usize::MAX {
+                        picked = Some(idx);
+                    }
                 }
             }
 
             let file_idx = match picked {
                 Some(i) => i,
                 None => {
+                    if self.sequential_input && !st.open_files.is_empty() {
+                        // Current file's hash queue is full. Keep the buffer
+                        // parked until hashed() wakes us; opening another file
+                        // here would recreate the multi-position read pattern.
+                        st.lent_bufs = st.lent_bufs.saturating_sub(1);
+                        st.buf.push(buffer);
+                        st = self.inner.cv.wait(st).unwrap();
+                        continue;
+                    }
                     if let Some(next) = st.file_queue.pop_front() {
                         let name = self.files[next].name.clone();
                         let fs_path = self.files[next].fs_path().to_path_buf();
