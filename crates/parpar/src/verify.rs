@@ -482,6 +482,11 @@ pub fn verify_set_with_progress(
 
     let mut assigned: HashMap<([u8; 16], u32), SliceLocation> = HashMap::new();
     let mut needs_scan: Vec<PathBuf> = Vec::new();
+    // an Auto profile inspects the devices holding the input data; explicit
+    // profiles pass through unchanged
+    let mut detect_paths: Vec<&Path> = vec![base_dir];
+    detect_paths.extend(scan_extra.iter().map(|p| p.as_path()));
+    let io_profile = io_profile.resolve(&detect_paths);
     let io_gate_obj;
     let io_gate = match io_profile.verify_io_workers() {
         0 => None,

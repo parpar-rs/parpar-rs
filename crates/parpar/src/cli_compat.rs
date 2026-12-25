@@ -63,8 +63,8 @@ pub struct CompatArgs {
     /// parpar-rs extension: allow the slice size to scale up automatically
     /// when an explicitly small block size would exceed the 32768-block ceiling.
     pub auto_slice_size: bool,
-    /// parpar-rs extension: storage IO policy; `auto` resolves to the
-    /// current balanced behavior until storage detection exists.
+    /// parpar-rs extension: storage IO policy; `auto` detects the storage
+    /// backing the input data.
     pub io_profile: IoProfile,
 }
 
@@ -612,7 +612,7 @@ pub fn usage_text() -> String {
      \x20 -t<n>    : Number of threads used for main processing\n\
      \x20 -T<n>    : Number of files hashed in parallel\n\
      \x20 --io-profile=<auto|balanced|hdd|ssd>\n\
-     \x20            : Storage IO policy (extension; auto = balanced)\n\
+     \x20            : Storage IO policy (extension; auto = detect)\n\
      \x20 --       : Treat all following arguments as filenames\n\
      Options: (verify or repair)\n\
      \x20 -p       : Purge backup files and par files on successful recovery or\n\

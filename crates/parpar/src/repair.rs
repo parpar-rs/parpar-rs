@@ -197,6 +197,8 @@ pub fn repair_set_with_progress(
     } else {
         None
     };
+    // an Auto profile inspects the device holding the input data
+    let io_profile = io_profile.resolve(&[base_dir]);
     let io_gate_obj;
     let io_gate = match io_profile.verify_io_workers() {
         0 => None,

@@ -77,7 +77,7 @@ Performance Options:
   -t,  --threads             Limit number of threads to use. Default equals
                              number of CPU cores/threads.
        --io-profile          Storage IO preset: auto, balanced, hdd or ssd.
-                             Default `auto`, currently equivalent to `balanced`.
+                             Default `auto`, detected from the input storage.
 
 Other Options:
 

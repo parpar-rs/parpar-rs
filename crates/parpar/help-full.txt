@@ -211,7 +211,10 @@ I/O Tuning Options:
 
        --io-profile          Storage IO preset for archive creation, verify
                              and repair. Choices:
-                                 auto: currently equivalent to `balanced`
+                                 auto: detect the storage backing the inputs;
+                                       rotational => hdd, confidently
+                                       non-rotational => ssd, anything else
+                                       (virtual, mixed, unknown) => balanced
                                  balanced: current adaptive behavior
                                  hdd: prefer fewer input passes and read streams
                                  ssd: prefer fewer input passes with deeper queues
