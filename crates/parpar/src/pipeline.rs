@@ -33,10 +33,15 @@ pub enum Progress {
     BeginPass(u32),
     /// 'begin_chunk_pass' (passNum, passChunkNum, numChunksThisChunkPass)
     BeginChunkPass(u32, u32, u64),
-    /// 'processing_slice' (file index, sliceNum)
-    ProcessingSlice(usize, u64),
+    /// 'processing_slice' (file index, sliceNum), extended with the input
+    /// byte length; zero for hash-only passes, which report read input
+    /// through InputData instead
+    ProcessingSlice(usize, u64, u64),
     /// 'processing_slice_part' (fraction)
     ProcessingSlicePart(f64),
+    /// Input bytes consumed by hash-only passes, where slice completion
+    /// events cannot represent a trailing partial slice accurately.
+    InputData(usize, u64),
     /// 'chunk_pass_write' (passNum, passChunkNum)
     ChunkPassWrite(u32, u32),
     /// 'pass_write' (passNum)
@@ -651,7 +656,7 @@ impl<'a, C: GfCtx + Clone> GenDriver<'a, C> {
                     |_file, fidx, buf, n, slice_num| {
                         // files[] mirrors gen.par2.files order, so the index
                         // identifies the Par2File even for duplicate names
-                        cb_progress(Progress::ProcessingSlice(fidx, slice_num));
+                        cb_progress(Progress::ProcessingSlice(fidx, slice_num, n as u64));
                         let off = self.gen.par2.files[fidx].slice_offset + slice_num;
                         let ch = self.chunker.as_mut().unwrap();
                         let p = cb_pool.clone();
@@ -741,6 +746,7 @@ impl<'a, C: GfCtx + Clone> GenDriver<'a, C> {
                     data.hashed();
 
                     if self.gen.opts.recovery_slices_res < 1.0 {
+                        cb_progress(Progress::InputData(fidx, data.len as u64));
                         let to =
                             (data.pos + data.len as u64) as f64
                                 / self.gen.opts.slice_size;
@@ -748,7 +754,7 @@ impl<'a, C: GfCtx + Clone> GenDriver<'a, C> {
                         let mut sp =
                             (data.pos as f64 / self.gen.opts.slice_size).floor();
                         while sp < to_base {
-                            cb_progress(Progress::ProcessingSlice(fidx, sp as u64));
+                            cb_progress(Progress::ProcessingSlice(fidx, sp as u64, 0));
                             sp += 1.0;
                         }
                         cb_progress(Progress::ProcessingSlicePart(to - to_base));
@@ -777,9 +783,14 @@ impl<'a, C: GfCtx + Clone> GenDriver<'a, C> {
                                 Some(v) => v + 1,
                             };
                             slice_pos = Some(sp);
-                            cb_progress(Progress::ProcessingSlice(fidx, sp));
                             let end = (*ch + chunk_size).min(fsize) as usize;
                             let end = end.min(data.len);
+                            // The sequential reader consumes whole slices even
+                            // when the recovery chunker only submits a strip of
+                            // each slice in this pass.
+                            let input_len =
+                                slice_size.min(fsize.saturating_sub(data.pos + *ch));
+                            cb_progress(Progress::ProcessingSlice(fidx, sp, input_len));
                             let buf =
                                 data.buffer[*ch as usize..end].to_vec();
                             let c = self.chunker.as_mut().unwrap();
@@ -822,8 +833,8 @@ impl<'a, C: GfCtx + Clone> GenDriver<'a, C> {
                         // case) hands the buffer over instead of memcpy'ing
                         // it out - multi-slice reads still slice out copies
                         if num_slices == 1 && data.len == slice_size as usize {
-                            cb_progress(Progress::ProcessingSlice(fidx, slice_pos));
                             let len = data.len;
+                            cb_progress(Progress::ProcessingSlice(fidx, slice_pos, len as u64));
                             let buf =
                                 SliceBuf::new(std::mem::take(&mut data.buffer).into_boxed_slice(), len)
                                     .with_reclaim(data.buf_reclaimer());
@@ -851,13 +862,13 @@ impl<'a, C: GfCtx + Clone> GenDriver<'a, C> {
                             data.buf_reclaimer(),
                         );
                         for i in 0..num_slices {
-                            cb_progress(
-                                Progress::ProcessingSlice(fidx, slice_pos + i),
-                            );
                             let bp = (i * slice_size) as usize;
                             let end =
                                 (bp + slice_size as usize).min(data.len);
                             let len = end - bp;
+                            cb_progress(
+                                Progress::ProcessingSlice(fidx, slice_pos + i, len as u64),
+                            );
                             let buf = SliceBuf::shared_view(&backing, bp, len);
                             let f = &mut self.gen.par2.files[fidx];
                             let gen = &mut self.gen.par2.gen;
