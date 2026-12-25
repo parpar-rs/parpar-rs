@@ -342,7 +342,7 @@ pub fn print_compute_info_text(
 
 /// Progress state updated by generation events (JS g.run callback's
 /// counters) and sampled by the 200ms ticker.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct ProgressState {
     pub current_state: String,
     pub current_slice: f64,
@@ -476,7 +476,10 @@ impl Ticker {
                 if stop2.load(Ordering::Relaxed) {
                     break;
                 }
-                let s = st2.lock().unwrap();
+                // Snapshot under the lock, then format and write outside it.
+                // Slow terminals/pipes must not block the processing thread
+                // that updates these counters.
+                let s = st2.lock().unwrap().clone();
                 let mut current_progress = s.current_slice
                     + s.current_slice_frac
                     + (s.rec_slices_written + s.rec_slices_written_frac) * write_factor_per_pass;
