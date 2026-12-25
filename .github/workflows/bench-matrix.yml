@@ -165,6 +165,7 @@ jobs:
         with:
           ref: gh-pages
           path: gh-pages
+          fetch-depth: 0
       - name: render, commit and push gh-pages
         working-directory: gh-pages
         shell: bash
