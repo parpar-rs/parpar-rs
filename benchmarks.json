@@ -221,7 +221,8 @@
       "cores": "11 CPU",
       "isa": "NEON, PMULL, SHA3",
       "kernel": "CLMul (SHA3)",
-      "dataset": "full"
+      "dataset": "full",
+      "upstream_parpar_version": "master f4fe1ce (Node.js)"
     },
     {
       "id": "cortex-a72",
@@ -715,12 +716,16 @@
       ],
       "measurements": {
         "parpar-rs": {
-          "wall": 2.14,
-          "cpu": 22.1
+          "wall": 1.86,
+          "cpu": 16.7
+        },
+        "upstream-parpar": {
+          "wall": 4.02,
+          "cpu": 32.8
         },
         "par2cmdline-turbo": {
-          "wall": 3.85,
-          "cpu": 26.6
+          "wall": 3.91,
+          "cpu": 26.5
         }
       }
     },
@@ -732,11 +737,15 @@
       ],
       "measurements": {
         "parpar-rs": {
-          "wall": 3.34,
-          "cpu": 24.1
+          "wall": 3.11,
+          "cpu": 18.3
+        },
+        "upstream-parpar": {
+          "wall": 4.43,
+          "cpu": 34.6
         },
         "par2cmdline-turbo": {
-          "wall": 4.07,
+          "wall": 4.04,
           "cpu": 27.5
         }
       }
@@ -1207,8 +1216,8 @@
       ],
       "measurements": {
         "parpar-rs": {
-          "wall": 0.42,
-          "cpu": 4.3
+          "wall": 0.44,
+          "cpu": 4.5
         },
         "par2cmdline-turbo": {
           "wall": 2.99,
@@ -1224,8 +1233,8 @@
       ],
       "measurements": {
         "parpar-rs": {
-          "wall": 0.41,
-          "cpu": 4.2
+          "wall": 0.43,
+          "cpu": 4.4
         },
         "par2cmdline-turbo": {
           "wall": 1.64,
@@ -1512,12 +1521,12 @@
       ],
       "measurements": {
         "parpar-rs": {
-          "wall": 1.16,
-          "cpu": 7.8
+          "wall": 1.2,
+          "cpu": 8.0
         },
         "par2cmdline-turbo": {
-          "wall": 2.38,
-          "cpu": 5.6
+          "wall": 2.4,
+          "cpu": 5.7
         }
       }
     },
@@ -1768,11 +1777,11 @@
       ],
       "measurements": {
         "parpar-rs": {
-          "wall": 1.17,
-          "cpu": 6.9
+          "wall": 1.21,
+          "cpu": 7.2
         },
         "par2cmdline-turbo": {
-          "wall": 2.21,
+          "wall": 2.23,
           "cpu": 4.6
         }
       }
