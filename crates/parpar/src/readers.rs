@@ -993,6 +993,12 @@ impl FileSeqReader {
                 &no_throttle
             }
         };
+        let lane_target = self.lane_worker_count()
+            * if self.use_pair_lane_hash() {
+                2
+            } else {
+                1
+            };
         loop {
             let mut st = self.inner.state.lock().unwrap();
             let buffer = match self.get_buf(&mut st) {
@@ -1025,12 +1031,6 @@ impl FileSeqReader {
                     picked = Some(0);
                 }
             } else {
-                let lane_target = self.lane_worker_count()
-                    * if self.use_pair_lane_hash() {
-                        2
-                    } else {
-                        1
-                    };
                 let eager_open = !st.file_queue.is_empty()
                     && !matches!(self.lane_mode, LaneMode::Off)
                     && st.open_files.len() < lane_target;
