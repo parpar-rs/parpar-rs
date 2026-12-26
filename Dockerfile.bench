@@ -18,14 +18,10 @@ COPY crates crates
 RUN cargo build --release -p parpar
 
 # ---- comparison implementations ----
-# Release binaries for the versions BENCHMARKS.md measures against:
-# par2cmdline-turbo static binary + ParPar's bundled-node release binary
-# (smeinecke/ParPar, which continues animetosho/ParPar past v0.4.6).
-# The musl variant is statically linked - the glibc variant needs 2.39+
-# which bookworm-slim lacks, and building the addon from source is
-# avoided deliberately (V8 API churn, unconditional SHA3 on aarch64).
+# par2cmdline-turbo static binary for verify/repair/scan. The create
+# reference is upstream Node.js ParPar master, built from source below -
+# not the smeinecke/ParPar Rust continuation release binary.
 FROM debian:bookworm-slim AS refs
-ARG PARPAR_VER=v0.6.0
 ARG TURBO_VER=v1.5.0
 ARG TARGETARCH
 RUN set -eux; \
@@ -34,20 +30,38 @@ RUN set -eux; \
     arch=$([ "${TARGETARCH:-amd64}" = arm64 ] && echo arm64 || echo amd64); \
     curl -fsSL "https://github.com/animetosho/par2cmdline-turbo/releases/download/${TURBO_VER}/par2cmdline-turbo-${TURBO_VER#v}-linux-${arch}.zip" -o /tmp/turbo.zip; \
     unzip /tmp/turbo.zip -d /opt; \
-    mv /opt/par2 /opt/turbo-par2; \
-    curl -fsSL "https://github.com/smeinecke/ParPar/releases/download/${PARPAR_VER}/parpar-${PARPAR_VER}-linux-musl-${arch}.tar.xz" | tar xJ -C /opt; \
-    mv /opt/parpar /opt/parpar-ref
+    mv /opt/par2 /opt/turbo-par2
+
+# upstream Node.js ParPar master + a Node.js runtime. The rust image already
+# carries the C/C++ toolchain needed by node-gyp.
+FROM rust:bookworm AS upstream
+ARG NODE_VER=v22.14.0
+ARG TARGETARCH
+RUN set -eux; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends ca-certificates curl git python3 xz-utils; \
+    rm -rf /var/lib/apt/lists/*; \
+    nodearch=$([ "${TARGETARCH:-amd64}" = arm64 ] && echo arm64 || echo x64); \
+    curl -fsSL "https://nodejs.org/dist/${NODE_VER}/node-${NODE_VER#v}-linux-${nodearch}.tar.xz" | tar xJ -C /opt; \
+    mv "/opt/node-${NODE_VER#v}-linux-${nodearch}" /opt/node; \
+    git clone --depth 1 --branch master https://github.com/animetosho/ParPar.git /opt/parpar-js; \
+    cd /opt/parpar-js; \
+    export PATH=/opt/node/bin:$PATH; \
+    npm install --production; \
+    npm cache clean --force
 
 # ---- runtime ----
 FROM debian:bookworm-slim
 RUN apt-get update \
- && apt-get install -y --no-install-recommends python3 \
+ && apt-get install -y --no-install-recommends python3 libstdc++6 \
  && rm -rf /var/lib/apt/lists/*
 COPY --from=refs /opt/turbo-par2 /opt/turbo-par2
-COPY --from=refs /opt/parpar-ref /opt/parpar-ref
+COPY --from=upstream /opt/node /opt/node
+COPY --from=upstream /opt/parpar-js /opt/parpar-js
 COPY --from=build /src/target/release/parpar /app/target/release/parpar
 COPY --from=build /src/target/release/par2 /app/target/release/par2
 COPY scripts/bench.py /app/scripts/bench.py
 ENTRYPOINT ["python3", "/app/scripts/bench.py", "--no-build", \
             "--turbo", "/opt/turbo-par2", \
-            "--ref", "/opt/parpar-ref"]
+            "--ref", "/opt/parpar-js/bin/parpar.js", \
+            "--node", "/opt/node/bin/node"]

@@ -481,6 +481,14 @@ python3 scripts/bench.py --ref /path/to/parpar.js # upstream ParPar + node
 python3 scripts/bench.py --tag myhost | tee results.txt
 ```
 
+For the create reference, clone or refresh upstream Node.js ParPar
+master and build its native addon first:
+
+```sh
+scripts/update-upstream-parpar.sh /path/to/ParPar
+python3 scripts/bench.py --ref /path/to/ParPar/bin/parpar.js
+```
+
 For comparable results: close other load, put the workdir on a RAM
 disk/tmpfs, and treat <5% diffs as noise. The repair scenario damages
 fresh copies each run with pristine sources kept outside the scan tree
@@ -489,10 +497,10 @@ fresh copies each run with pristine sources kept outside the scan tree
 ### Run the benchmark in Docker
 
 `ghcr.io/parpar-rs/bench` is the zero-setup variant: the image builds
-parpar-rs from this source tree and bundles the upstream ParPar +
-par2cmdline-turbo release binaries, so a single command runs the
-**full** comparison matrix (all three implementations) with no
-toolchain on the host:
+parpar-rs from this source tree and bundles upstream Node.js ParPar
+(built from animetosho/ParPar master at image-build time) plus
+par2cmdline-turbo, so a single command runs the **full** comparison
+matrix (all three implementations) with no toolchain on the host:
 
 ```sh
 # full run vs ParPar + turbo, 4 GiB dataset
@@ -514,6 +522,9 @@ docker run --rm --tmpfs /tmp:size=4g ghcr.io/parpar-rs/bench --small
 - On Apple Silicon, docker runs the linux/arm64 variant - real
   NEON/CLMul code path inside the Linux VM; near-native cpu, though
   the VM's memory subsystem differs from bare metal.
+- The upstream ParPar reference is a moving master checkout. Rebuild
+  or pull a fresh benchmark image before treating its create rows as
+  current-reference evidence.
 - Output: `RESULT|tag|label|wall|cpu` lines plus the summary table -
   `docker run ... --tag myhost | tee results.txt`.
 
@@ -551,6 +562,7 @@ per-iteration uploads.
 
    ```sh
    bench-sync exp/my-branch   # git fetch + checkout + cargo build --release
+   update-upstream-parpar     # pull/rebuild animetosho/ParPar master
    bench --small              # full comparison run vs ParPar + turbo
    ```
 
