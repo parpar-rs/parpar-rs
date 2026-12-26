@@ -1215,7 +1215,10 @@ impl Worker {
         // - aarch64 default: whole output range per task. A round's input
         //   window is only read by the one thread stealing the round, so it
         //   sits in per-core L2 across all output passes instead of being
-        //   served shared from L3 (small L2, high L3 latency).
+        //   served shared from L3 (small L2, high L3 latency). Apple is the
+        //   exception: its feed/write side lanes preempt crew threads enough
+        //   that smaller output groups recover more finish-time balance than
+        //   they cost in repeated input-window passes.
         // - x86_64 default: one output per task (tile-major stealing). Big
         //   shared L3 plus deeper memory-level parallelism make input
         //   sharing cheap, while single-output tasks keep 32+ threads
@@ -1225,7 +1228,7 @@ impl Worker {
         {
             v.max(1)
         } else if cfg!(target_arch = "aarch64") {
-            usize::MAX
+            if crate::is_apple_arm() { 32 } else { usize::MAX }
         } else {
             1
         };
@@ -1677,8 +1680,18 @@ impl Worker {
                         } else {
                             None
                         };
-                        for g in 0..ngroups {
+                        // Fixed direct frames keep full batch geometry even
+                        // for a partial tail, with missing lanes coefficient-0.
+                        // Truncate only the trailing missing lanes here: the
+                        // interleave stride still uses the frame's geometry,
+                        // but the fused kernel no longer multiplies lanes that
+                        // are structurally zero. Interior staged inputs remain
+                        // full lanes even when their coefficient is zero.
+                        let active_inputs = ninputs.min(layout_inputs);
+                        let active_groups = active_inputs.div_ceil(pack_width);
+                        for g in 0..active_groups {
                             let ng = (layout_inputs - g * pack_width).min(pack_width);
+                            let active_ng = (active_inputs - g * pack_width).min(pack_width);
                             let base = round_base + stage_geom.group_base(g);
                             let pf_out = if g == 0 { pf } else { std::ptr::null() };
                             let pf_in = match pf_in_base {
@@ -1688,6 +1701,7 @@ impl Worker {
                                 _ => std::ptr::null(),
                             };
                             let region = &buf[base..base + ng * tl];
+                            let coeffs = &vals[g * pack_width..g * pack_width + active_ng];
                             if let Some(offsets) = expanded_groups.as_ref() {
                                 let (eo, elen) = offsets[g];
                                 kernel_ref.muladd_multi_packed_expanded_pf(
@@ -1695,7 +1709,7 @@ impl Worker {
                                     region,
                                     &expanded_scratch[eo..eo + elen],
                                     ng,
-                                    &vals[g * pack_width..g * pack_width + ng],
+                                    coeffs,
                                     pf_out,
                                     pf_in,
                                 );
@@ -1704,7 +1718,7 @@ impl Worker {
                                     dst,
                                     region,
                                     ng,
-                                    &vals[g * pack_width..g * pack_width + ng],
+                                    coeffs,
                                     pf_out,
                                     pf_in,
                                 );
