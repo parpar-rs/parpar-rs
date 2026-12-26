@@ -174,6 +174,29 @@ pub trait GfKernel: Send + Sync {
         let _ = (pf_dst, pf_in);
         self.muladd_multi_packed(dst, region, interleave, coeffs);
     }
+    /// Whether this kernel can multiply one packed input group into two
+    /// output tiles in a single pass, sharing input loads/deinterleaving.
+    fn supports_packed2(&self) -> bool {
+        false
+    }
+    /// Two-output variant of [`GfKernel::muladd_multi_packed_pf`]. The
+    /// default is just two independent passes.
+    #[allow(clippy::too_many_arguments)]
+    fn muladd_multi_packed2_pf(
+        &self,
+        dst0: &mut [u8],
+        dst1: &mut [u8],
+        region: &[u8],
+        interleave: usize,
+        coeffs0: &[u16],
+        coeffs1: &[u16],
+        pf_dst0: *const u8,
+        pf_dst1: *const u8,
+        pf_in: *const u8,
+    ) {
+        self.muladd_multi_packed_pf(dst0, region, interleave, coeffs0, pf_dst0, pf_in);
+        self.muladd_multi_packed_pf(dst1, region, interleave, coeffs1, pf_dst1, pf_in);
+    }
     /// Whether this kernel has an expanded plane representation for a
     /// block-interleaved group tile. The representation is internal to the
     /// multiply path; the canonical staging layout remains unchanged.

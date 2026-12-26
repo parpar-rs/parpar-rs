@@ -1606,6 +1606,124 @@ impl Worker {
                 } else {
                     None
                 };
+                // Apple SHA3 can share one packed input pass between two
+                // adjacent outputs. Keep this as a separate output loop: the
+                // paired body owns two disjoint destination tiles at once,
+                // while the generic packed loop below retains the expanded-
+                // plane and single-output kernel shapes.
+                if use_packed && kernel_ref.supports_packed2() && expanded_groups.is_none() {
+                    let mut o = ostart;
+                    while o < oend {
+                        let pair = o + 1 < oend;
+                        let dst0 = unsafe {
+                            std::slice::from_raw_parts_mut(
+                                (outbase as *mut u8)
+                                    .wrapping_add(round * nouts * tile_len + o * tile_len),
+                                tl,
+                            )
+                        };
+                        let mut dst1 = if pair {
+                            Some(unsafe {
+                                std::slice::from_raw_parts_mut(
+                                    (outbase as *mut u8).wrapping_add(
+                                        round * nouts * tile_len + (o + 1) * tile_len,
+                                    ),
+                                    tl,
+                                )
+                            })
+                        } else {
+                            None
+                        };
+                        if first_mul {
+                            dst0.fill(0);
+                            if let Some(d1) = dst1.as_deref_mut() {
+                                d1.fill(0);
+                            }
+                        }
+                        let r = toff / tile_len;
+                        let buf = &stages[round_buf[r]];
+                        let round_base = round_local[r] * stage_geom.round_stride;
+                        let vals0 =
+                            &coeffs_flat[o * layout_inputs..o * layout_inputs + layout_inputs];
+                        let vals1 = if pair {
+                            &coeffs_flat
+                                [(o + 1) * layout_inputs..(o + 1) * layout_inputs + layout_inputs]
+                        } else {
+                            &[]
+                        };
+                        let pf_in_base = if !no_ctrl_prefetch && r + 1 < nrounds {
+                            let nb = &stages[round_buf[r + 1]];
+                            let nbase = round_local[r + 1] * stage_geom.round_stride;
+                            let slots = ngroups.max(1);
+                            let passes = layout_inputs.div_ceil(slots);
+                            let nrange = oend - ostart;
+                            let ipoo = nrange.saturating_sub(passes);
+                            let orel = o - ostart;
+                            if orel >= ipoo {
+                                let unit0 = (orel - ipoo) * slots;
+                                Some((nb.as_ptr() as usize + nbase, unit0))
+                            } else {
+                                None
+                            }
+                        } else {
+                            None
+                        };
+                        let active_inputs = ninputs.min(layout_inputs);
+                        let active_groups = active_inputs.div_ceil(pack_width);
+                        let pfskip = if pair { 2 } else { 1 };
+                        for g in 0..active_groups {
+                            let ng = (layout_inputs - g * pack_width).min(pack_width);
+                            let active_ng = (active_inputs - g * pack_width).min(pack_width);
+                            let base = round_base + stage_geom.group_base(g);
+                            let pf_in = match pf_in_base {
+                                Some((b, unit0)) if unit0 + g < layout_inputs => {
+                                    (b + stage_geom.unit_offset(unit0 + g)) as *const u8
+                                }
+                                _ => std::ptr::null(),
+                            };
+                            let region = &buf[base..base + ng * tl];
+                            let coeffs0 = &vals0[g * pack_width..g * pack_width + active_ng];
+                            let mut pf0 = if no_ctrl_prefetch || g != 0 {
+                                std::ptr::null()
+                            } else {
+                                dst0.as_ptr().wrapping_add(pfskip * tile_len)
+                            };
+                            if (pf0 as usize) >= flat_end {
+                                pf0 = std::ptr::null();
+                            }
+                            if pair {
+                                let coeffs1 = &vals1[g * pack_width..g * pack_width + active_ng];
+                                let mut pf1 = if no_ctrl_prefetch || g != 0 {
+                                    std::ptr::null()
+                                } else {
+                                    dst1.as_deref()
+                                        .unwrap()
+                                        .as_ptr()
+                                        .wrapping_add(pfskip * tile_len)
+                                };
+                                if (pf1 as usize) >= flat_end {
+                                    pf1 = std::ptr::null();
+                                }
+                                kernel_ref.muladd_multi_packed2_pf(
+                                    dst0,
+                                    dst1.as_deref_mut().unwrap(),
+                                    region,
+                                    ng,
+                                    coeffs0,
+                                    coeffs1,
+                                    pf0,
+                                    pf1,
+                                    pf_in,
+                                );
+                            } else {
+                                kernel_ref
+                                    .muladd_multi_packed_pf(dst0, region, ng, coeffs0, pf0, pf_in);
+                            }
+                        }
+                        o += if pair { 2 } else { 1 };
+                    }
+                    continue;
+                }
                 for o in ostart..oend {
                 // dst tile for this (round, output) in the flat layout
                 // [round][output][tile] - raw pointer because tiles alias
