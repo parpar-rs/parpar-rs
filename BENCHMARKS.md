@@ -158,11 +158,11 @@ Wall clock (cpu time in parentheses). Lower is better.
 | multi | **8.85 s** (31 cpu-s) | 18.23 s (70 cpu-s) | 9.14 s (30 cpu-s) |
 | single | 11.51 s (41 cpu-s) | 19.82 s (76 cpu-s) | **9.51 s** (32 cpu-s) |
 | **Apple M4** | | | |
-| multi | **2.71 s** (20.1 cpu-s) | 4.22 s (26.9 cpu-s) | 4.00 s (23.5 cpu-s) |
-| single | **3.34 s** (22.2 cpu-s) | 4.42 s (28.3 cpu-s) | 4.20 s (24.8 cpu-s) |
+| multi | **2.64 s** (19.8 cpu-s) | 4.22 s (26.9 cpu-s) | 4.00 s (23.5 cpu-s) |
+| single | **3.32 s** (22.6 cpu-s) | 4.42 s (28.3 cpu-s) | 4.20 s (24.8 cpu-s) |
 | **Apple M3** | | | |
-| multi | **2.24 s** (22.7 cpu-s) | 4.03 s (32.3 cpu-s) | 3.85 s (26.6 cpu-s) |
-| single | **3.32 s** (24.3 cpu-s) | 4.44 s (34.3 cpu-s) | 4.07 s (27.5 cpu-s) |
+| multi | **2.14 s** (22.1 cpu-s) | 4.03 s (32.3 cpu-s) | 3.85 s (26.6 cpu-s) |
+| single | **3.34 s** (24.1 cpu-s) | 4.44 s (34.3 cpu-s) | 4.07 s (27.5 cpu-s) |
 | **Cortex-A72** | | | |
 | multi | **5.18 s** (17 cpu-s) | 8.24 s (28 cpu-s) | 5.36 s (17 cpu-s) |
 | single | 17.32 s (55 cpu-s) | 29.87 s (103 cpu-s) | **16.73 s** (59 cpu-s) |

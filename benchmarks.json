@@ -674,8 +674,8 @@
       ],
       "measurements": {
         "parpar-rs": {
-          "wall": 2.71,
-          "cpu": 20.1
+          "wall": 2.64,
+          "cpu": 19.8
         },
         "upstream-parpar": {
           "wall": 4.22,
@@ -695,8 +695,8 @@
       ],
       "measurements": {
         "parpar-rs": {
-          "wall": 3.34,
-          "cpu": 22.2
+          "wall": 3.32,
+          "cpu": 22.6
         },
         "upstream-parpar": {
           "wall": 4.42,
@@ -716,8 +716,8 @@
       ],
       "measurements": {
         "parpar-rs": {
-          "wall": 2.24,
-          "cpu": 22.7
+          "wall": 2.14,
+          "cpu": 22.1
         },
         "upstream-parpar": {
           "wall": 4.03,
@@ -737,8 +737,8 @@
       ],
       "measurements": {
         "parpar-rs": {
-          "wall": 3.32,
-          "cpu": 24.3
+          "wall": 3.34,
+          "cpu": 24.1
         },
         "upstream-parpar": {
           "wall": 4.44,
