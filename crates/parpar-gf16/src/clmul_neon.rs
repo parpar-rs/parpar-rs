@@ -38,6 +38,11 @@ fn configured_packed_interleave() -> usize {
                     .unwrap_or(false)
                 {
                     16
+                } else if crate::is_apple_arm() {
+                    // Apple's large per-core L2 keeps a 64-input round window
+                    // resident, and the wider fused pass halves output sweeps
+                    // versus the reference-sized width.
+                    MAX_PACKED_INTERLEAVE
                 } else {
                     PACKED_INTERLEAVE
                 }
@@ -65,6 +70,110 @@ unsafe fn eor3q_u8(a: uint8x16_t, b: uint8x16_t, c: uint8x16_t) -> uint8x16_t {
     veorq_u8(a, veorq_u8(b, c))
 }
 
+/// Three-way XOR. The SHA3 form is runtime-dispatched through ClmulSha3;
+/// `.arch_extension` is needed because the enclosing compilation target does
+/// not enable the ISA extension globally.
+#[inline(always)]
+unsafe fn xor3q_u8<const SHA3: bool>(
+    a: uint8x16_t,
+    b: uint8x16_t,
+    c: uint8x16_t,
+) -> uint8x16_t {
+    if SHA3 {
+        let out: uint8x16_t;
+        std::arch::asm!(
+            ".arch_extension sha3\n\
+             eor3 {out:v}.16b, {a:v}.16b, {b:v}.16b, {c:v}.16b\n\
+             .arch_extension nosha3",
+            out = out(vreg) out,
+            a = in(vreg) a,
+            b = in(vreg) b,
+            c = in(vreg) c,
+            options(nomem, nostack)
+        );
+        out
+    } else {
+        eor3q_u8(a, b, c)
+    }
+}
+
+/// Accumulate one polynomial product. Apple cores macro-fuse an adjacent
+/// PMULL+EOR pair when the EOR overwrites the product register, so keep that
+/// exact operand shape inside one asm block instead of letting the scheduler
+/// separate or rewrite it across the six independent accumulator chains.
+#[inline(always)]
+unsafe fn pmacl_p8<const SHA3: bool>(
+    sum: poly16x8_t,
+    a: poly8x8_t,
+    b: poly8x8_t,
+) -> poly16x8_t {
+    if SHA3 {
+        let out: poly16x8_t;
+        std::arch::asm!(
+            "pmull {out:v}.8h, {a:v}.8b, {b:v}.8b\n\
+             eor {out:v}.16b, {out:v}.16b, {sum:v}.16b",
+            out = out(vreg) out,
+            a = in(vreg) a,
+            b = in(vreg) b,
+            sum = in(vreg) sum,
+            options(nomem, nostack)
+        );
+        out
+    } else {
+        veorq_p16(sum, vmull_p8(a, b))
+    }
+}
+
+/// Q-register low-half PMULL accumulation with the same fusion-preserving
+/// shape as pmacl_p8.
+#[inline(always)]
+unsafe fn pmaclq_lo<const SHA3: bool>(
+    sum: poly16x8_t,
+    a: poly8x16_t,
+    b: poly8x16_t,
+) -> poly16x8_t {
+    if SHA3 {
+        let out: poly16x8_t;
+        std::arch::asm!(
+            "pmull {out:v}.8h, {a:v}.8b, {b:v}.8b\n\
+             eor {out:v}.16b, {out:v}.16b, {sum:v}.16b",
+            out = out(vreg) out,
+            a = in(vreg) a,
+            b = in(vreg) b,
+            sum = in(vreg) sum,
+            options(nomem, nostack)
+        );
+        out
+    } else {
+        veorq_p16(sum, vmull_p8(vget_low_p8(a), vget_low_p8(b)))
+    }
+}
+
+/// Q-register high-half PMULL accumulation. The Apple SHA3 path keeps the
+/// PMULL2+EOR pair adjacent for macro-fusion.
+#[inline(always)]
+unsafe fn pmaclq_hi<const SHA3: bool>(
+    sum: poly16x8_t,
+    a: poly8x16_t,
+    b: poly8x16_t,
+) -> poly16x8_t {
+    if SHA3 {
+        let out: poly16x8_t;
+        std::arch::asm!(
+            "pmull2 {out:v}.8h, {a:v}.16b, {b:v}.16b\n\
+             eor {out:v}.16b, {out:v}.16b, {sum:v}.16b",
+            out = out(vreg) out,
+            a = in(vreg) a,
+            b = in(vreg) b,
+            sum = in(vreg) sum,
+            options(nomem, nostack)
+        );
+        out
+    } else {
+        veorq_p16(sum, vmull_high_p8(a, b))
+    }
+}
+
 /// Per-coefficient broadcast vectors: [c_lo, c_hi, c_lo^c_hi].
 #[derive(Clone, Copy)]
 pub(crate) struct Coeffs([poly8x8_t; 3]);
@@ -77,9 +186,24 @@ pub(crate) unsafe fn make_coeffs(val: u16) -> Coeffs {
     Coeffs([lo, hi, veor_p8(lo, hi)])
 }
 
+/// Q-register coefficient broadcast used by the Apple/SHA3 round. Unlike
+/// Neoverse-N1, Apple cores do not pay an extra uop penalty for PMULL2, so
+/// one 32-byte LD2 plus high-half multiplies is strictly less instruction
+/// traffic than two 16-byte LD2s.
+#[derive(Clone, Copy)]
+struct CoeffsQ([poly8x16_t; 3]);
+
 #[inline]
 #[target_feature(enable = "neon")]
-unsafe fn reduction(
+unsafe fn make_coeffs_q(val: u16) -> CoeffsQ {
+    let lo = vdupq_n_p8((val & 0xff) as u8);
+    let hi = vdupq_n_p8((val >> 8) as u8);
+    CoeffsQ([lo, hi, veorq_p8(lo, hi)])
+}
+
+#[inline]
+#[target_feature(enable = "neon")]
+unsafe fn reduction<const SHA3: bool>(
     low1: &mut poly16x8_t,
     low2: &mut poly16x8_t,
     mid1: poly16x8_t,
@@ -103,23 +227,27 @@ unsafe fn reduction(
 
     // merge mid into high/low
     let libytes = veorq_u8(hib0, lob1);
-    lob1 = eor3q_u8(libytes, lob0, mib0);
-    hib0 = eor3q_u8(libytes, hib1, mib1);
+    lob1 = xor3q_u8::<SHA3>(libytes, lob0, mib0);
+    hib0 = xor3q_u8::<SHA3>(libytes, hib1, mib1);
 
     // Barrett reduction; first reduction coefficient is 0x1111a,
     // multiply hibytes by 0x11110
     let mut th0 = vsriq_n_u8::<4>(vshlq_n_u8::<4>(hib1), hib0);
     let mut th1 = veorq_u8(hib1, vshrq_n_u8::<4>(hib1));
-    th0 = eor3q_u8(th0, th1, hib0);
+    th0 = xor3q_u8::<SHA3>(th0, th1, hib0);
 
     // subsequent polynomial multiplication doesn't need the low bits of
-    // th0 to be correct, so trim these now for a shorter dep chain;
-    // computes th0_hi3 ^= th0_hi3 >> 2 in one table op (no SHA3 path)
+    // th0 to be correct, so trim these now for a shorter dep chain. Without
+    // SHA3, compute th0_hi3 ^= th0_hi3 >> 2 in one table op; with SHA3 the
+    // final three-way merge uses the unmodified th0_hi3 >> 2 term.
     let mut th0_hi3 = vshrq_n_u8::<5>(th0);
-    th0_hi3 = vqtbl1q_u8(
-        vld1q_u8([0, 1, 2, 3, 5, 4, 7, 6, 0, 0, 0, 0, 0, 0, 0, 0].as_ptr()),
-        th0_hi3,
-    );
+    let th0_hi1 = if SHA3 { vshrq_n_u8::<2>(th0_hi3) } else { th0_hi3 };
+    if !SHA3 {
+        th0_hi3 = vqtbl1q_u8(
+            vld1q_u8([0, 1, 2, 3, 5, 4, 7, 6, 0, 0, 0, 0, 0, 0, 0, 0].as_ptr()),
+            th0_hi3,
+        );
+    }
 
     // mul by 0x1a => we only care about upper byte
     th0 = veorq_u8(th0, vshrq_n_u8::<5>(hib1));
@@ -132,7 +260,11 @@ unsafe fn reduction(
 
     *low1 = vreinterpretq_p16_u8(lob0);
     *low2 = vreinterpretq_p16_u8(h0_new);
-    *high1 = vreinterpretq_p16_u8(veorq_u8(h1_new, th1));
+    *high1 = vreinterpretq_p16_u8(if SHA3 {
+        xor3q_u8::<true>(h1_new, th0_hi1, th1)
+    } else {
+        veorq_u8(h1_new, th1)
+    });
     *high2 = vreinterpretq_p16_u8(lob1);
 }
 
@@ -154,7 +286,7 @@ pub(crate) unsafe fn muladd_block(dst: *mut u8, src: *const u8, c: &Coeffs, add:
     let mut high1 = vmull_p8(data_lo.1, c.0[1]);
     let mut high2 = vmull_p8(data_hi.1, c.0[1]);
 
-    reduction(&mut low1, &mut low2, mid1, mid2, &mut high1, &mut high2);
+    reduction::<false>(&mut low1, &mut low2, mid1, mid2, &mut high1, &mut high2);
 
     let r0 = vreinterpretq_u8_p16(veorq_p16(low1, low2));
     let r1 = vreinterpretq_u8_p16(veorq_p16(high1, high2));
@@ -220,7 +352,7 @@ unsafe fn round1<const EXPANDED: bool>(
 #[inline]
 #[target_feature(enable = "neon")]
 #[allow(clippy::too_many_arguments)]
-unsafe fn round<const EXPANDED: bool>(
+unsafe fn round<const EXPANDED: bool, const SHA3: bool>(
     low1: &mut poly16x8_t,
     low2: &mut poly16x8_t,
     mid1: &mut poly16x8_t,
@@ -251,12 +383,125 @@ unsafe fn round<const EXPANDED: bool>(
             veor_p8(data_hi.0, data_hi.1),
         )
     };
-    *low1 = veorq_p16(*low1, vmull_p8(lo0, c.0[0]));
-    *low2 = veorq_p16(*low2, vmull_p8(lo1, c.0[0]));
-    *mid1 = veorq_p16(*mid1, vmull_p8(midlo, c.0[2]));
-    *mid2 = veorq_p16(*mid2, vmull_p8(midhi, c.0[2]));
-    *high1 = veorq_p16(*high1, vmull_p8(hi0, c.0[1]));
-    *high2 = veorq_p16(*high2, vmull_p8(hi1, c.0[1]));
+    *low1 = pmacl_p8::<SHA3>(*low1, lo0, c.0[0]);
+    *low2 = pmacl_p8::<SHA3>(*low2, lo1, c.0[0]);
+    *mid1 = pmacl_p8::<SHA3>(*mid1, midlo, c.0[2]);
+    *mid2 = pmacl_p8::<SHA3>(*mid2, midhi, c.0[2]);
+    *high1 = pmacl_p8::<SHA3>(*high1, hi0, c.0[1]);
+    *high2 = pmacl_p8::<SHA3>(*high2, hi1, c.0[1]);
+}
+
+/// Q-register first-src round for Apple/SHA3: one LD2 covers the whole
+/// 32-byte block and one XOR forms the Karatsuba middle plane.
+#[inline]
+#[target_feature(enable = "neon")]
+#[allow(clippy::type_complexity)]
+unsafe fn round1q(
+    src: *const u8,
+    c: &CoeffsQ,
+) -> (
+    poly16x8_t,
+    poly16x8_t,
+    poly16x8_t,
+    poly16x8_t,
+    poly16x8_t,
+    poly16x8_t,
+) {
+    let data = vld2q_p8(src);
+    let mid = veorq_p8(data.0, data.1);
+    (
+        vmull_p8(vget_low_p8(data.0), vget_low_p8(c.0[0])),
+        vmull_high_p8(data.0, c.0[0]),
+        vmull_p8(vget_low_p8(mid), vget_low_p8(c.0[2])),
+        vmull_high_p8(mid, c.0[2]),
+        vmull_p8(vget_low_p8(data.1), vget_low_p8(c.0[1])),
+        vmull_high_p8(data.1, c.0[1]),
+    )
+}
+
+/// Q-register accumulate-src round for Apple/SHA3.
+#[inline]
+#[target_feature(enable = "neon")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn roundq<const SHA3: bool>(
+    low1: &mut poly16x8_t,
+    low2: &mut poly16x8_t,
+    mid1: &mut poly16x8_t,
+    mid2: &mut poly16x8_t,
+    high1: &mut poly16x8_t,
+    high2: &mut poly16x8_t,
+    src: *const u8,
+    c: &CoeffsQ,
+) {
+    let data = vld2q_p8(src);
+    let mid = veorq_p8(data.0, data.1);
+    *low1 = pmaclq_lo::<SHA3>(*low1, data.0, c.0[0]);
+    *low2 = pmaclq_hi::<SHA3>(*low2, data.0, c.0[0]);
+    *mid1 = pmaclq_lo::<SHA3>(*mid1, mid, c.0[2]);
+    *mid2 = pmaclq_hi::<SHA3>(*mid2, mid, c.0[2]);
+    *high1 = pmaclq_lo::<SHA3>(*high1, data.1, c.0[1]);
+    *high2 = pmaclq_hi::<SHA3>(*high2, data.1, c.0[1]);
+}
+
+/// Six Karatsuba accumulators for one output. Keeping them together lets
+/// the two-output pass share one input load/deinterleave per lane.
+#[derive(Clone, Copy)]
+struct AccumsQ {
+    low1: poly16x8_t,
+    low2: poly16x8_t,
+    mid1: poly16x8_t,
+    mid2: poly16x8_t,
+    high1: poly16x8_t,
+    high2: poly16x8_t,
+}
+
+/// First lane of a two-output SHA3 round. The input deinterleave and middle
+/// plane are shared; only the coefficient multiplies are per-output.
+#[inline]
+#[target_feature(enable = "neon")]
+unsafe fn round1q2(src: *const u8, c0: &CoeffsQ, c1: &CoeffsQ) -> (AccumsQ, AccumsQ) {
+    let data = vld2q_p8(src);
+    let mid = veorq_p8(data.0, data.1);
+    (
+        AccumsQ {
+            low1: vmull_p8(vget_low_p8(data.0), vget_low_p8(c0.0[0])),
+            low2: vmull_high_p8(data.0, c0.0[0]),
+            mid1: vmull_p8(vget_low_p8(mid), vget_low_p8(c0.0[2])),
+            mid2: vmull_high_p8(mid, c0.0[2]),
+            high1: vmull_p8(vget_low_p8(data.1), vget_low_p8(c0.0[1])),
+            high2: vmull_high_p8(data.1, c0.0[1]),
+        },
+        AccumsQ {
+            low1: vmull_p8(vget_low_p8(data.0), vget_low_p8(c1.0[0])),
+            low2: vmull_high_p8(data.0, c1.0[0]),
+            mid1: vmull_p8(vget_low_p8(mid), vget_low_p8(c1.0[2])),
+            mid2: vmull_high_p8(mid, c1.0[2]),
+            high1: vmull_p8(vget_low_p8(data.1), vget_low_p8(c1.0[1])),
+            high2: vmull_high_p8(data.1, c1.0[1]),
+        },
+    )
+}
+
+/// Accumulate one shared input lane into two independent output accumulator
+/// sets. This is the paired kernel's hot operation.
+#[inline]
+#[target_feature(enable = "neon")]
+#[allow(clippy::too_many_arguments)]
+unsafe fn roundq2(a0: &mut AccumsQ, a1: &mut AccumsQ, src: *const u8, c0: &CoeffsQ, c1: &CoeffsQ) {
+    let data = vld2q_p8(src);
+    let mid = veorq_p8(data.0, data.1);
+    a0.low1 = pmaclq_lo::<true>(a0.low1, data.0, c0.0[0]);
+    a0.low2 = pmaclq_hi::<true>(a0.low2, data.0, c0.0[0]);
+    a0.mid1 = pmaclq_lo::<true>(a0.mid1, mid, c0.0[2]);
+    a0.mid2 = pmaclq_hi::<true>(a0.mid2, mid, c0.0[2]);
+    a0.high1 = pmaclq_lo::<true>(a0.high1, data.1, c0.0[1]);
+    a0.high2 = pmaclq_hi::<true>(a0.high2, data.1, c0.0[1]);
+    a1.low1 = pmaclq_lo::<true>(a1.low1, data.0, c1.0[0]);
+    a1.low2 = pmaclq_hi::<true>(a1.low2, data.0, c1.0[0]);
+    a1.mid1 = pmaclq_lo::<true>(a1.mid1, mid, c1.0[2]);
+    a1.mid2 = pmaclq_hi::<true>(a1.mid2, mid, c1.0[2]);
+    a1.high1 = pmaclq_lo::<true>(a1.high1, data.1, c1.0[1]);
+    a1.high2 = pmaclq_hi::<true>(a1.high2, data.1, c1.0[1]);
 }
 
 /// Controller-driven prefetches target data consumed one or more output
@@ -324,7 +569,7 @@ pub(crate) unsafe fn muladd_multi_run(
         macro_rules! add_src {
             ($s:literal) => {
                 if n > $s {
-                    round::<false>(
+                    round::<false, false>(
                         &mut low1,
                         &mut low2,
                         &mut mid1,
@@ -344,7 +589,7 @@ pub(crate) unsafe fn muladd_multi_run(
         add_src!(5);
         add_src!(6);
         add_src!(7);
-        reduction(&mut low1, &mut low2, mid1, mid2, &mut high1, &mut high2);
+        reduction::<false>(&mut low1, &mut low2, mid1, mid2, &mut high1, &mut high2);
         let d = vld2q_u8(dst.as_mut_ptr().add(i));
         vst2q_u8(
             dst.as_mut_ptr().add(i),
@@ -375,7 +620,7 @@ pub(crate) unsafe fn muladd_multi_run(
 /// `region.len() == interleave * dst.len()`; scalar tail slots are
 /// contiguous per src.
 #[target_feature(enable = "neon")]
-unsafe fn muladd_multi_packed_pass<const N: usize, const EXPANDED: bool>(
+unsafe fn muladd_multi_packed_pass<const N: usize, const EXPANDED: bool, const SHA3: bool>(
     dst: &mut [u8],
     region: &[u8],
     interleave: usize,
@@ -388,6 +633,7 @@ unsafe fn muladd_multi_packed_pass<const N: usize, const EXPANDED: bool>(
     let len = dst.len();
     let base = region.as_ptr();
     let co = std::array::from_fn::<_, N, _>(|k| make_coeffs(coeffs[k]));
+    let coq = std::array::from_fn::<_, N, _>(|k| make_coeffs_q(coeffs[k]));
     // The expanded stream is already a single sequential 48-byte-per-lane
     // walk and the explicit PRFM was a measured front-end loss on N1. Keep
     // self-prefetch for the canonical stream on crypto-capable cores, but
@@ -438,7 +684,11 @@ unsafe fn muladd_multi_packed_pass<const N: usize, const EXPANDED: bool>(
             std::arch::asm!("prfm pldl1keep, [{p}]", p = in(reg) pfs, options(nostack));
         }
         let (mut low1, mut low2, mut mid1, mut mid2, mut high1, mut high2) =
-            round1::<EXPANDED>(base.add(lane0), &co[0]);
+            if SHA3 && !EXPANDED {
+                round1q(base.add(lane0), &coq[0])
+            } else {
+                round1::<EXPANDED>(base.add(lane0), &co[0])
+            };
         // N is a type parameter, so every guard folds away and the selected
         // width is straight-line code with one loop backedge. This is the
         // same structural trick as the reference encoder's generated
@@ -446,16 +696,30 @@ unsafe fn muladd_multi_packed_pass<const N: usize, const EXPANDED: bool>(
         macro_rules! add_src {
             ($s:literal) => {
                 if N > $s {
-                    round::<EXPANDED>(
-                        &mut low1,
-                        &mut low2,
-                        &mut mid1,
-                        &mut mid2,
-                        &mut high1,
-                        &mut high2,
-                        base.add(src_blk * (first_lane + $s) + src_blk * interleave * (i / BLK)),
-                        &co[$s],
-                    );
+                    let p = base.add(src_blk * (first_lane + $s) + src_blk * interleave * (i / BLK));
+                    if SHA3 && !EXPANDED {
+                        roundq::<SHA3>(
+                            &mut low1,
+                            &mut low2,
+                            &mut mid1,
+                            &mut mid2,
+                            &mut high1,
+                            &mut high2,
+                            p,
+                            &coq[$s],
+                        );
+                    } else {
+                        round::<EXPANDED, SHA3>(
+                            &mut low1,
+                            &mut low2,
+                            &mut mid1,
+                            &mut mid2,
+                            &mut high1,
+                            &mut high2,
+                            p,
+                            &co[$s],
+                        );
+                    }
                 }
             };
         }
@@ -522,13 +786,13 @@ unsafe fn muladd_multi_packed_pass<const N: usize, const EXPANDED: bool>(
         add_src!(61);
         add_src!(62);
         add_src!(63);
-        reduction(&mut low1, &mut low2, mid1, mid2, &mut high1, &mut high2);
+        reduction::<SHA3>(&mut low1, &mut low2, mid1, mid2, &mut high1, &mut high2);
         let d = vld2q_u8(dst.as_mut_ptr().add(i));
         vst2q_u8(
             dst.as_mut_ptr().add(i),
             uint8x16x2_t(
-                veorq_u8(d.0, vreinterpretq_u8_p16(veorq_p16(low1, low2))),
-                veorq_u8(d.1, vreinterpretq_u8_p16(veorq_p16(high1, high2))),
+                xor3q_u8::<SHA3>(vreinterpretq_u8_p16(low1), vreinterpretq_u8_p16(low2), d.0),
+                xor3q_u8::<SHA3>(vreinterpretq_u8_p16(high1), vreinterpretq_u8_p16(high2), d.1),
             ),
         );
         i += BLK;
@@ -565,8 +829,239 @@ unsafe fn muladd_multi_packed_pass<const N: usize, const EXPANDED: bool>(
     }
 }
 
+/// Width-64 two-output packed pass. Besides sharing the input stream in
+/// memory, the pair shares each lane's LD2 deinterleave and Karatsuba middle
+/// plane. Apple cores have enough vector registers for two six-plane
+/// accumulator sets, and the extra register pressure is worth the halved
+/// repeated input work.
 #[target_feature(enable = "neon")]
-unsafe fn muladd_multi_packed_narrow<const EXPANDED: bool>(
+#[allow(clippy::too_many_arguments)]
+unsafe fn muladd_multi_packed2_sha3_64(
+    dst0: &mut [u8],
+    dst1: &mut [u8],
+    region: &[u8],
+    interleave: usize,
+    coeffs0: &[u16],
+    coeffs1: &[u16],
+    pf_dst0: *const u8,
+    pf_dst1: *const u8,
+    pf_in: *const u8,
+) {
+    debug_assert_eq!(dst0.len(), dst1.len());
+    debug_assert!(coeffs0.len() >= 64);
+    debug_assert!(coeffs1.len() >= 64);
+    let len = dst0.len();
+    let base = region.as_ptr();
+    let coq0 = std::array::from_fn::<_, 64, _>(|k| make_coeffs_q(coeffs0[k]));
+    let coq1 = std::array::from_fn::<_, 64, _>(|k| make_coeffs_q(coeffs1[k]));
+    let ctrl_l1 = ctrl_prefetch_l1();
+    let mut i = 0;
+    while i + BLK <= len {
+        if !pf_in.is_null() && i & 63 == 0 {
+            let p = pf_in.wrapping_add(i);
+            if ctrl_l1 {
+                std::arch::asm!("prfm pldl1keep, [{p}]", p = in(reg) p, options(nostack));
+            } else {
+                std::arch::asm!("prfm pldl2keep, [{p}]", p = in(reg) p, options(nostack));
+            }
+        }
+        if i & 63 == 0 {
+            if !pf_dst0.is_null() {
+                let p = pf_dst0.wrapping_add(i);
+                if ctrl_l1 {
+                    std::arch::asm!("prfm pstl1keep, [{p}]", p = in(reg) p, options(nostack));
+                } else {
+                    std::arch::asm!("prfm pstl2keep, [{p}]", p = in(reg) p, options(nostack));
+                }
+            }
+            if !pf_dst1.is_null() {
+                let p = pf_dst1.wrapping_add(i);
+                if ctrl_l1 {
+                    std::arch::asm!("prfm pstl1keep, [{p}]", p = in(reg) p, options(nostack));
+                } else {
+                    std::arch::asm!("prfm pstl2keep, [{p}]", p = in(reg) p, options(nostack));
+                }
+            }
+        }
+        let lane0 = BLK * interleave * (i / BLK);
+        let pfs = base.add(lane0 + 1024);
+        std::arch::asm!("prfm pldl1keep, [{p}]", p = in(reg) pfs, options(nostack));
+        let (mut a0, mut a1) = round1q2(base.add(lane0), &coq0[0], &coq1[0]);
+        macro_rules! add_src2 {
+            ($s:literal) => {
+                let p = base.add(BLK * $s + BLK * interleave * (i / BLK));
+                roundq2(&mut a0, &mut a1, p, &coq0[$s], &coq1[$s]);
+            };
+        }
+        add_src2!(1);
+        add_src2!(2);
+        add_src2!(3);
+        add_src2!(4);
+        add_src2!(5);
+        add_src2!(6);
+        add_src2!(7);
+        add_src2!(8);
+        add_src2!(9);
+        add_src2!(10);
+        add_src2!(11);
+        add_src2!(12);
+        add_src2!(13);
+        add_src2!(14);
+        add_src2!(15);
+        add_src2!(16);
+        add_src2!(17);
+        add_src2!(18);
+        add_src2!(19);
+        add_src2!(20);
+        add_src2!(21);
+        add_src2!(22);
+        add_src2!(23);
+        add_src2!(24);
+        add_src2!(25);
+        add_src2!(26);
+        add_src2!(27);
+        add_src2!(28);
+        add_src2!(29);
+        add_src2!(30);
+        add_src2!(31);
+        add_src2!(32);
+        add_src2!(33);
+        add_src2!(34);
+        add_src2!(35);
+        add_src2!(36);
+        add_src2!(37);
+        add_src2!(38);
+        add_src2!(39);
+        add_src2!(40);
+        add_src2!(41);
+        add_src2!(42);
+        add_src2!(43);
+        add_src2!(44);
+        add_src2!(45);
+        add_src2!(46);
+        add_src2!(47);
+        add_src2!(48);
+        add_src2!(49);
+        add_src2!(50);
+        add_src2!(51);
+        add_src2!(52);
+        add_src2!(53);
+        add_src2!(54);
+        add_src2!(55);
+        add_src2!(56);
+        add_src2!(57);
+        add_src2!(58);
+        add_src2!(59);
+        add_src2!(60);
+        add_src2!(61);
+        add_src2!(62);
+        add_src2!(63);
+        reduction::<true>(
+            &mut a0.low1,
+            &mut a0.low2,
+            a0.mid1,
+            a0.mid2,
+            &mut a0.high1,
+            &mut a0.high2,
+        );
+        reduction::<true>(
+            &mut a1.low1,
+            &mut a1.low2,
+            a1.mid1,
+            a1.mid2,
+            &mut a1.high1,
+            &mut a1.high2,
+        );
+        let d0 = vld2q_u8(dst0.as_mut_ptr().add(i));
+        vst2q_u8(
+            dst0.as_mut_ptr().add(i),
+            uint8x16x2_t(
+                xor3q_u8::<true>(
+                    vreinterpretq_u8_p16(a0.low1),
+                    vreinterpretq_u8_p16(a0.low2),
+                    d0.0,
+                ),
+                xor3q_u8::<true>(
+                    vreinterpretq_u8_p16(a0.high1),
+                    vreinterpretq_u8_p16(a0.high2),
+                    d0.1,
+                ),
+            ),
+        );
+        let d1 = vld2q_u8(dst1.as_mut_ptr().add(i));
+        vst2q_u8(
+            dst1.as_mut_ptr().add(i),
+            uint8x16x2_t(
+                xor3q_u8::<true>(
+                    vreinterpretq_u8_p16(a1.low1),
+                    vreinterpretq_u8_p16(a1.low2),
+                    d1.0,
+                ),
+                xor3q_u8::<true>(
+                    vreinterpretq_u8_p16(a1.high1),
+                    vreinterpretq_u8_p16(a1.high2),
+                    d1.1,
+                ),
+            ),
+        );
+        i += BLK;
+    }
+    if i < len {
+        for k in 0..64 {
+            if coeffs0[k] != 0 {
+                let slot = BLK * k + interleave * i;
+                muladd_scalar(
+                    &mut dst0[i..len],
+                    &region[slot..slot + (len - i)],
+                    coeffs0[k],
+                    true,
+                );
+            }
+            if coeffs1[k] != 0 {
+                let slot = BLK * k + interleave * i;
+                muladd_scalar(
+                    &mut dst1[i..len],
+                    &region[slot..slot + (len - i)],
+                    coeffs1[k],
+                    true,
+                );
+            }
+        }
+    }
+}
+
+/// Two-output packed driver. Only full width-64 groups use the paired pass;
+/// narrower tails keep the proven single-output decomposition.
+#[target_feature(enable = "neon")]
+#[allow(clippy::too_many_arguments)]
+pub(crate) unsafe fn muladd_multi_packed2_sha3_run(
+    dst0: &mut [u8],
+    dst1: &mut [u8],
+    region: &[u8],
+    interleave: usize,
+    coeffs0: &[u16],
+    coeffs1: &[u16],
+    pf_dst0: *const u8,
+    pf_dst1: *const u8,
+    pf_in: *const u8,
+) {
+    let n = coeffs0
+        .len()
+        .min(coeffs1.len())
+        .min(interleave)
+        .min(MAX_PACKED_INTERLEAVE);
+    if n == 64 {
+        muladd_multi_packed2_sha3_64(
+            dst0, dst1, region, interleave, coeffs0, coeffs1, pf_dst0, pf_dst1, pf_in,
+        );
+    } else {
+        muladd_multi_packed_run::<true>(dst0, region, interleave, coeffs0, pf_dst0, pf_in);
+        muladd_multi_packed_run::<true>(dst1, region, interleave, coeffs1, pf_dst1, pf_in);
+    }
+}
+
+#[target_feature(enable = "neon")]
+unsafe fn muladd_multi_packed_narrow<const EXPANDED: bool, const SHA3: bool>(
     dst: &mut [u8],
     region: &[u8],
     interleave: usize,
@@ -576,15 +1071,31 @@ unsafe fn muladd_multi_packed_narrow<const EXPANDED: bool>(
     pf_dst: *const u8,
     pf_in: *const u8,
 ) {
+    if n > 8 {
+        muladd_multi_packed_pass::<8, EXPANDED, SHA3>(
+            dst, region, interleave, coeffs, first_lane, pf_dst, pf_in,
+        );
+        muladd_multi_packed_narrow::<EXPANDED, SHA3>(
+            dst,
+            region,
+            interleave,
+            &coeffs[8..n],
+            n - 8,
+            first_lane + 8,
+            std::ptr::null(),
+            std::ptr::null(),
+        );
+        return;
+    }
     match n {
-        1 => muladd_multi_packed_pass::<1, EXPANDED>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
-        2 => muladd_multi_packed_pass::<2, EXPANDED>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
-        3 => muladd_multi_packed_pass::<3, EXPANDED>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
-        4 => muladd_multi_packed_pass::<4, EXPANDED>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
-        5 => muladd_multi_packed_pass::<5, EXPANDED>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
-        6 => muladd_multi_packed_pass::<6, EXPANDED>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
-        7 => muladd_multi_packed_pass::<7, EXPANDED>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
-        _ => muladd_multi_packed_pass::<8, EXPANDED>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
+        1 => muladd_multi_packed_pass::<1, EXPANDED, SHA3>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
+        2 => muladd_multi_packed_pass::<2, EXPANDED, SHA3>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
+        3 => muladd_multi_packed_pass::<3, EXPANDED, SHA3>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
+        4 => muladd_multi_packed_pass::<4, EXPANDED, SHA3>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
+        5 => muladd_multi_packed_pass::<5, EXPANDED, SHA3>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
+        6 => muladd_multi_packed_pass::<6, EXPANDED, SHA3>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
+        7 => muladd_multi_packed_pass::<7, EXPANDED, SHA3>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
+        _ => muladd_multi_packed_pass::<8, EXPANDED, SHA3>(dst, region, interleave, coeffs, first_lane, pf_dst, pf_in),
     }
 }
 
@@ -627,7 +1138,7 @@ pub(crate) unsafe fn expand_packed_region_run(
 /// region is retained for the all-coefficient-1 XOR fast path; nontrivial
 /// coefficients read only the expanded stream.
 #[target_feature(enable = "neon")]
-pub(crate) unsafe fn muladd_multi_packed_expanded_run(
+pub(crate) unsafe fn muladd_multi_packed_expanded_run<const SHA3: bool>(
     dst: &mut [u8],
     canonical: &[u8],
     expanded: &[u8],
@@ -643,12 +1154,12 @@ pub(crate) unsafe fn muladd_multi_packed_expanded_run(
         return;
     }
     if n == 64 {
-        muladd_multi_packed_pass::<64, true>(dst, expanded, interleave, coeffs, 0, pf_dst, pf_in);
+        muladd_multi_packed_pass::<64, true, SHA3>(dst, expanded, interleave, coeffs, 0, pf_dst, pf_in);
     } else if n > 32 {
-        muladd_multi_packed_pass::<32, true>(dst, expanded, interleave, coeffs, 0, pf_dst, pf_in);
+        muladd_multi_packed_pass::<32, true, SHA3>(dst, expanded, interleave, coeffs, 0, pf_dst, pf_in);
         let rem = n - 32;
         if rem >= 16 {
-            muladd_multi_packed_pass::<16, true>(
+            muladd_multi_packed_pass::<16, true, SHA3>(
                 dst,
                 expanded,
                 interleave,
@@ -658,7 +1169,7 @@ pub(crate) unsafe fn muladd_multi_packed_expanded_run(
                 std::ptr::null(),
             );
             if rem > 16 {
-                muladd_multi_packed_narrow::<true>(
+                muladd_multi_packed_narrow::<true, SHA3>(
                     dst,
                     expanded,
                     interleave,
@@ -670,7 +1181,7 @@ pub(crate) unsafe fn muladd_multi_packed_expanded_run(
                 );
             }
         } else {
-            muladd_multi_packed_narrow::<true>(
+            muladd_multi_packed_narrow::<true, SHA3>(
                 dst,
                 expanded,
                 interleave,
@@ -682,14 +1193,14 @@ pub(crate) unsafe fn muladd_multi_packed_expanded_run(
             );
         }
     } else if n == 32 {
-        muladd_multi_packed_pass::<32, true>(dst, expanded, interleave, coeffs, 0, pf_dst, pf_in);
+        muladd_multi_packed_pass::<32, true, SHA3>(dst, expanded, interleave, coeffs, 0, pf_dst, pf_in);
     } else if n == 16 {
-        muladd_multi_packed_pass::<16, true>(dst, expanded, interleave, coeffs, 0, pf_dst, pf_in);
+        muladd_multi_packed_pass::<16, true, SHA3>(dst, expanded, interleave, coeffs, 0, pf_dst, pf_in);
     } else if n > 16 {
-        muladd_multi_packed_pass::<16, true>(dst, expanded, interleave, coeffs, 0, pf_dst, pf_in);
+        muladd_multi_packed_pass::<16, true, SHA3>(dst, expanded, interleave, coeffs, 0, pf_dst, pf_in);
         let rem = n - 16;
         if rem > 8 {
-            muladd_multi_packed_pass::<8, true>(
+            muladd_multi_packed_pass::<8, true, SHA3>(
                 dst,
                 expanded,
                 interleave,
@@ -698,7 +1209,7 @@ pub(crate) unsafe fn muladd_multi_packed_expanded_run(
                 std::ptr::null(),
                 std::ptr::null(),
             );
-            muladd_multi_packed_narrow::<true>(
+            muladd_multi_packed_narrow::<true, SHA3>(
                 dst,
                 expanded,
                 interleave,
@@ -709,7 +1220,7 @@ pub(crate) unsafe fn muladd_multi_packed_expanded_run(
                 std::ptr::null(),
             );
         } else {
-            muladd_multi_packed_narrow::<true>(
+            muladd_multi_packed_narrow::<true, SHA3>(
                 dst,
                 expanded,
                 interleave,
@@ -721,8 +1232,8 @@ pub(crate) unsafe fn muladd_multi_packed_expanded_run(
             );
         }
     } else if n > 8 {
-        muladd_multi_packed_pass::<8, true>(dst, expanded, interleave, coeffs, 0, pf_dst, pf_in);
-        muladd_multi_packed_narrow::<true>(
+        muladd_multi_packed_pass::<8, true, SHA3>(dst, expanded, interleave, coeffs, 0, pf_dst, pf_in);
+        muladd_multi_packed_narrow::<true, SHA3>(
             dst,
             expanded,
             interleave,
@@ -733,7 +1244,7 @@ pub(crate) unsafe fn muladd_multi_packed_expanded_run(
             std::ptr::null(),
         );
     } else {
-        muladd_multi_packed_narrow::<true>(dst, expanded, interleave, coeffs, n, 0, pf_dst, pf_in);
+        muladd_multi_packed_narrow::<true, SHA3>(dst, expanded, interleave, coeffs, n, 0, pf_dst, pf_in);
     }
 }
 
@@ -772,7 +1283,7 @@ unsafe fn xor_multi_packed_run(
 }
 
 #[target_feature(enable = "neon")]
-pub(crate) unsafe fn muladd_multi_packed_run(
+pub(crate) unsafe fn muladd_multi_packed_run<const SHA3: bool>(
     dst: &mut [u8],
     region: &[u8],
     interleave: usize,
@@ -788,12 +1299,12 @@ pub(crate) unsafe fn muladd_multi_packed_run(
         return;
     }
     if n == 64 {
-        muladd_multi_packed_pass::<64, false>(dst, region, interleave, coeffs, 0, pf_dst, pf_in);
+        muladd_multi_packed_pass::<64, false, SHA3>(dst, region, interleave, coeffs, 0, pf_dst, pf_in);
     } else if n > 32 {
-        muladd_multi_packed_pass::<32, false>(dst, region, interleave, coeffs, 0, pf_dst, pf_in);
+        muladd_multi_packed_pass::<32, false, SHA3>(dst, region, interleave, coeffs, 0, pf_dst, pf_in);
         let rem = n - 32;
         if rem >= 16 {
-            muladd_multi_packed_pass::<16, false>(
+            muladd_multi_packed_pass::<16, false, SHA3>(
                 dst,
                 region,
                 interleave,
@@ -803,7 +1314,7 @@ pub(crate) unsafe fn muladd_multi_packed_run(
                 std::ptr::null(),
             );
             if rem > 16 {
-                muladd_multi_packed_narrow::<false>(
+                muladd_multi_packed_narrow::<false, SHA3>(
                     dst,
                     region,
                     interleave,
@@ -815,7 +1326,7 @@ pub(crate) unsafe fn muladd_multi_packed_run(
                 );
             }
         } else {
-            muladd_multi_packed_narrow::<false>(
+            muladd_multi_packed_narrow::<false, SHA3>(
                 dst,
                 region,
                 interleave,
@@ -827,14 +1338,14 @@ pub(crate) unsafe fn muladd_multi_packed_run(
             );
         }
     } else if n == 32 {
-        muladd_multi_packed_pass::<32, false>(dst, region, interleave, coeffs, 0, pf_dst, pf_in);
+        muladd_multi_packed_pass::<32, false, SHA3>(dst, region, interleave, coeffs, 0, pf_dst, pf_in);
     } else if n == 16 {
-        muladd_multi_packed_pass::<16, false>(dst, region, interleave, coeffs, 0, pf_dst, pf_in);
+        muladd_multi_packed_pass::<16, false, SHA3>(dst, region, interleave, coeffs, 0, pf_dst, pf_in);
     } else if n > 16 {
-        muladd_multi_packed_pass::<16, false>(dst, region, interleave, coeffs, 0, pf_dst, pf_in);
+        muladd_multi_packed_pass::<16, false, SHA3>(dst, region, interleave, coeffs, 0, pf_dst, pf_in);
         let rem = n - 16;
         if rem > 8 {
-            muladd_multi_packed_pass::<8, false>(
+            muladd_multi_packed_pass::<8, false, SHA3>(
                 dst,
                 region,
                 interleave,
@@ -843,7 +1354,7 @@ pub(crate) unsafe fn muladd_multi_packed_run(
                 std::ptr::null(),
                 std::ptr::null(),
             );
-            muladd_multi_packed_narrow::<false>(
+            muladd_multi_packed_narrow::<false, SHA3>(
                 dst,
                 region,
                 interleave,
@@ -854,7 +1365,7 @@ pub(crate) unsafe fn muladd_multi_packed_run(
                 std::ptr::null(),
             );
         } else {
-            muladd_multi_packed_narrow::<false>(
+            muladd_multi_packed_narrow::<false, SHA3>(
                 dst,
                 region,
                 interleave,
@@ -869,8 +1380,8 @@ pub(crate) unsafe fn muladd_multi_packed_run(
         // Partial wide groups keep the reference width-8 shape: one full
         // narrow pass plus a narrow remainder. Only a full sixteen pays for
         // the wide coefficient working set.
-        muladd_multi_packed_pass::<8, false>(dst, region, interleave, coeffs, 0, pf_dst, pf_in);
-        muladd_multi_packed_narrow::<false>(
+        muladd_multi_packed_pass::<8, false, SHA3>(dst, region, interleave, coeffs, 0, pf_dst, pf_in);
+        muladd_multi_packed_narrow::<false, SHA3>(
             dst,
             region,
             interleave,
@@ -881,7 +1392,7 @@ pub(crate) unsafe fn muladd_multi_packed_run(
             std::ptr::null(),
         );
     } else {
-        muladd_multi_packed_narrow::<false>(dst, region, interleave, coeffs, n, 0, pf_dst, pf_in);
+        muladd_multi_packed_narrow::<false, SHA3>(dst, region, interleave, coeffs, n, 0, pf_dst, pf_in);
     }
 }
 
@@ -988,7 +1499,7 @@ impl GfKernel for ClmulNeon {
         pf_dst: *const u8,
         pf_in: *const u8,
     ) {
-        unsafe { muladd_multi_packed_run(dst, region, interleave, coeffs, pf_dst, pf_in) }
+        unsafe { muladd_multi_packed_run::<false>(dst, region, interleave, coeffs, pf_dst, pf_in) }
     }
 
     fn supports_packed_expanded(&self) -> bool {
@@ -1017,7 +1528,7 @@ impl GfKernel for ClmulNeon {
         pf_in: *const u8,
     ) {
         unsafe {
-            muladd_multi_packed_expanded_run(
+            muladd_multi_packed_expanded_run::<false>(
                 dst, region, expanded, interleave, coeffs, pf_dst, pf_in,
             )
         }
@@ -1028,8 +1539,10 @@ impl GfKernel for ClmulNeon {
     }
 }
 
-/// Method 29: the C++ SHA3 variant differs only in multi-source merge
-/// (veor3q) - single-source multiply is identical to CLMul NEON.
+/// Method 29: SHA3 permits three-way XORs in the reduction and final dst
+/// merge; on Apple cores the multi-source rounds also keep PMULL+EOR pairs
+/// adjacent for macro-fusion. Single-source multiply is identical to CLMul
+/// NEON.
 pub struct ClmulSha3;
 
 impl GfKernel for ClmulSha3 {
@@ -1099,7 +1612,30 @@ impl GfKernel for ClmulSha3 {
         pf_dst: *const u8,
         pf_in: *const u8,
     ) {
-        unsafe { muladd_multi_packed_run(dst, region, interleave, coeffs, pf_dst, pf_in) }
+        unsafe { muladd_multi_packed_run::<true>(dst, region, interleave, coeffs, pf_dst, pf_in) }
+    }
+
+    fn supports_packed2(&self) -> bool {
+        true
+    }
+    #[allow(clippy::too_many_arguments)]
+    fn muladd_multi_packed2_pf(
+        &self,
+        dst0: &mut [u8],
+        dst1: &mut [u8],
+        region: &[u8],
+        interleave: usize,
+        coeffs0: &[u16],
+        coeffs1: &[u16],
+        pf_dst0: *const u8,
+        pf_dst1: *const u8,
+        pf_in: *const u8,
+    ) {
+        unsafe {
+            muladd_multi_packed2_sha3_run(
+                dst0, dst1, region, interleave, coeffs0, coeffs1, pf_dst0, pf_dst1, pf_in,
+            )
+        }
     }
 
     fn supports_packed_expanded(&self) -> bool {
@@ -1128,7 +1664,7 @@ impl GfKernel for ClmulSha3 {
         pf_in: *const u8,
     ) {
         unsafe {
-            muladd_multi_packed_expanded_run(
+            muladd_multi_packed_expanded_run::<true>(
                 dst, region, expanded, interleave, coeffs, pf_dst, pf_in,
             )
         }
@@ -1352,6 +1888,116 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn muladd_multi_packed_decomposition_vs_sequential() {
+        if !std::arch::is_aarch64_feature_detected!("neon") {
+            return;
+        }
+        let neon = ClmulNeon;
+        let sha3 = ClmulSha3;
+        for nsrcs in [15usize, 16, 17, 24, 25, 31, 32, 33, 47, 48, 49, 63, 64] {
+            for len in [BLK, BLK * 4, 33usize, 100] {
+                let srcs: Vec<Vec<u8>> = (0..nsrcs)
+                    .map(|i| {
+                        let mut s = vec![0u8; len];
+                        fill(&mut s, 0x4d3 + i as u64 * 19 + len as u64);
+                        s
+                    })
+                    .collect();
+                let coeffs: Vec<u16> = (0..nsrcs)
+                    .map(|i| 0x201 + (i as u16) * 0x1b7)
+                    .collect();
+                let padded = len.div_ceil(BLK) * BLK;
+                let mut region = vec![0u8; nsrcs * padded];
+                for (lane, src) in srcs.iter().enumerate() {
+                    for j in 0..padded / BLK {
+                        let lo = j * BLK;
+                        let hi = (lo + BLK).min(len);
+                        if hi > lo {
+                            let rlo = BLK * (lane + nsrcs * j);
+                            region[rlo..rlo + (hi - lo)].copy_from_slice(&src[lo..hi]);
+                        }
+                    }
+                }
+                let mut d0 = vec![0u8; len];
+                fill(&mut d0, 0x777);
+                let mut want = d0.clone();
+                for (i, src) in srcs.iter().enumerate() {
+                    neon.muladd(&mut want, src, coeffs[i]);
+                }
+                let mut got = d0.clone();
+                neon.muladd_multi_packed(&mut got, &region, nsrcs, &coeffs);
+                assert_eq!(got, want, "neon nsrcs {} len {}", nsrcs, len);
+                if std::arch::is_aarch64_feature_detected!("sha3") {
+                    let mut got = d0.clone();
+                    sha3.muladd_multi_packed(&mut got, &region, nsrcs, &coeffs);
+                    assert_eq!(got, want, "sha3 nsrcs {} len {}", nsrcs, len);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn muladd_multi_packed2_matches_single_passes() {
+        if !std::arch::is_aarch64_feature_detected!("neon")
+            || !std::arch::is_aarch64_feature_detected!("sha3")
+        {
+            return;
+        }
+        let k = ClmulSha3;
+        let nsrcs = 64usize;
+        for len in [BLK, BLK * 4, 33usize, 100] {
+            let srcs: Vec<Vec<u8>> = (0..nsrcs)
+                .map(|i| {
+                    let mut s = vec![0u8; len];
+                    fill(&mut s, 0x91e7 + i as u64 * 23 + len as u64);
+                    s
+                })
+                .collect();
+            let coeffs0: Vec<u16> = (0..nsrcs).map(|i| 0x301 + (i as u16) * 0x131).collect();
+            let coeffs1: Vec<u16> = (0..nsrcs).map(|i| 0x47d + (i as u16) * 0x1c9).collect();
+            let padded = len.div_ceil(BLK) * BLK;
+            let mut region = vec![0u8; nsrcs * padded];
+            for (lane, src) in srcs.iter().enumerate() {
+                for j in 0..padded / BLK {
+                    let lo = j * BLK;
+                    let hi = (lo + BLK).min(len);
+                    if hi > lo {
+                        let rlo = BLK * (lane + nsrcs * j);
+                        region[rlo..rlo + (hi - lo)].copy_from_slice(&src[lo..hi]);
+                    }
+                }
+            }
+            let neon = ClmulNeon;
+            let mut base0 = vec![0u8; len];
+            let mut base1 = vec![0u8; len];
+            fill(&mut base0, 0x777);
+            fill(&mut base1, 0x999);
+            let mut want0 = base0.clone();
+            let mut want1 = base1.clone();
+            for (i, src) in srcs.iter().enumerate() {
+                neon.muladd(&mut want0, src, coeffs0[i]);
+                neon.muladd(&mut want1, src, coeffs1[i]);
+            }
+            let mut got0 = base0;
+            let mut got1 = base1;
+            k.muladd_multi_packed2_pf(
+                &mut got0,
+                &mut got1,
+                &region,
+                nsrcs,
+                &coeffs0,
+                &coeffs1,
+                std::ptr::null(),
+                std::ptr::null(),
+                std::ptr::null(),
+            );
+            assert_eq!(got0, want0, "dst0 len {}", len);
+            assert_eq!(got1, want1, "dst1 len {}", len);
+        }
+    }
+
     #[test]
     fn muladd_multi_packed_expanded_matches_canonical() {
         if !std::arch::is_aarch64_feature_detected!("neon") {

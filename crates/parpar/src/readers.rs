@@ -339,7 +339,8 @@ pub fn file_chunk_reader(
         for _ in 0..workers {
             let tx = tx.clone();
             let throttle = &*throttle;
-            sc.spawn(move || loop {
+            sc.spawn(move || {
+                loop {
                 let item = {
                     let mut issuer = issuer.lock().unwrap();
                     match issuer.next_item() {
@@ -399,6 +400,7 @@ pub fn file_chunk_reader(
                     result,
                     cancelled: false,
                 });
+                }
             });
         }
         drop(tx);
@@ -645,6 +647,121 @@ enum LaneProd {
     States(parpar_hasher::LaneProducer),
 }
 
+struct PairLaneGroup {
+    prod: parpar_hasher::PairLaneProducer,
+    slots: [Option<u64>; 2],
+}
+
+impl PairLaneGroup {
+    fn new(slice_size: u64) -> Self {
+        PairLaneGroup {
+            prod: parpar_hasher::PairLaneProducer::new(slice_size),
+            slots: [None, None],
+        }
+    }
+}
+
+fn pair_lane_hash_enabled(mode: LaneMode) -> bool {
+    if !matches!(mode, LaneMode::States(_)) {
+        return false;
+    }
+    static ENABLED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ENABLED.get_or_init(|| {
+        let default = parpar_gf16::is_apple_arm();
+        std::env::var("PARPAR_PAIRHASH")
+            .ok()
+            .map(|v| !matches!(v.as_str(), "0" | "false" | "no"))
+            .unwrap_or(default)
+    })
+}
+
+fn pair_group_slot(
+    groups: &mut Vec<PairLaneGroup>,
+    slice_size: u64,
+    slot: u64,
+    prefer: Option<usize>,
+) -> (usize, usize) {
+    if let Some(pos) = groups.iter().enumerate().find_map(|(gi, g)| {
+        g.slots
+            .iter()
+            .position(|s| *s == Some(slot))
+            .map(|li| (gi, li))
+    }) {
+        return pos;
+    }
+    if let Some(gi) = prefer {
+        if let Some(li) = groups[gi].slots.iter().position(|s| s.is_none()) {
+            groups[gi].slots[li] = Some(slot);
+            groups[gi].prod.reset_lane(li);
+            return (gi, li);
+        }
+    }
+    if let Some((gi, li)) = groups
+        .iter()
+        .enumerate()
+        .find_map(|(gi, g)| g.slots.iter().position(|s| s.is_none()).map(|li| (gi, li)))
+    {
+        groups[gi].slots[li] = Some(slot);
+        groups[gi].prod.reset_lane(li);
+        return (gi, li);
+    }
+    groups.push(PairLaneGroup::new(slice_size));
+    let gi = groups.len() - 1;
+    groups[gi].slots[0] = Some(slot);
+    (gi, 0)
+}
+
+fn pair_hash_one(groups: &mut Vec<PairLaneGroup>, slice_size: u64, data: &mut FileReaderData) {
+    let (gi, li) = pair_group_slot(groups, slice_size, data.reader_slot, None);
+    let group = &mut groups[gi];
+    group
+        .prod
+        .update_one(li, &data.buffer[..data.len], &mut data.block_states);
+    if data.eof {
+        data.file_md5 = Some(group.prod.finish(li, &mut data.block_states));
+        group.slots[li] = None;
+    }
+}
+
+fn pair_hash_pair(
+    groups: &mut Vec<PairLaneGroup>,
+    slice_size: u64,
+    data0: &mut FileReaderData,
+    data1: &mut FileReaderData,
+) {
+    let (gi0, li0) = pair_group_slot(groups, slice_size, data0.reader_slot, None);
+    let (gi1, li1) = pair_group_slot(groups, slice_size, data1.reader_slot, Some(gi0));
+    if gi0 != gi1 || li0 == li1 {
+        pair_hash_one(groups, slice_size, data0);
+        pair_hash_one(groups, slice_size, data1);
+        return;
+    }
+    let group = &mut groups[gi0];
+    if li0 == 0 {
+        group.prod.update_pair(
+            &data0.buffer[..data0.len],
+            &data1.buffer[..data1.len],
+            &mut data0.block_states,
+            &mut data1.block_states,
+        );
+    } else {
+        group.prod.update_pair(
+            &data1.buffer[..data1.len],
+            &data0.buffer[..data0.len],
+            &mut data1.block_states,
+            &mut data0.block_states,
+        );
+    }
+    if data0.eof {
+        data0.file_md5 = Some(group.prod.finish(li0, &mut data0.block_states));
+        group.slots[li0] = None;
+    }
+    if data1.eof {
+        data1.file_md5 = Some(group.prod.finish(li1, &mut data1.block_states));
+        group.slots[li1] = None;
+    }
+}
+
 /// `lib/fileseqreader.js` - sequential reader preferring in-order file
 /// progress with a bounded buffer pool and per-file hash queues.
 pub struct FileSeqReader {
@@ -876,6 +993,12 @@ impl FileSeqReader {
                 &no_throttle
             }
         };
+        let lane_target = self.lane_worker_count()
+            * if self.use_pair_lane_hash() {
+                2
+            } else {
+                1
+            };
         loop {
             let mut st = self.inner.state.lock().unwrap();
             let buffer = match self.get_buf(&mut st) {
@@ -908,7 +1031,6 @@ impl FileSeqReader {
                     picked = Some(0);
                 }
             } else {
-                let lane_target = self.lane_worker_count();
                 let eager_open = !st.file_queue.is_empty()
                     && !matches!(self.lane_mode, LaneMode::Off)
                     && st.open_files.len() < lane_target;
@@ -1102,6 +1224,22 @@ impl FileSeqReader {
         }
     }
 
+    fn use_pair_lane_hash(&self) -> bool {
+        let requested_workers = std::env::var("PARPAR_LANE_WORKERS")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+            .unwrap_or(2)
+            .max(1);
+        let forced_pair = std::env::var("PARPAR_PAIRHASH")
+            .map(|v| !matches!(v.as_str(), "0" | "false" | "no"))
+            .unwrap_or(false);
+        let non_empty = self.files.iter().filter(|f| f.size > 0).count();
+        pair_lane_hash_enabled(self.lane_mode)
+            && self.inner.max_bufs >= requested_workers.saturating_mul(2)
+            && non_empty > 1
+            && (forced_pair || non_empty > requested_workers)
+    }
+
     /// Worker count for parallel lane hashing: the serial chains are
     /// latency-bound at ~1GB/s each, so a handful of workers saturates
     /// memory bandwidth long before core count matters.
@@ -1110,6 +1248,9 @@ impl FileSeqReader {
             if let Ok(n) = v.parse::<usize>() {
                 return n.max(1);
             }
+        }
+        if self.use_pair_lane_hash() {
+            return 2;
         }
         let cores = std::thread::available_parallelism()
             .map(|n| n.get())
@@ -1140,6 +1281,11 @@ impl FileSeqReader {
                 worker_txs.push(wtx);
                 let ctx = coll_tx.clone();
                 ws.spawn(move || {
+                    if let LaneMode::States(ss) = mode {
+                        if self.use_pair_lane_hash() {
+                            return Self::lane_worker_pair(ss, wrx, ctx);
+                        }
+                    }
                     Self::lane_worker(mode, wrx, ctx);
                 });
             }
@@ -1179,6 +1325,94 @@ impl FileSeqReader {
             drop(worker_txs);
             let _ = reorder.join();
         });
+    }
+
+    /// Lane worker variant that pairs two independent input files into one
+    /// scalar x4 MD5 kernel. A chunk is held only until a chunk from a
+    /// different slot arrives; same-slot continuations and final unpaired
+    /// chunks use the ordinary x2 path inside `PairLaneProducer`.
+    fn lane_worker_pair(
+        slice_size: u64,
+        rx: std::sync::mpsc::Receiver<(u64, JsResult<FileReaderData>)>,
+        tx: std::sync::mpsc::Sender<(u64, JsResult<FileReaderData>)>,
+    ) {
+        let mut groups: Vec<PairLaneGroup> = Vec::new();
+        let mut pending: Option<(u64, FileReaderData)> = None;
+        let mut _upd = std::time::Duration::ZERO;
+        let mut paired_chunks = 0usize;
+        let mut single_chunks = 0usize;
+        loop {
+            let st_t = std::time::Instant::now();
+            let next = rx.recv();
+            PERF_LANE_STARVE.fetch_add(st_t.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            let Ok((seq, item)) = next else { break };
+            match item {
+                Ok(mut data) => {
+                    if let Some((pseq, mut pdata)) = pending.take() {
+                        let _t = std::time::Instant::now();
+                        if pdata.reader_slot != data.reader_slot {
+                            pair_hash_pair(&mut groups, slice_size, &mut pdata, &mut data);
+                            paired_chunks += 2;
+                            _upd += _t.elapsed();
+                            if tx.send((pseq, Ok(pdata))).is_err() {
+                                return;
+                            }
+                            if tx.send((seq, Ok(data))).is_err() {
+                                return;
+                            }
+                        } else {
+                            pair_hash_one(&mut groups, slice_size, &mut pdata);
+                            single_chunks += 1;
+                            if data.eof {
+                                pair_hash_one(&mut groups, slice_size, &mut data);
+                                single_chunks += 1;
+                            }
+                            _upd += _t.elapsed();
+                            if tx.send((pseq, Ok(pdata))).is_err() {
+                                return;
+                            }
+                            if data.eof {
+                                if tx.send((seq, Ok(data))).is_err() {
+                                    return;
+                                }
+                            } else {
+                                pending = Some((seq, data));
+                            }
+                        }
+                    } else if data.eof {
+                        let _t = std::time::Instant::now();
+                        pair_hash_one(&mut groups, slice_size, &mut data);
+                        single_chunks += 1;
+                        _upd += _t.elapsed();
+                        if tx.send((seq, Ok(data))).is_err() {
+                            return;
+                        }
+                    } else {
+                        pending = Some((seq, data));
+                    }
+                }
+                Err(e) => {
+                    if tx.send((seq, Err(e))).is_err() {
+                        return;
+                    }
+                }
+            }
+        }
+        if let Some((pseq, mut pdata)) = pending.take() {
+            let _t = std::time::Instant::now();
+            pair_hash_one(&mut groups, slice_size, &mut pdata);
+            single_chunks += 1;
+            _upd += _t.elapsed();
+            let _ = tx.send((pseq, Ok(pdata)));
+        }
+        if std::env::var_os("PARPAR_PERF").is_some() {
+            eprintln!(
+                "[perf] pair-lane-worker: upd={:.2}s paired={} single={}",
+                _upd.as_secs_f64(),
+                paired_chunks,
+                single_chunks
+            );
+        }
     }
 
     /// One lane worker: the per-chain logic of `hash_lane` over tagged

@@ -76,8 +76,8 @@ python3 scripts/perf_regress.py --base HEAD^ --candidate HEAD
 | Zen 4 | x86-64 | Ryzen 9 7950X3D | 8 CPU | GFNI, AVX-512, VBMI | Affine (GFNI+AVX512) | 0.6.0 |
 | Zen 5 | x86-64 | Ryzen 9 9950X | 4 CPU | GFNI, AVX-512, VBMI | Affine (GFNI+AVX512) | 0.6.0 |
 | Alder Lake-N | x86-64 | Intel N100 (Gracemont) | 4C/4T | GFNI, AVX2, VAES, VPCLMULQDQ | Affine (GFNI+AVX2) | 0.6.0 |
-| Apple M4 | aarch64 | Apple M4 | 8 CPU | NEON, PMULL, SHA3 | CLMul (SHA3) | 0.6.0 |
-| Apple M3 | aarch64 | Apple M3 | 11 CPU | NEON, PMULL, SHA3 | CLMul (SHA3) | 0.6.0 |
+| Apple M4 | aarch64 | Apple M4 | 8 CPU | NEON, PMULL, SHA3 | CLMul (SHA3) | master f4fe1ce (Node.js) |
+| Apple M3 | aarch64 | Apple M3 | 11 CPU | NEON, PMULL, SHA3 | CLMul (SHA3) | n/a |
 | Cortex-A72 | aarch64 | Broadcom BCM2711 Cortex-A72, 1.50GHz (Pi 4) | 4C/4T | NEON, CRC32 | CLMul (NEON) | 0.6.0 |
 | Atom N2800 | x86-64 | Intel Atom N2800, 1.86GHz (Bonnell) | 2C/4T | SSSE3 (no SSE4/AVX) | XOR-Jit (SSE2) | n/a |
 | Core 2 Duo | x86-64 | Intel Core 2 Duo E7500, 2.93GHz (Wolfdale) | 2C/2T | SSSE3 (no SSE4.2/AVX) | Shuffle (SSSE3) | n/a |
@@ -86,11 +86,18 @@ python3 scripts/perf_regress.py --base HEAD^ --candidate HEAD
 
 Comparability notes:
 
-- The Neoverse-N1 row was measured against ParPar 0.4.6; all other
-  rows against ParPar 0.6.0.
-- The Zen 5, both Apple and the Cortex-A72 rows used the reduced
-  `--small` dataset (1 GiB single + 10x50 MiB multi); internally
-  consistent per row but not comparable to the full-dataset rows.
+- The Neoverse-N1 row was measured against ParPar 0.4.6. Rows marked
+  as ParPar 0.6.0 used the smeinecke/ParPar Rust continuation, not the
+  upstream Node.js implementation; they are historical continuation
+  comparisons, not upstream Node.js reference measurements.
+- The Apple M4 creation row was measured against upstream Node.js
+  ParPar master `f4fe1ce`, run as `parpar.js` with Node.js v22.14.0.
+  The Apple M3 row does not currently publish an upstream Node.js
+  measurement because the M3 benchbox became unavailable before the
+  reference correction was discovered.
+- The Zen 5 and Cortex-A72 rows used the reduced `--small` dataset
+  (1 GiB single + 10x50 MiB multi); internally consistent per row but
+  not comparable to the full-dataset rows.
 - The Kirkwood row used a 16 MiB dataset (1 file single, 8x2 MiB
   multi, -s256K -r10%) fitting its 244 MiB RAM; no reference
   implementation exists for armv5 (no node for ParPar, no turbo
@@ -158,11 +165,11 @@ Wall clock (cpu time in parentheses). Lower is better.
 | multi | **8.85 s** (31 cpu-s) | 18.23 s (70 cpu-s) | 9.14 s (30 cpu-s) |
 | single | 11.51 s (41 cpu-s) | 19.82 s (76 cpu-s) | **9.51 s** (32 cpu-s) |
 | **Apple M4** | | | |
-| multi | **0.41 s** (2.5 cpu-s) | 0.40 s (2.2 cpu-s) | 0.72 s (2 cpu-s) |
-| single | 1.60 s (8.5 cpu-s) | **1.45 s** (7.2 cpu-s) | 1.72 s (7.2 cpu-s) |
+| multi | **2.09 s** (15.5 cpu-s) | 3.30 s (23.3 cpu-s) | 3.92 s (23.3 cpu-s) |
+| single | **3.02 s** (17.1 cpu-s) | 3.50 s (24.5 cpu-s) | 4.19 s (24.6 cpu-s) |
 | **Apple M3** | | | |
-| multi | **0.39 s** (2.9 cpu-s) | 0.40 s (2.6 cpu-s) | 0.78 s (2.2 cpu-s) |
-| single | 1.59 s (9.2 cpu-s) | **1.47 s** (7.8 cpu-s) | 1.71 s (7.6 cpu-s) |
+| multi | **2.14 s** (22.1 cpu-s) | - | 3.85 s (26.6 cpu-s) |
+| single | **3.34 s** (24.1 cpu-s) | - | 4.07 s (27.5 cpu-s) |
 | **Cortex-A72** | | | |
 | multi | **5.18 s** (17 cpu-s) | 8.24 s (28 cpu-s) | 5.36 s (17 cpu-s) |
 | single | 17.32 s (55 cpu-s) | 29.87 s (103 cpu-s) | **16.73 s** (59 cpu-s) |
@@ -191,18 +198,18 @@ Wall clock (cpu time in parentheses). Lower is better.
   outside the N100 where turbo edges parpar-rs wall clock (1.41 vs
   1.61 s multi); that small-VM row is internally consistent but its
   absolute numbers are not comparable with the full-size rows.
-- **ParPar also wins the single-file shape on all three newer x86
-  machines and both Apple boxes** - within one file the input checksum
-  is a serial dependency, and the reference's fused read/hash/prepare
-  pass hides it better. On M4 the remaining gap is ~10% (1.60 vs
-  1.45 s): the serial MD5 lane runs ~0.79 GB/s for both projects
-  (measured on ParPar's `-r0` hash-only path: 1.23 s vs our 1.31 s),
-  so the residual is feed-stretch - the hash thread losing cycles to
-  the recovery crew's memory traffic - not hashing strategy.
-  parpar-rs still wins single-file on Broadwell and Neoverse-N1.
-- **Apple Silicon multi-file is at parity** (0.39 vs 0.40 s) while
-  turbo trails ~1.8x behind - the virtualized memory hierarchy costs
-  everyone equally.
+- **ParPar still wins the single-file shape on the three newer x86
+  machines** - within one file the input checksum is a serial
+  dependency, and the reference's fused read/hash/prepare pass hides it
+  better there. parpar-rs wins single-file on Broadwell, Neoverse-N1
+  and the Apple M4. On Apple the serial MD5 chain is still the main
+  cost, but it no longer costs the overall lead.
+- **Apple M4 creation is ahead in both shapes** rather than merely at
+  parity: the row leads upstream Node.js ParPar and par2cmdline-turbo
+  for multi-file and single-file input. The M3 row leads
+  par2cmdline-turbo, but its upstream Node.js comparison is not
+  published yet. The virtualized memory hierarchy costs every
+  implementation equally.
 - **Neoverse-N1 creation is ~15% ahead of ParPar** in wall clock and
   burns ~27% less cpu for identical mathematical work. The win comes
   from the ARM-specific data path: expanded low/high/low^high input
@@ -495,11 +502,11 @@ baseline is turbo.
 | single | **1.23 s** (5 cpu-s) | 3.94 s (4 cpu-s) | **3.2x** |
 | multi | **1.19 s** (5 cpu-s) | 2.22 s (4 cpu-s) | **1.87x** |
 | **Apple M4** | | | |
-| single | **0.31 s** (2.1 cpu-s) | 1.45 s (1.5 cpu-s) | **4.68x** |
-| multi | **0.17 s** (1.1 cpu-s) | 0.41 s (0.7 cpu-s) | **2.41x** |
+| single | **0.51 s** (3.8 cpu-s) | 2.89 s (2.9 cpu-s) | **5.67x** |
+| multi | **0.50 s** (3.7 cpu-s) | 1.53 s (2.8 cpu-s) | **3.06x** |
 | **Apple M3** | | | |
-| single | **0.21 s** (2.2 cpu-s) | 1.46 s (1.5 cpu-s) | **6.95x** |
-| multi | **0.11 s** (1.1 cpu-s) | 0.41 s (0.8 cpu-s) | **3.73x** |
+| single | **0.42 s** (4.3 cpu-s) | 2.99 s (3 cpu-s) | **7.12x** |
+| multi | **0.41 s** (4.2 cpu-s) | 1.64 s (3 cpu-s) | **4x** |
 | **Cortex-A72** | | | |
 | single | **1.86 s** (7 cpu-s) | 7.22 s (7 cpu-s) | **3.88x** |
 | multi | **0.97 s** (3 cpu-s) | 1.92 s (4 cpu-s) | **1.98x** |
@@ -548,8 +555,8 @@ byte-identically.
 | Zen 4 (7950X3D) | **1.97 s** | 2.92 s | **1.48x** |
 | Zen 5 | **0.90 s** | 0.99 s | **1.1x** |
 | Alder Lake-N (N100) | **3.80 s** (12 cpu-s) | 3.82 s (8 cpu-s) | 1.01x |
-| Apple M4 | **0.47 s** (2 cpu-s) | 0.74 s (1.4 cpu-s) | **1.57x** |
-| Apple M3 | **0.41 s** (2.2 cpu-s) | 0.71 s (1.4 cpu-s) | **1.73x** |
+| Apple M4 | **1.35 s** (6.7 cpu-s) | 2.33 s (5.3 cpu-s) | **1.73x** |
+| Apple M3 | **1.16 s** (7.8 cpu-s) | 2.38 s (5.6 cpu-s) | **2.05x** |
 | Cortex-A72 | **4.29 s** (12 cpu-s) | 4.75 s (11 cpu-s) | **1.11x** |
 | Atom N2800 (200 MiB, 10 MiB damage) | **1.47 s** | 2.44 s | **1.66x** |
 | Core 2 Duo E7500 (256 MiB, 8 MiB damage) | **1.66 s** | - | - |
@@ -587,8 +594,8 @@ the missing slices. Same measurement protocol as repair.
 | Zen 4 (7950X3D) | **2.07 s** | 2.78 s | **1.34x** |
 | Zen 5 | **0.87 s** | 0.94 s | **1.08x** |
 | Alder Lake-N (N100) | 3.75 s (11 cpu-s) | **3.39 s** (7 cpu-s) | 0.9x |
-| Apple M4 | **0.43 s** (1.8 cpu-s) | 0.60 s (1.2 cpu-s) | **1.4x** |
-| Apple M3 | **0.40 s** (2.1 cpu-s) | 0.57 s (1.2 cpu-s) | **1.42x** |
+| Apple M4 | **1.31 s** (6 cpu-s) | 2.15 s (4.4 cpu-s) | **1.64x** |
+| Apple M3 | **1.17 s** (6.9 cpu-s) | 2.21 s (4.6 cpu-s) | **1.89x** |
 | Cortex-A72 | **3.90 s** (11 cpu-s) | 4.05 s (9 cpu-s) | 1.04x |
 
 The test files use independent random contents, so displaced slices
@@ -627,6 +634,14 @@ python3 scripts/bench.py --ref /path/to/parpar.js # upstream ParPar + node
 python3 scripts/bench.py --tag myhost | tee results.txt
 ```
 
+For the create reference, clone or refresh upstream Node.js ParPar
+master and build its native addon first:
+
+```sh
+scripts/update-upstream-parpar.sh /path/to/ParPar
+python3 scripts/bench.py --ref /path/to/ParPar/bin/parpar.js
+```
+
 For comparable results: close other load, put the workdir on a RAM
 disk/tmpfs, and treat <5% diffs as noise. The repair scenario damages
 fresh copies each run with pristine sources kept outside the scan tree
@@ -635,10 +650,10 @@ fresh copies each run with pristine sources kept outside the scan tree
 ### Run the benchmark in Docker
 
 `ghcr.io/parpar-rs/bench` is the zero-setup variant: the image builds
-parpar-rs from this source tree and bundles the upstream ParPar +
-par2cmdline-turbo release binaries, so a single command runs the
-**full** comparison matrix (all three implementations) with no
-toolchain on the host:
+parpar-rs from this source tree and bundles upstream Node.js ParPar
+(built from animetosho/ParPar master at image-build time) plus
+par2cmdline-turbo, so a single command runs the **full** comparison
+matrix (all three implementations) with no toolchain on the host:
 
 ```sh
 # full run vs ParPar + turbo, 4 GiB dataset
@@ -660,6 +675,9 @@ docker run --rm --tmpfs /tmp:size=4g ghcr.io/parpar-rs/bench --small
 - On Apple Silicon, docker runs the linux/arm64 variant - real
   NEON/CLMul code path inside the Linux VM; near-native cpu, though
   the VM's memory subsystem differs from bare metal.
+- The upstream ParPar reference is a moving master checkout. Rebuild
+  or pull a fresh benchmark image before treating its create rows as
+  current-reference evidence.
 - Output: `RESULT|tag|label|wall|cpu` lines plus the summary table -
   `docker run ... --tag myhost | tee results.txt`.
 
@@ -697,6 +715,7 @@ per-iteration uploads.
 
    ```sh
    bench-sync exp/my-branch   # git fetch + checkout + cargo build --release
+   update-upstream-parpar     # pull/rebuild animetosho/ParPar master
    bench --small              # full comparison run vs ParPar + turbo
    ```
 
@@ -752,7 +771,8 @@ not re-investigated:
   *slower* in the real pipeline (2.25 s vs 1.59 s create-single) -
   the bench's identical-lane data let OoO overlap chains that cannot
   overlap with real distinct inputs. Dispatch was reverted; the
-  lockstep stays.
+  current dedicated x2 kernel instead interleaves both lanes in one
+  instruction stream.
 - **Expanded-input staging on Apple cores**: the N1-tuned expanded
   plane path (1.5x scratch stream, hoisted LD2 deinterleave) costs
   ~7% on M4 and is neutral on M3 - it is now disabled by default on
@@ -762,10 +782,11 @@ not re-investigated:
   tail is only ~21 ms of a 1.6 s create - recovery slices finalize
   only after the last input contribution lands, and `write_files`
   already pipelines through the queue. No win available.
-- **Serial MD5 floor (Apple M3/M4)**: scalar x1 0.75 GB/s, fused
-  lockstep x2 0.79, arm64 asm x1 0.80 - all within noise of each
-  other; the ~1.33 s/1 GiB chain is the create-single floor for both
-  parpar-rs and the reference.
+- **Serial MD5 floor (Apple M3/M4)**: no kernel can parallelize one
+  file's whole-file MD5 dependency chain. Scalar lockstep helps only
+  because file and slice chains are independent; it reduces the cost of
+  running those chains together, but one serial chain remains the
+  create-single floor.
 - **CRC32 folding via PMULL (aarch64)**: serial `crc32d` already runs
   at 12.5 GB/s per core on N1; folding does not pay off. CRC32 is not
   the pipeline bottleneck on ARM regardless: MD5 is 15-30x slower.

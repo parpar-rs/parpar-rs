@@ -54,46 +54,39 @@ jobs:
           sudo mkdir -p /tmp/bench-tmpfs
           sudo mount -t tmpfs -o size=5G tmpfs /tmp/bench-tmpfs
 
-      # par2cmdline-turbo + smeinecke/ParPar release binaries, same
-      # pins as Dockerfile.benchbox / BENCHMARKS.md (v1.5.0 / v0.6.0).
-      - name: download reference binaries (linux/macos)
+      # par2cmdline-turbo is enough for this dispatch smoke job. Do not
+      # substitute the smeinecke/ParPar Rust continuation for the upstream
+      # Node.js create reference; curated reference runs belong on controlled
+      # hardware with a source-built animetosho/ParPar checkout.
+      - name: download turbo reference binary (linux/macos)
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          os=linux; pp=linux-musl
-          if [ "$RUNNER_OS" = macOS ]; then os=macos; pp=macos; fi
+          os=linux
+          if [ "$RUNNER_OS" = macOS ]; then os=macos; fi
           arch=amd64; [ "$RUNNER_ARCH" = ARM64 ] && arch=arm64
           curl -fsSL "https://github.com/animetosho/par2cmdline-turbo/releases/download/v1.5.0/par2cmdline-turbo-1.5.0-${os}-${arch}.zip" -o turbo.zip
           unzip -o turbo.zip -d turbo-bin >/dev/null
           cp turbo-bin/par2 turbo-par2 && chmod +x turbo-par2
-          curl -fsSL "https://github.com/smeinecke/ParPar/releases/download/v0.6.0/parpar-v0.6.0-${pp}-${arch}.tar.xz" | tar xJ
-          mv parpar parpar-ref && chmod +x parpar-ref
           echo "TURBO_BIN=$PWD/turbo-par2" >> "$GITHUB_ENV"
-          echo "REF_BIN=$PWD/parpar-ref" >> "$GITHUB_ENV"
           ./turbo-par2 --version | head -1
-          ./parpar-ref --help | head -1
 
-      - name: download reference binaries (windows)
+      - name: download turbo reference binary (windows)
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
           Invoke-WebRequest -Uri "https://github.com/animetosho/par2cmdline-turbo/releases/download/v1.5.0/par2cmdline-turbo-1.5.0-win-x64.zip" -OutFile turbo.zip
           Expand-Archive turbo.zip -DestinationPath turbo-bin -Force
           Copy-Item turbo-bin\par2.exe turbo-par2.exe
-          Invoke-WebRequest -Uri "https://github.com/smeinecke/ParPar/releases/download/v0.6.0/parpar-v0.6.0-windows-amd64.7z" -OutFile parpar.7z
-          & "C:\Program Files\7-Zip\7z.exe" x parpar.7z -y | Out-Null
-          Move-Item parpar.exe parpar-ref.exe
           echo "TURBO_BIN=$PWD\turbo-par2.exe" >> $env:GITHUB_ENV
-          echo "REF_BIN=$PWD\parpar-ref.exe" >> $env:GITHUB_ENV
           .\turbo-par2.exe --version | Select-Object -First 1
-          .\parpar-ref.exe --help | Select-Object -First 1
 
       - name: baseline full run (auto kernel)
         shell: bash
         run: |
           PY=$(command -v python3 || command -v python)
           WD=""; [ "$RUNNER_OS" = Linux ] && WD="--workdir /tmp/bench-tmpfs"
-          REFS=""; [ -n "$TURBO_BIN" ] && REFS="--turbo $TURBO_BIN --ref $REF_BIN"
+          REFS=""; [ -n "$TURBO_BIN" ] && REFS="--turbo $TURBO_BIN"
           "$PY" scripts/bench.py --small $REFS \
             --tag "ci-$RUNNER_OS-$RUNNER_ARCH" $WD | tee bench-results.txt
 

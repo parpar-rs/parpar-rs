@@ -1133,7 +1133,20 @@ impl<C: GfCtx> Par2Gen<C> {
                 // staging and preparation penalty observed at batch64+.
                 pbs *= 2.0;
             }
-            if input_slices > 0.0 {
+            let mut keep_kernel_width = false;
+            if cfg!(target_arch = "aarch64") && gf_info.id == 29 && parpar_gf16::is_apple_arm() {
+                // Apple SHA3/CLMUL is most efficient as one wide fused pass.
+                // The wider batch also lets paired output rows share each
+                // staged input, substantially reducing multiplication CPU
+                // even when the serial input hash remains the wall-clock
+                // bottleneck.
+                keep_kernel_width = true;
+                pbs = 64.0;
+            }
+            // Even redistribution does not reduce the number of flushes, but
+            // rounding fused work down to odd sizes (for example 63) splits
+            // the kernel pass and costs far more than the tail it avoids.
+            if input_slices > 0.0 && !keep_kernel_width {
                 let batches = (input_slices / pbs).ceil();
                 pbs = (input_slices / batches).ceil();
             }
