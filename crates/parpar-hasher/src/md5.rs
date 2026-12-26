@@ -3,7 +3,7 @@
 //! one `Md5X2` as in the C++ md5x2-scalar implementation.
 
 pub const MD5_BLOCKSIZE: usize = 64;
-const IV: [u32; 4] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476];
+pub(crate) const IV: [u32; 4] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476];
 
 #[inline(always)]
 fn f(x: u32, y: u32, z: u32) -> u32 {
@@ -249,6 +249,145 @@ pub fn md5_process_block_x2(
     state1[1] = oq.wrapping_add(q);
     state1[2] = or_.wrapping_add(r);
     state1[3] = os.wrapping_add(s);
+}
+
+/// Four independent MD5 blocks stepped in lockstep. This is the scalar
+/// extension of the x2 kernel: wide out-of-order aarch64 cores still have
+/// spare integer issue slots after two chains, and four independent chains
+/// cover most of the serial rotate/add latency.
+pub fn md5_process_block_x4(
+    state0: &mut [u32; 4],
+    block0: &[u8],
+    state1: &mut [u32; 4],
+    block1: &[u8],
+    state2: &mut [u32; 4],
+    block2: &[u8],
+    state3: &mut [u32; 4],
+    block3: &[u8],
+) {
+    debug_assert_eq!(block0.len(), MD5_BLOCKSIZE);
+    debug_assert_eq!(block1.len(), MD5_BLOCKSIZE);
+    debug_assert_eq!(block2.len(), MD5_BLOCKSIZE);
+    debug_assert_eq!(block3.len(), MD5_BLOCKSIZE);
+    let mut x0 = [0u32; 16];
+    let mut x1 = [0u32; 16];
+    let mut x2 = [0u32; 16];
+    let mut x3 = [0u32; 16];
+    for j in 0..16 {
+        x0[j] = u32::from_le_bytes(block0[j * 4..j * 4 + 4].try_into().unwrap());
+        x1[j] = u32::from_le_bytes(block1[j * 4..j * 4 + 4].try_into().unwrap());
+        x2[j] = u32::from_le_bytes(block2[j * 4..j * 4 + 4].try_into().unwrap());
+        x3[j] = u32::from_le_bytes(block3[j * 4..j * 4 + 4].try_into().unwrap());
+    }
+    let mut a = [state0[0], state1[0], state2[0], state3[0]];
+    let mut b = [state0[1], state1[1], state2[1], state3[1]];
+    let mut c = [state0[2], state1[2], state2[2], state3[2]];
+    let mut d = [state0[3], state1[3], state2[3], state3[3]];
+    let (oa, ob, oc, od) = (a, b, c, d);
+    macro_rules! rx4 {
+        ($ff:ident, $a:ident, $b:ident, $c:ident, $d:ident, $k:expr, $r:expr, $t:expr) => {{
+            $a[0] = $a[0]
+                .wrapping_add($t)
+                .wrapping_add($ff($b[0], $c[0], $d[0]))
+                .wrapping_add(x0[$k]);
+            $a[0] = $a[0].rotate_left($r).wrapping_add($b[0]);
+            $a[1] = $a[1]
+                .wrapping_add($t)
+                .wrapping_add($ff($b[1], $c[1], $d[1]))
+                .wrapping_add(x1[$k]);
+            $a[1] = $a[1].rotate_left($r).wrapping_add($b[1]);
+            $a[2] = $a[2]
+                .wrapping_add($t)
+                .wrapping_add($ff($b[2], $c[2], $d[2]))
+                .wrapping_add(x2[$k]);
+            $a[2] = $a[2].rotate_left($r).wrapping_add($b[2]);
+            $a[3] = $a[3]
+                .wrapping_add($t)
+                .wrapping_add($ff($b[3], $c[3], $d[3]))
+                .wrapping_add(x3[$k]);
+            $a[3] = $a[3].rotate_left($r).wrapping_add($b[3]);
+        }};
+    }
+    rx4!(f, a, b, c, d, 0, 7, 0xd76aa478);
+    rx4!(f, d, a, b, c, 1, 12, 0xe8c7b756);
+    rx4!(f, c, d, a, b, 2, 17, 0x242070db);
+    rx4!(f, b, c, d, a, 3, 22, 0xc1bdceee);
+    rx4!(f, a, b, c, d, 4, 7, 0xf57c0faf);
+    rx4!(f, d, a, b, c, 5, 12, 0x4787c62a);
+    rx4!(f, c, d, a, b, 6, 17, 0xa8304613);
+    rx4!(f, b, c, d, a, 7, 22, 0xfd469501);
+    rx4!(f, a, b, c, d, 8, 7, 0x698098d8);
+    rx4!(f, d, a, b, c, 9, 12, 0x8b44f7af);
+    rx4!(f, c, d, a, b, 10, 17, 0xffff5bb1);
+    rx4!(f, b, c, d, a, 11, 22, 0x895cd7be);
+    rx4!(f, a, b, c, d, 12, 7, 0x6b901122);
+    rx4!(f, d, a, b, c, 13, 12, 0xfd987193);
+    rx4!(f, c, d, a, b, 14, 17, 0xa679438e);
+    rx4!(f, b, c, d, a, 15, 22, 0x49b40821);
+    rx4!(g, a, b, c, d, 1, 5, 0xf61e2562);
+    rx4!(g, d, a, b, c, 6, 9, 0xc040b340);
+    rx4!(g, c, d, a, b, 11, 14, 0x265e5a51);
+    rx4!(g, b, c, d, a, 0, 20, 0xe9b6c7aa);
+    rx4!(g, a, b, c, d, 5, 5, 0xd62f105d);
+    rx4!(g, d, a, b, c, 10, 9, 0x02441453);
+    rx4!(g, c, d, a, b, 15, 14, 0xd8a1e681);
+    rx4!(g, b, c, d, a, 4, 20, 0xe7d3fbc8);
+    rx4!(g, a, b, c, d, 9, 5, 0x21e1cde6);
+    rx4!(g, d, a, b, c, 14, 9, 0xc33707d6);
+    rx4!(g, c, d, a, b, 3, 14, 0xf4d50d87);
+    rx4!(g, b, c, d, a, 8, 20, 0x455a14ed);
+    rx4!(g, a, b, c, d, 13, 5, 0xa9e3e905);
+    rx4!(g, d, a, b, c, 2, 9, 0xfcefa3f8);
+    rx4!(g, c, d, a, b, 7, 14, 0x676f02d9);
+    rx4!(g, b, c, d, a, 12, 20, 0x8d2a4c8a);
+    rx4!(h, a, b, c, d, 5, 4, 0xfffa3942);
+    rx4!(h, d, a, b, c, 8, 11, 0x8771f681);
+    rx4!(h, c, d, a, b, 11, 16, 0x6d9d6122);
+    rx4!(h, b, c, d, a, 14, 23, 0xfde5380c);
+    rx4!(h, a, b, c, d, 1, 4, 0xa4beea44);
+    rx4!(h, d, a, b, c, 4, 11, 0x4bdecfa9);
+    rx4!(h, c, d, a, b, 7, 16, 0xf6bb4b60);
+    rx4!(h, b, c, d, a, 10, 23, 0xbebfbc70);
+    rx4!(h, a, b, c, d, 13, 4, 0x289b7ec6);
+    rx4!(h, d, a, b, c, 0, 11, 0xeaa127fa);
+    rx4!(h, c, d, a, b, 3, 16, 0xd4ef3085);
+    rx4!(h, b, c, d, a, 6, 23, 0x04881d05);
+    rx4!(h, a, b, c, d, 9, 4, 0xd9d4d039);
+    rx4!(h, d, a, b, c, 12, 11, 0xe6db99e5);
+    rx4!(h, c, d, a, b, 15, 16, 0x1fa27cf8);
+    rx4!(h, b, c, d, a, 2, 23, 0xc4ac5665);
+    rx4!(i, a, b, c, d, 0, 6, 0xf4292244);
+    rx4!(i, d, a, b, c, 7, 10, 0x432aff97);
+    rx4!(i, c, d, a, b, 14, 15, 0xab9423a7);
+    rx4!(i, b, c, d, a, 5, 21, 0xfc93a039);
+    rx4!(i, a, b, c, d, 12, 6, 0x655b59c3);
+    rx4!(i, d, a, b, c, 3, 10, 0x8f0ccc92);
+    rx4!(i, c, d, a, b, 10, 15, 0xffeff47d);
+    rx4!(i, b, c, d, a, 1, 21, 0x85845dd1);
+    rx4!(i, a, b, c, d, 8, 6, 0x6fa87e4f);
+    rx4!(i, d, a, b, c, 15, 10, 0xfe2ce6e0);
+    rx4!(i, c, d, a, b, 6, 15, 0xa3014314);
+    rx4!(i, b, c, d, a, 13, 21, 0x4e0811a1);
+    rx4!(i, a, b, c, d, 4, 6, 0xf7537e82);
+    rx4!(i, d, a, b, c, 11, 10, 0xbd3af235);
+    rx4!(i, c, d, a, b, 2, 15, 0x2ad7d2bb);
+    rx4!(i, b, c, d, a, 9, 21, 0xeb86d391);
+    state0[0] = oa[0].wrapping_add(a[0]);
+    state0[1] = ob[0].wrapping_add(b[0]);
+    state0[2] = oc[0].wrapping_add(c[0]);
+    state0[3] = od[0].wrapping_add(d[0]);
+    state1[0] = oa[1].wrapping_add(a[1]);
+    state1[1] = ob[1].wrapping_add(b[1]);
+    state1[2] = oc[1].wrapping_add(c[1]);
+    state1[3] = od[1].wrapping_add(d[1]);
+    state2[0] = oa[2].wrapping_add(a[2]);
+    state2[1] = ob[2].wrapping_add(b[2]);
+    state2[2] = oc[2].wrapping_add(c[2]);
+    state2[3] = od[2].wrapping_add(d[2]);
+    state3[0] = oa[3].wrapping_add(a[3]);
+    state3[1] = ob[3].wrapping_add(b[3]);
+    state3[2] = oc[3].wrapping_add(c[3]);
+    state3[3] = od[3].wrapping_add(d[3]);
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -2550,6 +2689,36 @@ mod x2_tests {
         }
         assert_eq!(s0, r0);
         assert_eq!(s1, r1);
+    }
+
+    #[test]
+    fn x4_matches_scalar() {
+        let mut data = vec![0u8; 64 * 29 * 4];
+        for (i, b) in data.iter_mut().enumerate() {
+            *b = (i as u32)
+                .wrapping_mul(2654435761)
+                .rotate_left((i % 13) as u32) as u8;
+        }
+        let init = [
+            [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476],
+            [0x10325476u32, 0x98badcfe, 0xefcdab89, 0x67452301],
+            [0xefcdab89u32, 0x67452301, 0x10325476, 0x98badcfe],
+            [0x98badcfeu32, 0x10325476, 0x67452301, 0xefcdab89],
+        ];
+        let [mut s0, mut s1, mut s2, mut s3] = init;
+        let [mut r0, mut r1, mut r2, mut r3] = init;
+        for blocks in data.chunks_exact(64 * 4) {
+            let b0 = &blocks[0..64];
+            let b1 = &blocks[64..128];
+            let b2 = &blocks[128..192];
+            let b3 = &blocks[192..256];
+            md5_process_block_x4(&mut s0, b0, &mut s1, b1, &mut s2, b2, &mut s3, b3);
+            md5_process_block(&mut r0, b0);
+            md5_process_block(&mut r1, b1);
+            md5_process_block(&mut r2, b2);
+            md5_process_block(&mut r3, b3);
+        }
+        assert_eq!([s0, s1, s2, s3], [r0, r1, r2, r3]);
     }
 }
 
