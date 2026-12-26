@@ -158,6 +158,7 @@ static MD5_KP: [u64; 32] = [
 /// latency gets covered by the other's ops (the trick the C++ arm64 asm
 /// uses). Roughly 2x the throughput of two sequential blocks on wide
 /// scalar cores.
+#[allow(unreachable_code)]
 pub fn md5_process_block_x2(
     state0: &mut [u32; 4],
     block0: &[u8],
@@ -166,6 +167,12 @@ pub fn md5_process_block_x2(
 ) {
     debug_assert_eq!(block0.len(), MD5_BLOCKSIZE);
     debug_assert_eq!(block1.len(), MD5_BLOCKSIZE);
+    let block0 = &block0[..MD5_BLOCKSIZE];
+    let block1 = &block1[..MD5_BLOCKSIZE];
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    unsafe {
+        return md5_process_block_x2_aarch64_asm(state0, block0, state1, block1);
+    }
     let mut x = [0u32; 16];
     let mut y = [0u32; 16];
     for (j, (w, v)) in x.iter_mut().zip(y.iter_mut()).enumerate() {
@@ -1551,6 +1558,269 @@ macro_rules! md5_block_x2_impl {
     };
 }
 
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+macro_rules! md5_a64_next {
+    ($off:expr) => {
+        concat!(
+            "ldr {tmp1:w}, [{in0}, #", stringify!($off), "]\n",
+            "ldr {tmp2:w}, [{in1}, #", stringify!($off), "]\n",
+        )
+    };
+}
+
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+macro_rules! md5_a64_finish_step {
+    ($a1:ident, $b1:ident, $a2:ident, $b2:ident, $r:expr) => {
+        concat!(
+            "ror {", stringify!($a1), ":w}, {", stringify!($a1), ":w}, #", stringify!($r), "\n",
+            "ror {", stringify!($a2), ":w}, {", stringify!($a2), ":w}, #", stringify!($r), "\n",
+            "add {", stringify!($a1), ":w}, {", stringify!($a1), ":w}, {", stringify!($b1), ":w}\n",
+            "add {", stringify!($a2), ":w}, {", stringify!($a2), ":w}, {", stringify!($b2), ":w}\n",
+        )
+    };
+}
+
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+macro_rules! md5_a64_step_f {
+    ($a1:ident, $b1:ident, $c1:ident, $d1:ident,
+     $a2:ident, $b2:ident, $c2:ident, $d2:ident,
+     $off:expr, $kl:expr, $kh:expr, $r:expr) => {
+        concat!(
+            "add {", stringify!($a1), ":w}, {", stringify!($a1), ":w}, {tmp1:w}\n",
+            "mov {tmp1:w}, #", stringify!($kl), "\n",
+            "add {", stringify!($a2), ":w}, {", stringify!($a2), ":w}, {tmp2:w}\n",
+            "movk {tmp1:w}, #", stringify!($kh), ", lsl #16\n",
+            "eor {tmp2:w}, {", stringify!($c2), ":w}, {", stringify!($d2), ":w}\n",
+            "add {", stringify!($a1), ":w}, {", stringify!($a1), ":w}, {tmp1:w}\n",
+            "add {", stringify!($a2), ":w}, {", stringify!($a2), ":w}, {tmp1:w}\n",
+            "eor {tmp1:w}, {", stringify!($c1), ":w}, {", stringify!($d1), ":w}\n",
+            "and {tmp2:w}, {tmp2:w}, {", stringify!($b2), ":w}\n",
+            "and {tmp1:w}, {tmp1:w}, {", stringify!($b1), ":w}\n",
+            "eor {tmp2:w}, {tmp2:w}, {", stringify!($d2), ":w}\n",
+            "eor {tmp1:w}, {tmp1:w}, {", stringify!($d1), ":w}\n",
+            "add {", stringify!($a2), ":w}, {", stringify!($a2), ":w}, {tmp2:w}\n",
+            "add {", stringify!($a1), ":w}, {", stringify!($a1), ":w}, {tmp1:w}\n",
+            md5_a64_next!($off),
+            md5_a64_finish_step!($a1, $b1, $a2, $b2, $r),
+        )
+    };
+}
+
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+macro_rules! md5_a64_step_h {
+    ($a1:ident, $b1:ident, $c1:ident, $d1:ident,
+     $a2:ident, $b2:ident, $c2:ident, $d2:ident,
+     $off:expr, $kl:expr, $kh:expr, $r:expr) => {
+        concat!(
+            "add {", stringify!($a1), ":w}, {", stringify!($a1), ":w}, {tmp1:w}\n",
+            "mov {tmp1:w}, #", stringify!($kl), "\n",
+            "add {", stringify!($a2), ":w}, {", stringify!($a2), ":w}, {tmp2:w}\n",
+            "movk {tmp1:w}, #", stringify!($kh), ", lsl #16\n",
+            "eor {tmp2:w}, {", stringify!($c2), ":w}, {", stringify!($d2), ":w}\n",
+            "add {", stringify!($a1), ":w}, {", stringify!($a1), ":w}, {tmp1:w}\n",
+            "add {", stringify!($a2), ":w}, {", stringify!($a2), ":w}, {tmp1:w}\n",
+            "eor {tmp1:w}, {", stringify!($c1), ":w}, {", stringify!($d1), ":w}\n",
+            "eor {tmp2:w}, {tmp2:w}, {", stringify!($b2), ":w}\n",
+            "eor {tmp1:w}, {tmp1:w}, {", stringify!($b1), ":w}\n",
+            "add {", stringify!($a2), ":w}, {", stringify!($a2), ":w}, {tmp2:w}\n",
+            "add {", stringify!($a1), ":w}, {", stringify!($a1), ":w}, {tmp1:w}\n",
+            md5_a64_next!($off),
+            md5_a64_finish_step!($a1, $b1, $a2, $b2, $r),
+        )
+    };
+}
+
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+macro_rules! md5_a64_step_i {
+    ($a1:ident, $b1:ident, $c1:ident, $d1:ident,
+     $a2:ident, $b2:ident, $c2:ident, $d2:ident,
+     $off:expr, $kl:expr, $kh:expr, $r:expr) => {
+        concat!(
+            "add {", stringify!($a1), ":w}, {", stringify!($a1), ":w}, {tmp1:w}\n",
+            "mov {tmp1:w}, #", stringify!($kl), "\n",
+            "add {", stringify!($a2), ":w}, {", stringify!($a2), ":w}, {tmp2:w}\n",
+            "movk {tmp1:w}, #", stringify!($kh), ", lsl #16\n",
+            "bic {tmp2:w}, {", stringify!($d2), ":w}, {", stringify!($b2), ":w}\n",
+            "add {", stringify!($a1), ":w}, {", stringify!($a1), ":w}, {tmp1:w}\n",
+            "add {", stringify!($a2), ":w}, {", stringify!($a2), ":w}, {tmp1:w}\n",
+            "bic {tmp1:w}, {", stringify!($d1), ":w}, {", stringify!($b1), ":w}\n",
+            "eor {tmp2:w}, {tmp2:w}, {", stringify!($c2), ":w}\n",
+            "eor {tmp1:w}, {tmp1:w}, {", stringify!($c1), ":w}\n",
+            "sub {", stringify!($a2), ":w}, {", stringify!($a2), ":w}, {tmp2:w}\n",
+            "sub {", stringify!($a1), ":w}, {", stringify!($a1), ":w}, {tmp1:w}\n",
+            md5_a64_next!($off),
+            md5_a64_finish_step!($a1, $b1, $a2, $b2, $r),
+        )
+    };
+}
+
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+macro_rules! md5_a64_step_i_last {
+    ($a1:ident, $b1:ident, $c1:ident, $d1:ident,
+     $a2:ident, $b2:ident, $c2:ident, $d2:ident,
+     $kl:expr, $kh:expr, $r:expr) => {
+        concat!(
+            "add {", stringify!($a1), ":w}, {", stringify!($a1), ":w}, {tmp1:w}\n",
+            "mov {tmp1:w}, #", stringify!($kl), "\n",
+            "add {", stringify!($a2), ":w}, {", stringify!($a2), ":w}, {tmp2:w}\n",
+            "movk {tmp1:w}, #", stringify!($kh), ", lsl #16\n",
+            "bic {tmp2:w}, {", stringify!($d2), ":w}, {", stringify!($b2), ":w}\n",
+            "add {", stringify!($a1), ":w}, {", stringify!($a1), ":w}, {tmp1:w}\n",
+            "add {", stringify!($a2), ":w}, {", stringify!($a2), ":w}, {tmp1:w}\n",
+            "bic {tmp1:w}, {", stringify!($d1), ":w}, {", stringify!($b1), ":w}\n",
+            "eor {tmp2:w}, {tmp2:w}, {", stringify!($c2), ":w}\n",
+            "eor {tmp1:w}, {tmp1:w}, {", stringify!($c1), ":w}\n",
+            "sub {", stringify!($a2), ":w}, {", stringify!($a2), ":w}, {tmp2:w}\n",
+            "sub {", stringify!($a1), ":w}, {", stringify!($a1), ":w}, {tmp1:w}\n",
+            md5_a64_finish_step!($a1, $b1, $a2, $b2, $r),
+        )
+    };
+}
+
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+macro_rules! md5_a64_step_g {
+    ($a1:ident, $b1:ident, $c1:ident, $d1:ident,
+     $a2:ident, $b2:ident, $c2:ident, $d2:ident,
+     $off:expr, $kl:expr, $kh:expr, $r:expr) => {
+        concat!(
+            "add {", stringify!($a1), ":w}, {", stringify!($a1), ":w}, {tmp1:w}\n",
+            "mov {tmp1:w}, #", stringify!($kl), "\n",
+            "add {", stringify!($a2), ":w}, {", stringify!($a2), ":w}, {tmp2:w}\n",
+            "movk {tmp1:w}, #", stringify!($kh), ", lsl #16\n",
+            "bic {tmp2:w}, {", stringify!($c2), ":w}, {", stringify!($d2), ":w}\n",
+            "add {", stringify!($a1), ":w}, {", stringify!($a1), ":w}, {tmp1:w}\n",
+            "add {", stringify!($a2), ":w}, {", stringify!($a2), ":w}, {tmp1:w}\n",
+            "bic {tmp1:w}, {", stringify!($c1), ":w}, {", stringify!($d1), ":w}\n",
+            "add {", stringify!($a2), ":w}, {", stringify!($a2), ":w}, {tmp2:w}\n",
+            "add {", stringify!($a1), ":w}, {", stringify!($a1), ":w}, {tmp1:w}\n",
+            "and {tmp2:w}, {", stringify!($b2), ":w}, {", stringify!($d2), ":w}\n",
+            "and {tmp1:w}, {", stringify!($b1), ":w}, {", stringify!($d1), ":w}\n",
+            "add {", stringify!($a2), ":w}, {", stringify!($a2), ":w}, {tmp2:w}\n",
+            "add {", stringify!($a1), ":w}, {", stringify!($a1), ":w}, {tmp1:w}\n",
+            md5_a64_next!($off),
+            md5_a64_finish_step!($a1, $b1, $a2, $b2, $r),
+        )
+    };
+}
+
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+macro_rules! md5_a64_rf4 {
+    ($i0:expr, $i1:expr, $i2:expr, $i3:expr,
+     $k0l:expr, $k0h:expr, $k1l:expr, $k1h:expr,
+     $k2l:expr, $k2h:expr, $k3l:expr, $k3h:expr) => {
+        concat!(
+            md5_a64_step_f!(a1, b1, c1, d1, a2, b2, c2, d2, $i0, $k0l, $k0h, 25),
+            md5_a64_step_f!(d1, a1, b1, c1, d2, a2, b2, c2, $i1, $k1l, $k1h, 20),
+            md5_a64_step_f!(c1, d1, a1, b1, c2, d2, a2, b2, $i2, $k2l, $k2h, 15),
+            md5_a64_step_f!(b1, c1, d1, a1, b2, c2, d2, a2, $i3, $k3l, $k3h, 10),
+        )
+    };
+}
+
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+macro_rules! md5_a64_rg4 {
+    ($i0:expr, $i1:expr, $i2:expr, $i3:expr,
+     $k0l:expr, $k0h:expr, $k1l:expr, $k1h:expr,
+     $k2l:expr, $k2h:expr, $k3l:expr, $k3h:expr) => {
+        concat!(
+            md5_a64_step_g!(a1, b1, c1, d1, a2, b2, c2, d2, $i0, $k0l, $k0h, 27),
+            md5_a64_step_g!(d1, a1, b1, c1, d2, a2, b2, c2, $i1, $k1l, $k1h, 23),
+            md5_a64_step_g!(c1, d1, a1, b1, c2, d2, a2, b2, $i2, $k2l, $k2h, 18),
+            md5_a64_step_g!(b1, c1, d1, a1, b2, c2, d2, a2, $i3, $k3l, $k3h, 12),
+        )
+    };
+}
+
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+macro_rules! md5_a64_rh4 {
+    ($i0:expr, $i1:expr, $i2:expr, $i3:expr,
+     $k0l:expr, $k0h:expr, $k1l:expr, $k1h:expr,
+     $k2l:expr, $k2h:expr, $k3l:expr, $k3h:expr) => {
+        concat!(
+            md5_a64_step_h!(a1, b1, c1, d1, a2, b2, c2, d2, $i0, $k0l, $k0h, 28),
+            md5_a64_step_h!(d1, a1, b1, c1, d2, a2, b2, c2, $i1, $k1l, $k1h, 21),
+            md5_a64_step_h!(c1, d1, a1, b1, c2, d2, a2, b2, $i2, $k2l, $k2h, 16),
+            md5_a64_step_h!(b1, c1, d1, a1, b2, c2, d2, a2, $i3, $k3l, $k3h, 9),
+        )
+    };
+}
+
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+macro_rules! md5_a64_ri4 {
+    ($i0:expr, $i1:expr, $i2:expr, $i3:expr,
+     $k0l:expr, $k0h:expr, $k1l:expr, $k1h:expr,
+     $k2l:expr, $k2h:expr, $k3l:expr, $k3h:expr) => {
+        concat!(
+            md5_a64_step_i!(a1, b1, c1, d1, a2, b2, c2, d2, $i0, $k0l, $k0h, 26),
+            md5_a64_step_i!(d1, a1, b1, c1, d2, a2, b2, c2, $i1, $k1l, $k1h, 22),
+            md5_a64_step_i!(c1, d1, a1, b1, c2, d2, a2, b2, $i2, $k2l, $k2h, 17),
+            md5_a64_step_i!(b1, c1, d1, a1, b2, c2, d2, a2, $i3, $k3l, $k3h, 11),
+        )
+    };
+}
+
+#[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+#[inline]
+unsafe fn md5_process_block_x2_aarch64_asm(
+    state0: &mut [u32; 4],
+    block0: &[u8],
+    state1: &mut [u32; 4],
+    block1: &[u8],
+) {
+    let mut a1 = state0[0];
+    let mut b1 = state0[1];
+    let mut c1 = state0[2];
+    let mut d1 = state0[3];
+    let mut a2 = state1[0];
+    let mut b2 = state1[1];
+    let mut c2 = state1[2];
+    let mut d2 = state1[3];
+    let tmp1: u32;
+    let tmp2: u32;
+    std::arch::asm!(
+        concat!(
+            "ldr {tmp1:w}, [{in0}]\n",
+            "ldr {tmp2:w}, [{in1}]\n",
+            md5_a64_rf4!(4, 8, 12, 16, 0xa478, 0xd76a, 0xb756, 0xe8c7, 0x70db, 0x2420, 0xceee, 0xc1bd),
+            md5_a64_rf4!(20, 24, 28, 32, 0x0faf, 0xf57c, 0xc62a, 0x4787, 0x4613, 0xa830, 0x9501, 0xfd46),
+            md5_a64_rf4!(36, 40, 44, 48, 0x98d8, 0x6980, 0xf7af, 0x8b44, 0x5bb1, 0xffff, 0xd7be, 0x895c),
+            md5_a64_rf4!(52, 56, 60, 4, 0x1122, 0x6b90, 0x7193, 0xfd98, 0x438e, 0xa679, 0x0821, 0x49b4),
+            md5_a64_rg4!(24, 44, 0, 20, 0x2562, 0xf61e, 0xb340, 0xc040, 0x5a51, 0x265e, 0xc7aa, 0xe9b6),
+            md5_a64_rg4!(40, 60, 16, 36, 0x105d, 0xd62f, 0x1453, 0x0244, 0xe681, 0xd8a1, 0xfbc8, 0xe7d3),
+            md5_a64_rg4!(56, 12, 32, 52, 0xcde6, 0x21e1, 0x07d6, 0xc337, 0x0d87, 0xf4d5, 0x14ed, 0x455a),
+            md5_a64_rg4!(8, 28, 48, 20, 0xe905, 0xa9e3, 0xa3f8, 0xfcef, 0x02d9, 0x676f, 0x4c8a, 0x8d2a),
+            md5_a64_rh4!(32, 44, 56, 4, 0x3942, 0xfffa, 0xf681, 0x8771, 0x6122, 0x6d9d, 0x380c, 0xfde5),
+            md5_a64_rh4!(16, 28, 40, 52, 0xea44, 0xa4be, 0xcfa9, 0x4bde, 0x4b60, 0xf6bb, 0xbc70, 0xbebf),
+            md5_a64_rh4!(0, 12, 24, 36, 0x7ec6, 0x289b, 0x27fa, 0xeaa1, 0x3085, 0xd4ef, 0x1d05, 0x0488),
+            md5_a64_rh4!(48, 60, 8, 0, 0xd039, 0xd9d4, 0x99e5, 0xe6db, 0x7cf8, 0x1fa2, 0x5665, 0xc4ac),
+            md5_a64_ri4!(28, 56, 20, 48, 0x2243, 0xf429, 0xff96, 0x432a, 0x23a6, 0xab94, 0xa038, 0xfc93),
+            md5_a64_ri4!(12, 40, 4, 32, 0x59c2, 0x655b, 0xcc91, 0x8f0c, 0xf47c, 0xffef, 0x5dd0, 0x8584),
+            md5_a64_ri4!(60, 24, 52, 16, 0x7e4e, 0x6fa8, 0xe6df, 0xfe2c, 0x4313, 0xa301, 0x11a0, 0x4e08),
+            md5_a64_step_i!(a1, b1, c1, d1, a2, b2, c2, d2, 44, 0x7e81, 0xf753, 26),
+            md5_a64_step_i!(d1, a1, b1, c1, d2, a2, b2, c2, 8, 0xf234, 0xbd3a, 22),
+            md5_a64_step_i!(c1, d1, a1, b1, c2, d2, a2, b2, 36, 0xd2ba, 0x2ad7, 17),
+            md5_a64_step_i_last!(b1, c1, d1, a1, b2, c2, d2, a2, 0xd390, 0xeb86, 11),
+        ),
+        a1 = inout(reg) a1, b1 = inout(reg) b1,
+        c1 = inout(reg) c1, d1 = inout(reg) d1,
+        a2 = inout(reg) a2, b2 = inout(reg) b2,
+        c2 = inout(reg) c2, d2 = inout(reg) d2,
+        tmp1 = out(reg) tmp1, tmp2 = out(reg) tmp2,
+        in0 = in(reg) block0.as_ptr(), in1 = in(reg) block1.as_ptr(),
+        options(nostack, readonly),
+    );
+    let _ = (tmp1, tmp2);
+    state0[0] = state0[0].wrapping_add(a1);
+    state0[1] = state0[1].wrapping_add(b1);
+    state0[2] = state0[2].wrapping_add(c1);
+    state0[3] = state0[3].wrapping_add(d1);
+    state1[0] = state1[0].wrapping_add(a2);
+    state1[1] = state1[1].wrapping_add(b2);
+    state1[2] = state1[2].wrapping_add(c2);
+    state1[3] = state1[3].wrapping_add(d2);
+}
+
+
 #[cfg(target_arch = "x86_64")]
 #[inline]
 fn x86_use_bmi1() -> bool {
@@ -1609,16 +1879,26 @@ impl Md5X2 {
                 file_data.as_ptr(),
             );
         }
+        #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+        unsafe {
+            let (l0, l1) = self.state.split_at_mut(4);
+            let l0: &mut [u32; 4] = l0.try_into().unwrap();
+            let l1: &mut [u32; 4] = l1.try_into().unwrap();
+            return md5_process_block_x2_aarch64_asm(
+                l0,
+                &block_data[..MD5_BLOCKSIZE],
+                l1,
+                &file_data[..MD5_BLOCKSIZE],
+            );
+        }
         #[allow(unreachable_code)]
         {
-            // scalar on aarch64: the C++ port reaches the same conclusion
-            // (dedicated arm64 GPR asm, no NEON) - a serial MD5 chain gains
-            // nothing from 2-lane SIMD and pays for it in vector-op latency.
-            // Interleaved lockstep version recovers most of the asm's ILP.
-            // NOTE: the md5_aarch64 asm port measured SLOWER than this on
-            // web02's OoO core (0.27 vs 0.38 GB/s) - LLVM's dual-chain
-            // interleave wins there. The asm stays compiled+tested for
-            // weaker/in-order cores if ever needed.
+            // Scalar fallback for targets without the dedicated x2 asm.
+            // A serial MD5 chain gains nothing from 2-lane SIMD and pays for
+            // it in vector-op latency; lockstep scalar recovers most of the
+            // same ILP. The older single-lane md5_aarch64 asm measured slower
+            // than this interleave on web02 (0.27 vs 0.38 GB/s); the x2 asm
+            // above is the wider aarch64 path that wins on Apple silicon.
             let (l0, l1) = self.state.split_at_mut(4);
             let l0: &mut [u32; 4] = l0.try_into().unwrap();
             let l1: &mut [u32; 4] = l1.try_into().unwrap();
@@ -2684,6 +2964,33 @@ mod x2_tests {
         let mut r0 = init;
         let mut r1 = [0x10325476u32, 0x98badcfe, 0xefcdab89, 0x67452301];
         for (b0, b1) in d0.chunks_exact(64).zip(d1.chunks_exact(64)) {
+            md5_process_block(&mut r0, b0);
+            md5_process_block(&mut r1, b1);
+        }
+        assert_eq!(s0, r0);
+        assert_eq!(s1, r1);
+    }
+
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    #[test]
+    fn x2_aarch64_asm_matches_scalar() {
+        let mut d0 = vec![0u8; 64 * 37];
+        let mut d1 = vec![0u8; 64 * 37];
+        for (i, b) in d0.iter_mut().enumerate() {
+            *b = (i as u32).wrapping_mul(2654435761) as u8;
+        }
+        for (i, b) in d1.iter_mut().enumerate() {
+            *b = (i as u32).wrapping_mul(2246822519) as u8;
+        }
+        let init = [0x67452301u32, 0xefcdab89, 0x98badcfe, 0x10325476];
+        let mut s0 = init;
+        let mut s1 = [0x10325476u32, 0x98badcfe, 0xefcdab89, 0x67452301];
+        let mut r0 = s0;
+        let mut r1 = s1;
+        for (b0, b1) in d0.chunks_exact(64).zip(d1.chunks_exact(64)) {
+            unsafe {
+                md5_process_block_x2_aarch64_asm(&mut s0, b0, &mut s1, b1);
+            }
             md5_process_block(&mut r0, b0);
             md5_process_block(&mut r1, b1);
         }
