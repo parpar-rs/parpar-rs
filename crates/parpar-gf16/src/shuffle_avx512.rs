@@ -17,6 +17,7 @@ use crate::kernel::GfKernel;
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
 
+/// AVX-512 shuffle kernel.
 pub struct ShuffleAvx512;
 
 const BLK: usize = 128; // packed block: 64 u16 words

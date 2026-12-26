@@ -222,6 +222,7 @@ pub(crate) mod clmul {
 #[cfg(target_arch = "x86_64")]
 #[repr(align(16))]
 #[derive(Clone, Copy)]
+/// 64-byte carryless-multiply lane state for the x86_64 CLMUL CRC path.
 pub struct ClmulState([u8; 64]);
 
 #[cfg(target_arch = "aarch64")]
@@ -252,7 +253,9 @@ pub(crate) fn arm_crc_available() -> bool {
     std::arch::is_aarch64_feature_detected!("crc")
 }
 
+/// CRC32 implementation variant selected for the current CPU.
 pub enum Crc32 {
+    /// Slice-by-N table-driven path; payload is the running CRC word.
     Table(u32),
     /// 64-byte clmul lane state
     #[cfg(target_arch = "x86_64")]
@@ -263,6 +266,7 @@ pub enum Crc32 {
 }
 
 impl Crc32 {
+    /// Select the fastest available implementation for this CPU.
     pub fn new() -> Self {
         #[cfg(target_arch = "x86_64")]
         if clmul::available() {

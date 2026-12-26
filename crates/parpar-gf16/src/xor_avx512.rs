@@ -13,6 +13,7 @@ use crate::kernel::GfKernel;
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
 
+/// AVX-512 XOR kernel.
 pub struct XorAvx512;
 
 const BLK: usize = 1024; // 512 words per block

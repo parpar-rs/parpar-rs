@@ -1,6 +1,6 @@
 //! par2 - drop-in compatible replacement for par2cmdline / par2cmdline-turbo.
 //!
-//! Implements the c/v/r command surface with argv[0] dispatch
+//! Implements the c/v/r command surface with `argv[0]` dispatch
 //! (par2create/par2verify/par2repair), par2cmdline option semantics and exit
 //! codes. Creation is driven through the shared parpar generation pipeline;
 //! verification and repair use the native scan/repair engine.

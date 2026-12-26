@@ -1,7 +1,7 @@
 //! par2cmdline-compatible command line parsing.
 //!
 //! Faithful port of the option semantics in par2cmdline-turbo's
-//! commandline.cpp: c/v/r commands or argv[0] dispatch, combined-value
+//! commandline.cpp: c/v/r commands or `argv[0]` dispatch, combined-value
 //! flags (-s16384, -r10), @filelist expansion, `--` filename fencing, and
 //! the same validation errors. Verbatim behavior matters because this
 //! binary is a drop-in replacement driven by existing scripts.
@@ -10,55 +10,94 @@ use crate::io_profile::IoProfile;
 use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// par2cmdline operation mode.
 pub enum Operation {
+    /// Create recovery volumes (par2 c).
     Create,
+    /// Verify files against a recovery set (par2 v).
     Verify,
+    /// Verify and repair files (par2 r).
     Repair,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// Output verbosity level (-q/-v flags).
 pub enum Noise {
+    /// No output at all (-qq).
     Silent,
+    /// Errors and summary only (-q).
     Quiet,
+    /// Default output level.
     Normal,
+    /// Verbose output (-v).
     Verbose,
+    /// Debug output (-vv).
     Debug,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Volume size distribution scheme.
 pub enum RecoveryScheme {
+    /// Variable pow2-ish increasing volume sizes (default).
     Variable, // default: pow2-ish increasing volume sizes
-    Uniform,  // -u
-    Limited,  // -l
+    /// Uniform recovery file sizes (-u).
+    Uniform, // -u
+    /// Limit size of recovery files (-l).
+    Limited, // -l
 }
 
 #[derive(Debug, Clone)]
+/// Parsed par2cmdline-compatible command line.
 pub struct CompatArgs {
+    /// Operation mode.
     pub operation: Operation,
+    /// Output verbosity.
     pub noise: Noise,
+    /// Path of the main .par2 file.
     pub parfilename: String,
+    /// Additional input files/directories given positionally.
     pub extrafiles: Vec<String>,
+    /// Base directory override (-B).
     pub basepath: Option<String>,
+    /// Memory limit in MiB (-m).
     pub memory_mb: u64,
+    /// Number of threads used for main processing (-t); None when not given.
     pub threads: Option<u32>,
+    /// Number of files hashed in parallel (-T); None when not given.
     pub filethreads: Option<u32>,
     // verify/repair
+    /// Purge backup files and par files on successful recovery or when no recovery is needed (-p).
     pub purge: bool,
+    /// Rename-only mode: skip files that are not perfect matches (-O).
     pub rename_only: bool,
+    /// Data skipping: find badly mispositioned data blocks (-N).
     pub skip_data: bool,
+    /// Skip leeway: distance +/- from the expected block position (-S, default 64).
     pub skip_leaway: u64,
     // create
+    /// Requested block count (-b).
     pub blockcount: u32,
+    /// Whether -b was explicitly given.
     pub blockcount_set: bool,
+    /// Override block size in bytes (-s).
     pub blocksize: u64,
+    /// Redundancy percent (-r).
     pub redundancy: u32,
+    /// Absolute redundancy size in bytes (-r with size suffix).
     pub redundancysize: u64,
+    /// Whether any -r form was explicitly given.
     pub redundancy_set: bool,
+    /// Exact recovery block count (-c).
     pub recoveryblockcount: u32,
+    /// Whether -c was explicitly given.
     pub recoveryblockcount_set: bool,
+    /// First recovery block number (-f, default 0).
     pub firstblock: u32,
+    /// Volume size distribution scheme.
     pub scheme: RecoveryScheme,
+    /// Exact recovery file count (-n, 1-31); 0 = automatic.
     pub recoveryfilecount: u32,
+    /// Recurse into subdirectories (-R).
     pub recurse: bool,
     /// parpar-rs extension: allow the slice size to scale up automatically
     /// when an explicitly small block size would exceed the 32768-block ceiling.
@@ -89,16 +128,22 @@ pub fn op_from_argv0(argv0: &str) -> Option<Operation> {
     }
 }
 
+/// Result of parsing the command line.
 pub enum ParseOutcome {
+    /// Parse succeeded; run the operation.
     Run(Box<CompatArgs>),
+    /// Print help text and exit 0.
     Help(String),
+    /// Print short version banner and exit 0.
     Version,
+    /// Print full version info and exit 0.
     VersionFull,
+    /// Print the error and exit nonzero.
     Error(String),
 }
 
-/// Parse par2cmdline-style arguments. `args` excludes argv[0]; the operation
-/// may already be fixed by argv[0] dispatch.
+/// Parse par2cmdline-style arguments. `args` excludes `argv[0]`; the operation
+/// may already be fixed by `argv[0]` dispatch.
 pub fn parse(argv0_op: Option<Operation>, args: &[String]) -> ParseOutcome {
     let mut args: Vec<String> = args.to_vec();
     // early -h/-V/-VV only when it is the first argument (par2cmdline quirk)
@@ -590,6 +635,7 @@ fn read_filelist(spec: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// par2cmdline-compatible help text.
 pub fn usage_text() -> String {
     "Usage:\n\
      \x20 par2 -h  : show this help\n\

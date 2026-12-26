@@ -27,6 +27,7 @@ fn stderr_line(s: &str) {
     crate::present::note_write_failure(e.write_all(s.as_bytes()).and_then(|_| e.write_all(b"\n")));
 }
 
+/// Create recovery volumes from a fully parsed CLI configuration.
 pub fn run(mut cfg: args::CliConfig) -> std::result::Result<(), String> {
     // hash/md5 method validation ordering: JS validates these at CLI startup
     // (bin/parpar.js lines 441-446), before input lists are loaded or files
@@ -397,6 +398,7 @@ where
     out
 }
 
+/// Run generation with an explicit backend (shared by CLI and tests).
 pub fn run_generate<B: ComputeBackend>(
     cfg: &args::CliConfig,
     files: &mut Vec<crate::fileinfo::FileInfo>,

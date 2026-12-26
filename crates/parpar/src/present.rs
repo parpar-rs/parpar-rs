@@ -26,10 +26,12 @@ pub fn jnum(n: f64) -> serde_json::Value {
 /// reports the failure at exit, matching Node's invariant exit code.
 static OUTPUT_WRITE_FAILED: AtomicBool = AtomicBool::new(false);
 
+/// Whether any stdout/stderr write has failed (EPIPE) - decides the exit code.
 pub fn output_write_failed() -> bool {
     OUTPUT_WRITE_FAILED.load(Ordering::Relaxed)
 }
 
+/// Record an output write result, flagging failure for the exit-code path.
 pub fn note_write_failure<T>(r: std::io::Result<T>) {
     if r.is_err() {
         OUTPUT_WRITE_FAILED.store(true, Ordering::Relaxed);
@@ -120,28 +122,49 @@ fn stderr_write(s: &str) {
 
 /// The `processing_info` text block printed before generation starts.
 pub struct InfoFields {
+    /// Slice size in bytes.
     pub slice_size: f64,
+    /// Total input size in bytes.
     pub total_size: f64,
+    /// Total input slice count.
     pub input_slices: f64,
+    /// Number of input files.
     pub input_files: usize,
+    /// Recovery slice count.
     pub recovery_slices: f64,
+    /// Number of chunk passes.
     pub chunks: f64,
+    /// Number of passes.
     pub passes: f64,
+    /// Slices processed per pass.
     pub slices_per_pass: f64,
+    /// Chunk size in bytes.
     pub chunk_size: f64,
+    /// Read size per pass in bytes.
     pub read_size: f64,
+    /// Read buffer count.
     pub read_buffers: f64,
+    /// Recovery-buffer pool size.
     pub rec_data_size: f64,
+    /// Total input chunks across all passes.
     pub input_chunks_total: f64,
+    /// Input hasher method name.
     pub hash_in: String,
+    /// Output hasher method name.
     pub hash_out: String,
+    /// Output volume summaries.
     pub recovery_files: Vec<RecoveryFileInfo>,
 }
 
+/// One output volume in the processing-info display.
 pub struct RecoveryFileInfo {
+    /// Volume file name.
     pub name: String,
+    /// Recovery slices carried by this volume.
     pub recovery_slices: i64,
+    /// First recovery exponent in this volume.
     pub recovery_offset: i64,
+    /// Volume size in bytes.
     pub total_size: f64,
 }
 
@@ -356,18 +379,29 @@ pub fn print_compute_info_text(
 /// counters) and sampled by the 200ms ticker.
 #[derive(Default, Clone)]
 pub struct ProgressState {
+    /// Current generation phase label ("Calculating"/"Writing"/"Finalizing").
     pub current_state: String,
+    /// Input slices processed, cumulative across the run.
     pub current_slice: f64,
+    /// Fractional progress within the current input slice.
     pub current_slice_frac: f64,
+    /// Slices processed in the current chunk pass.
     pub cur_pass_slice: u64,
+    /// Recovery slices written so far.
     pub rec_slices_written: f64,
+    /// Slice count of the most recently started recovery file.
     pub prg_last_rec_file_slices: f64,
+    /// Write progress within the current recovery file, in slice units.
     pub rec_slices_written_frac: f64,
     /// last WritingFile's (recoverySlices, totalSize) for the pos frac
     pub cur_rf_slices: f64,
+    /// Total byte size of the current recovery file.
     pub cur_rf_total: f64,
+    /// Current pass index.
     pub pass: u32,
+    /// Current chunk subpass index.
     pub subpass: u32,
+    /// Whether the processing-info block has been printed.
     pub info_shown: bool,
     /// Input bytes handed to the processing pipeline, cumulative across
     /// passes. Sampled only by the ticker to calculate its displayed rate.
@@ -378,6 +412,7 @@ pub struct ProgressState {
 
 /// `Progress` event -> state counters (mirrors the JS callback).
 impl ProgressState {
+    /// Apply one generation event to the counters (mirrors the JS callback).
     pub fn on_event(&mut self, ev: &Progress) {
         match ev {
             Progress::BeginChunkPass(p, c, _) => {
@@ -453,7 +488,9 @@ const ETA_RATE_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// Shared progress-ticker state.
 pub struct Ticker {
+    /// Counters shared with the generation driver.
     pub state: Arc<Mutex<ProgressState>>,
+    /// Shutdown flag the ticker polls between ticks.
     pub stop: Arc<AtomicBool>,
     /// wakes the ticker out of its 200ms sleep so `stop` joins promptly
     /// (joining a sleeping ticker would otherwise add up to 200ms to
@@ -582,6 +619,7 @@ impl Ticker {
         }
     }
 
+    /// Signal shutdown and join the ticker thread.
     pub fn stop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
         let _g = self.wake.0.lock().unwrap();

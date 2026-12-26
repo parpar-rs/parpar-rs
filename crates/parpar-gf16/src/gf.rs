@@ -1,6 +1,7 @@
 //! GF(2^16) arithmetic over polynomial 0x1100B (x^16 + x^12 + x^3 + x + 1),
 //! ported from gf16/gfmat_coeff.c and gf16/gf16_lookup.c.
 
+/// GF(2^16) reduction polynomial.
 pub const GF16_POLYNOMIAL: u32 = 0x1100B;
 
 struct GfTables {
@@ -152,7 +153,7 @@ pub fn calc_table(coefficient: u16) -> Box<[u16; 512]> {
     lt
 }
 
-/// dst[x] ^= src[x] * coeff for each u16 word (len must be even).
+/// `dst[x] ^= src[x] * coeff` for each u16 word (len must be even).
 /// Equivalent to gf16_lookup_muladd.
 pub fn muladd_region(dst: &mut [u8], src: &[u8], len: usize, coefficient: u16) {
     let lt = calc_table(coefficient);

@@ -18,14 +18,18 @@ use std::time::{Duration, Instant};
 /// Result for JS-thrown (string) errors, vs parpar_backend::Result.
 pub type JsResult<T> = std::result::Result<T, String>;
 
+/// Byte size of a recovery packet header: magic, length, hash, setid, type.
 pub const RECOVERY_HEADER_SIZE: usize = 68;
 const MAGIC: &[u8; 8] = b"PAR2\0PKT";
 
 /// `CHAR_CONST` in par2.js.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CharOpt {
+    /// Emit both ASCII and unicode name variants.
     Both,
+    /// Emit only the ASCII name.
     Ascii,
+    /// Emit only the unicode name.
     Unicode,
 }
 
@@ -155,15 +159,20 @@ pub struct Par2File {
     /// Raw filesystem path when `name` was lossy-derived from a non-UTF-8
     /// readdir entry - readers open this, falling back to `name`.
     pub fs_path: Option<std::path::PathBuf>,
+    /// Name as displayed inside the packet set.
     pub display_name: String,
+    /// File size in bytes.
     pub size: u64,
     /// PAR2 slice size this file was chunked against (`par2.sliceSize`).
     pub slice_size: u64,
+    /// Number of slices the file chunks into.
     pub num_slices: u64,
+    /// Index of this file's first slice in the global slice numbering.
     pub slice_offset: u64,
     /// Whole-file MD5 (None until hashing completes; `d41d8c...` constant
     /// for empty files).
     pub md5: Option<[u8; 16]>,
+    /// MD5 of the first 16 KiB of the file.
     pub md5_16k: [u8; 16],
     /// IFSC packet being built: 64-byte header area + file.id + 20B/slice
     /// records. The hasher's block_out fills records at offset 80+.
@@ -172,6 +181,7 @@ pub struct Par2File {
     hasher: Option<Box<dyn HasherInput>>,
     /// position counters (JS hashPos / sliceDataPos)
     pub hash_pos: u64,
+    /// Bytes of this file already fed to the recovery engine.
     pub slice_data_pos: u64,
 }
 
@@ -232,6 +242,7 @@ impl Par2File {
         }
     }
 
+    /// Total byte size of the IFSC packet (checksum records for all slices).
     pub fn packet_checksums_size(&self) -> usize {
         if self.num_slices == 0 {
             0
@@ -269,6 +280,7 @@ impl Par2File {
         pkt
     }
 
+    /// Total byte size of the file description packet for the given charset option.
     pub fn packet_description_size(&self, unicode: Option<CharOpt>, charset: &str) -> usize {
         let unicode = match unicode {
             None => {
@@ -365,10 +377,12 @@ impl Par2File {
         );
     }
 
+    /// Byte size of the unicode filename packet.
     pub fn packet_uni_name_size(&self) -> usize {
         64 + 16 + ceil4(utf16_units(&self.display_name) * 2)
     }
 
+    /// Build the unicode filename packet body.
     pub fn make_packet_uni_name(&self, par2: &Par2Info) -> Vec<u8> {
         let len = self.packet_uni_name_size();
         let mut pkt = vec![0u8; len];
@@ -385,8 +399,11 @@ fn ceil4(n: usize) -> usize {
 /// slice size, setID, charset - separated so files can outlive mutation.
 #[derive(Debug, Clone)]
 pub struct Par2Info {
+    /// Slice size all files were chunked against.
     pub slice_size: u64,
+    /// Recovery set identifier.
     pub set_id: [u8; 16],
+    /// Character set used for ASCII display names.
     pub ascii_charset: String,
 }
 
@@ -429,8 +446,11 @@ impl Par2Info {
 /// `PAR2` in par2.js - owns the file list, main packet and setID, plus the
 /// mixed-in GFWrapper (here: `gen`).
 pub struct Par2<C: GfCtx> {
+    /// Set-wide parameters shared by all files.
     pub info: Par2Info,
+    /// Sorted file list (JS `par2.getFiles()` order).
     pub files: Vec<Par2File>,
+    /// Total slice count across all files.
     pub total_slices: u64,
     pkt_main: Vec<u8>,
     /// The GFWrapper mixin (recoverySlices, gf, recData machinery).
@@ -540,10 +560,12 @@ impl<C: GfCtx> Par2<C> {
         std::mem::take(&mut self.files)
     }
 
+    /// Number of input files in the set.
     pub fn num_files(&self) -> usize {
         self.files.len()
     }
 
+    /// Byte size of the main packet.
     pub fn packet_main_size(&self) -> usize {
         64 + 12 + self.files.len() * 16
     }
@@ -557,10 +579,12 @@ impl<C: GfCtx> Par2<C> {
         }
     }
 
+    /// Byte size of the creator packet for the given creator string.
     pub fn packet_creator_size(&self, creator: &str) -> usize {
         64 + ceil4(str_to_ascii(creator, &self.info.ascii_charset).len())
     }
 
+    /// Build the creator packet body.
     pub fn make_packet_creator(&self, creator: &str) -> Vec<u8> {
         let c = str_to_ascii(creator, &self.info.ascii_charset);
         let len = ceil4(c.len());
@@ -582,6 +606,7 @@ impl<C: GfCtx> Par2<C> {
         }
     }
 
+    /// Byte size of a comment packet for the given charset option.
     pub fn packet_comment_size(&self, comment: &str, unicode: Option<CharOpt>) -> JsResult<usize> {
         let unicode = self.resolve_char_opt(comment, unicode)?;
         let len = ceil4(str_to_ascii(comment, &self.info.ascii_charset).len());
@@ -653,7 +678,9 @@ impl<C: GfCtx> Par2<C> {
 /// gens (PAR2 + PAR2Chunked) can share one backend event queue - like the
 /// JS binding dispatching callbacks per GfProc instance.
 pub trait GfCtx {
+    /// Processor instances created through this context.
     type Proc: GfProc;
+    /// Create a processor covering slices of `slice_size` with the given backend allocations and staging areas.
     fn new_proc(
         &mut self,
         slice_size: u64,
@@ -687,7 +714,9 @@ pub trait GfCtx {
             std::thread::sleep((timeout - elapsed).min(Duration::from_micros(200)));
         }
     }
+    /// Create a multi-region output hasher.
     fn new_output_hasher(&mut self, regions: u32) -> Result<Box<dyn HasherOutput>>;
+    /// Create a per-file input hasher writing records into `block_out`.
     fn new_input_hasher(
         &mut self,
         slice_size: u64,
@@ -722,6 +751,7 @@ struct SharedInner<B: ComputeBackend> {
 }
 
 impl<B: ComputeBackend> SharedBackend<B> {
+    /// Wrap a backend into the context interface.
     pub fn new(backend: B) -> Self {
         SharedBackend {
             inner: std::rc::Rc::new(std::cell::RefCell::new(SharedInner {
@@ -740,6 +770,7 @@ impl<B: ComputeBackend> SharedBackend<B> {
     pub fn set_native_hashers(&mut self, native: bool) {
         self.inner.borrow_mut().native_hashers = native;
     }
+    /// Whether input/output hashers are the native Rust implementations.
     pub fn native_hashers(&self) -> bool {
         self.inner.borrow().native_hashers
     }
@@ -749,6 +780,7 @@ impl<B: ComputeBackend> SharedBackend<B> {
     pub fn set_native_proc(&mut self, native: bool) {
         self.inner.borrow_mut().native_proc = native;
     }
+    /// Whether the compute processor is the native Rust implementation.
     pub fn native_proc(&self) -> bool {
         self.inner.borrow().native_proc
     }
@@ -904,11 +936,14 @@ where
 /// hashBatchSize = min(hashBatchSize, recDataSize).
 #[derive(Debug, Clone)]
 pub struct GfOpts {
+    /// Inputs hashed per batch (JS hashBatchSize, default 8).
     pub hash_batch_size: usize,
+    /// Recovery-buffer pool size (JS recDataSize, default ceil(hb*1.5)).
     pub rec_data_size: usize,
 }
 
 impl GfOpts {
+    /// Apply the JS defaults: falsy falls back, hashBatchSize clamps to recDataSize.
     pub fn resolve(hash_batch_size: Option<usize>, rec_data_size: Option<usize>) -> GfOpts {
         // JS falsy check: 0 (like undefined) falls back to the default
         let hb = hash_batch_size.filter(|&v| v > 0).unwrap_or(8);
@@ -934,9 +969,13 @@ impl GfOpts {
 /// The `_gfOpts.proc_*` + threads spec used for `gf_init`.
 #[derive(Debug, Clone, Default)]
 pub struct ProcOpts {
+    /// CPU backend allocation; None = OpenCL-only.
     pub cpu: Option<CpuSpec>,
+    /// OpenCL backend allocations.
     pub ocl: Vec<OclSpec>,
+    /// Number of staging areas handed to the proc.
     pub staging: i32,
+    /// Thread count override; None = backend default.
     pub threads: Option<i32>,
 }
 
@@ -951,6 +990,7 @@ struct AddItem {
 /// `wait_for` supplies the same sequencing with identical pool/refcount
 /// bookkeeping.
 pub struct RecoveryGen<C: GfCtx> {
+    /// The backend context this generator draws procs and hashers from.
     pub ctx: C,
     proc_opts: ProcOpts,
     gf: Option<C::Proc>,
@@ -959,8 +999,10 @@ pub struct RecoveryGen<C: GfCtx> {
     /// JS `chunkSize` - the meaningful length of recovery data (`sliceSize`
     /// for the non-chunked wrapper).
     pub chunk_size: u64,
+    /// Recovery set identifier, copied into checksum validation.
     pub set_id: [u8; 16],
     gf_opts: GfOpts,
+    /// Recovery exponent per output slice.
     pub recovery_slices: Vec<u16>,
 
     add_queue: VecDeque<AddItem>,
@@ -1628,6 +1670,7 @@ impl Par2File {
 // method tables (must match the native module's ordering)
 // ---------------------------------------------------------------------------
 
+/// GF method names in id order (for `--method` parsing and display).
 pub const GF_METHODS: &[&str] = &[
     "",
     "lookup",
@@ -1663,6 +1706,7 @@ pub const GF_METHODS: &[&str] = &[
     "clmul-rvv",
 ];
 
+/// OpenCL method names in id order.
 pub const GFOCL_METHODS: &[&str] = &[
     "",
     "lookup",
@@ -1681,8 +1725,10 @@ pub const GFOCL_METHODS: &[&str] = &[
     "by2",
 ];
 
+/// Input-hasher method names in id order.
 pub const INHASH_METHODS: &[&str] = &["scalar", "simd", "crc", "simd-crc", "bmi", "avx512"];
 
+/// Output-hasher method names in id order.
 pub const OUTHASH_METHODS: &[&str] = &[
     "scalar", "sse", "avx2", "xop", "avx512f", "avx512vl", "neon", "sve2",
 ];

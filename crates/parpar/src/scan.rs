@@ -132,9 +132,13 @@ pub fn crc32_fast(data: &[u8]) -> u32 {
 // ---------- block index ----------
 
 #[derive(Debug, Clone, Copy)]
+/// One slice of one target file, indexed by crc32 for scan lookup.
 pub struct BlockTarget {
+    /// File ID the slice belongs to.
     pub file_id: [u8; 16],
+    /// Slice index within the file.
     pub slice_index: u32,
+    /// Expected MD5 of the (zero-padded) slice.
     pub md5: [u8; 16],
 }
 
@@ -177,6 +181,7 @@ impl CrcMap {
 /// flattened vec-of-vecs layout.
 pub struct BlockIndex {
     map: CrcMap,
+    /// Slice size in bytes the index was built for.
     pub slice_size: u64,
     /// 2^16-bit presence filter over crc low bits: a scan position whose
     /// crc has no bit set can never match any target, so the table probe
@@ -187,6 +192,7 @@ pub struct BlockIndex {
 
 impl BlockIndex {
     #[inline]
+    /// Look up candidate targets by crc32; None when the crc indexes nothing.
     pub fn probe(&self, crc: u32) -> Option<&[BlockTarget]> {
         self.map.probe(crc)
     }
@@ -243,8 +249,11 @@ impl BlockIndex {
 // ---------- scanner ----------
 
 #[derive(Debug, Clone)]
+/// One slice instance located by the scanner.
 pub struct FoundBlock {
+    /// File ID the slice belongs to.
     pub file_id: [u8; 16],
+    /// Slice index within the file.
     pub slice_index: u32,
     /// Byte offset within the scanned file.
     pub offset: u64,
@@ -253,8 +262,11 @@ pub struct FoundBlock {
 }
 
 #[derive(Debug)]
+/// Everything the scanner found in one scanned file.
 pub struct ScanOutcome {
+    /// Blocks found, in scan order.
     pub found: Vec<FoundBlock>,
+    /// Size of the scanned file in bytes.
     pub file_size: u64,
 }
 

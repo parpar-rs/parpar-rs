@@ -16,6 +16,7 @@ use std::arch::x86_64::*;
 
 // ---------- AVX2 variant (method 15): 32-byte blocks, 16 words ----------
 
+/// AVX2 two-way interleaved shuffle kernel.
 pub struct Shuffle2xAvx2;
 const BLK2: usize = 32;
 
@@ -257,6 +258,7 @@ impl GfKernel for Shuffle2xAvx2 {
 
 // ---------- AVX512 variant (method 16): 64-byte blocks, 32 words ----------
 
+/// AVX-512 two-way interleaved shuffle kernel.
 pub struct Shuffle2xAvx512;
 const BLK2W: usize = 64;
 

@@ -41,22 +41,29 @@ fn write_all_at(f: &File, mut buf: &[u8], mut pos: u64) -> std::io::Result<()> {
     Ok(())
 }
 
+/// writev cap: the 2GB-4KB page limit, matching the JS constant.
 pub const MAX_WRITE_SIZE: u64 = 0x7ffff000; // writev 2GB-4KB page limit
 
+/// JS-error-channel result: writer errors are plain strings, matching JS thrown strings.
 pub type JsResult<T> = Result<T, String>;
 
 /// `lib/par2outfile.js` PAR2OutFile.
 pub struct Par2OutFile {
+    /// Volume file name.
     pub name: String,
+    /// Number of recovery slices in this volume.
     pub recovery_slices: i64,
     /// relative index used for processing
     pub recovery_index: i64,
+    /// Packets to write, in order.
     pub packets: Vec<GenPacket>,
+    /// Total volume size in bytes (preallocation target).
     pub total_size: u64,
     fd: Option<File>,
 }
 
 impl Par2OutFile {
+    /// Layout-only constructor; opening happens separately.
     pub fn new(
         name: String,
         recovery_slices: i64,
@@ -213,21 +220,30 @@ impl Par2OutFile {
 pub enum WriteJob {
     /// write-combined packets via pwritev
     Writev {
+        /// File handle cloned for the worker thread.
         fd: File,
+        /// Write position in the file.
         pos: u64,
+        /// Packet buffers to write.
         bufs: Vec<Vec<u8>>,
+        /// File name for error messages.
         name: String,
     },
     /// sequential pwrite per chunk split at MAX_WRITE_SIZE
     Writes {
+        /// File handle cloned for the worker thread.
         fd: File,
+        /// Write position in the file.
         pos: u64,
+        /// Packet buffers to write.
         bufs: Vec<Vec<u8>>,
+        /// File name for error messages.
         name: String,
     },
 }
 
 impl WriteJob {
+    /// Perform the write on the current thread.
     pub fn run(self) -> JsResult<()> {
         match self {
             WriteJob::Writev {
@@ -287,6 +303,7 @@ impl Default for WriteQueue {
 }
 
 impl WriteQueue {
+    /// Create an empty pool.
     pub fn new() -> Self {
         let (tx, rx) = std::sync::mpsc::sync_channel::<WriteJob>(4);
         let shared = std::sync::Arc::new(WriteShared {

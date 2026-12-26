@@ -2,7 +2,7 @@
 //! gf16/gfmat_inv.cpp (Galois16RecMatrix).
 //!
 //! The system to solve: each recovery equation `r` states
-//!     sum_i coeff(i, exp_r) * srcdata[i] = recdata[r]
+//!     `sum_i coeff(i, exp_r) * srcdata[i] = recdata[r]`
 //! over all source blocks `i` (valid and missing). With `num_rec` missing
 //! source blocks and `num_rec` recovery equations, the missing blocks are
 //! recovered by inverting the square formed by the missing-input columns.

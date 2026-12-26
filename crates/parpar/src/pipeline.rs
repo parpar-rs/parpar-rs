@@ -22,6 +22,7 @@ use crate::readers::{file_chunk_reader, BufferPool, FileSeqReader, LaneMode};
 use crate::throttle::ThrottleQueue;
 use parpar_backend::SliceBuf;
 
+/// JS-error-channel result: pipeline errors are plain strings, matching JS thrown strings.
 pub type JsResult<T> = Result<T, String>;
 
 const RECOVERY_HEADER_SIZE: u64 = 68;
@@ -64,13 +65,17 @@ pub enum Progress {
 /// Generation driver - JS `this.passNum`/`passChunkNum`/`sliceOffset`/
 /// `chunkOffset`/`_slicesPerPass`/`_chunker`/`_buf`.
 pub struct GenDriver<'a, C: GfCtx> {
+    /// The solver/layout this driver executes.
     pub gen: &'a mut Par2Gen<C>,
+    /// Current pass index (JS passNum).
     pub pass_num: u32,
+    /// Current chunk subpass index (JS passChunkNum).
     pub pass_chunk_num: u32,
     /// recovery slices already generated across passes
     pub slice_offset: u64,
     /// byte offset of the current chunk pass within the slice
     pub chunk_offset: u64,
+    /// Slices processed per pass.
     pub slices_per_pass: u64,
     /// `_chunker` - active PAR2Chunked while chunk_size < slice_size
     pub chunker: Option<RecoveryGen<C>>,
@@ -82,6 +87,7 @@ pub struct GenDriver<'a, C: GfCtx> {
     pub out_files: Vec<Par2OutFile>,
     /// `this.seqReadThrottle` / `this.chunkReadThrottle`
     pub seq_read_throttle: Option<ThrottleQueue>,
+    /// Chunked-read throttle queue; None = unthrottled.
     pub chunk_read_throttle: Option<ThrottleQueue>,
     /// JS `par2.recHashPtr` - cycles through chunked recovery headers
     pub rec_hash_ptr: usize,

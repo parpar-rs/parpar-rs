@@ -32,6 +32,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+/// Shared event mailboxes for native processors (one deque per proc_id).
 pub type EventQueues = Arc<Mutex<HashMap<usize, VecDeque<ProcEvent>>>>;
 
 struct StagedInput {
@@ -1945,6 +1946,7 @@ impl Worker {
     }
 }
 
+/// Native GF processor: worker thread plus pack threads behind the GfProc contract.
 pub struct NativeGfProc {
     proc_id: usize,
     queues: EventQueues,
@@ -1979,6 +1981,7 @@ pub struct NativeGfProc {
 }
 
 impl NativeGfProc {
+    /// Create a processor covering slices of `slice_size` with the given CPU allocation and staging areas.
     pub fn new(
         proc_id: usize,
         queues: EventQueues,

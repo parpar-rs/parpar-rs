@@ -13,8 +13,11 @@ pub type EventQueues = Arc<Mutex<HashMap<usize, VecDeque<ProcEvent>>>>;
 /// `PAR2ProcBackendAddResult` - whether a backend can take another input.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CanAdd {
+    /// Backend accepts the input.
     Ok,
+    /// Backend accepts the input but is already saturated.
     OkBusy,
+    /// Backend staging is full; retry after progress.
     Full,
 }
 
@@ -22,22 +25,29 @@ pub enum CanAdd {
 /// Handles only `[0, current_slice_size)` of the data handed to it - the
 /// composite slices the caller's buffer to the backend's range.
 pub trait RangeBackend: Send {
+    /// Install the allocated slice size.
     fn set_slice_size(&mut self, size: usize);
     /// Reduce the active slice size (<= allocated).
     fn set_current_slice_size(&mut self, size: usize) -> Result<()>;
+    /// Select the recovery output exponents; None means all-default (creation mode).
     fn set_recovery_slices(&mut self, exps: Option<&[u16]>, count: usize) -> Result<()>;
 
+    /// Whether the backend can take another input right now.
     fn can_add(&mut self) -> CanAdd;
     /// Stage one input. `data` is exactly this backend's range of the input
     /// (already offset by the composite). `input_num` is the global slice
     /// index; `flush` requests dispatch of a partial batch.
     fn add_input(&mut self, data: &[u8], input_num: u16, flush: bool) -> Result<()>;
+    /// Signal that no more inputs will arrive for this pass.
     fn end_input(&mut self) -> Result<()>;
     /// Writes `current_slice_size` bytes to `out`; false on checksum failure.
     fn get_output(&mut self, index: usize, out: &mut [u8]) -> Result<bool>;
 
+    /// Whether any input has been added since the last flush.
     fn has_added(&self) -> bool;
+    /// Throw away computed outputs without fetching them.
     fn discard_output(&mut self);
+    /// Tear down the backend, releasing native resources.
     fn deinit(&mut self) -> Result<()>;
     /// `freeProcessingMem` - CPU backends release processing memory;
     /// PAR2ProcOCL's override is empty, hence the default no-op

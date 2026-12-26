@@ -23,15 +23,20 @@ use crate::readers::BufferPool;
 use crate::verify::{FileStatus, SliceState, VerificationResult};
 
 #[derive(Debug)]
+/// Failure modes of repair.
 pub enum RepairError {
+    /// Underlying I/O error.
     Io(std::io::Error),
     /// Not enough recovery data for the missing slices.
     InsufficientRecovery {
+        /// Slices that must be reconstructed.
         needed: u64,
+        /// Recovery slices actually available.
         available: u64,
     },
     /// Recovery matrix failed to invert even after trying spare exponents.
     InversionFailed,
+    /// Compute backend failure message.
     Backend(String),
     /// Repaired file content did not match the expected hash.
     VerifyFailed(String),
@@ -67,20 +72,30 @@ impl From<std::io::Error> for RepairError {
 /// relative to whichever phase was started most recently.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RepairProgress {
+    /// The reconstruction/copy phase started.
     StartProcessing {
+        /// Total input bytes the phase will consume.
         total_bytes: u64,
+        /// True when recovery data will be reconstructed (false = copy-only).
         reconstructing: bool,
     },
+    /// The post-write verification phase started.
     StartVerify {
+        /// Total bytes verification will hash.
         total_bytes: u64,
     },
+    /// Bytes processed since the last event.
     Bytes(u64),
 }
 
 #[derive(Debug, Default)]
+/// Outcome of a completed repair.
 pub struct RepairReport {
+    /// Files successfully rewritten and hash-verified.
     pub files_repaired: Vec<String>,
+    /// Slices reconstructed from recovery data.
     pub blocks_reconstructed: u64,
+    /// Slices copied back from displaced locations.
     pub blocks_copied: u64,
 }
 
@@ -151,6 +166,7 @@ pub fn filter_rename_only(v: &VerificationResult) -> VerificationResult {
     }
 }
 
+/// Repair the recovery set using a prior verification result.
 pub fn repair_set(
     set: &Par2Set,
     verification: &VerificationResult,

@@ -65,6 +65,7 @@ impl Drop for FfiInner {
 }
 
 #[derive(Clone)]
+/// Compute backend delegating to the C++ implementation through the shim.
 pub struct FfiBackend {
     inner: Arc<FfiInner>,
 }
@@ -76,6 +77,7 @@ impl Default for FfiBackend {
 }
 
 impl FfiBackend {
+    /// Create the shim context; Err when the native library is unavailable.
     pub fn new() -> Result<FfiBackend> {
         let ctx = unsafe { sys::pps_ctx_new() };
         if ctx.is_null() {
@@ -372,6 +374,7 @@ impl ComputeBackend for FfiBackend {
 }
 
 #[derive(Debug)]
+/// GF processor owned by the C++ backend.
 pub struct FfiGfProc {
     inner: Arc<FfiInner>,
     raw: *mut sys::pps_gfp,
@@ -634,6 +637,7 @@ impl Drop for FfiGfProc {
 }
 
 #[derive(Debug)]
+/// Per-file input hasher owned by the C++ backend.
 pub struct FfiHasherInput {
     raw: *mut sys::pps_hin,
     block_out: Option<Box<[u8]>>,
@@ -730,6 +734,7 @@ impl Drop for FfiHasherInput {
 }
 
 #[derive(Debug)]
+/// Multi-region output hasher owned by the C++ backend.
 pub struct FfiHasherOutput {
     raw: *mut sys::pps_hout,
     regions: u32,

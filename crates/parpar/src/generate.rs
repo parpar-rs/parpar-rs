@@ -14,6 +14,7 @@ use crate::par2::{
 use crate::sysinfo;
 use parpar_backend::{CpuSpec, OclSpec};
 
+/// JS-error-channel result: solver errors are plain strings, matching JS thrown strings.
 pub type JsResult<T> = Result<T, String>;
 
 /// `friendlySize` from par2gen.js - used in solver error messages.
@@ -295,7 +296,9 @@ pub fn par2_ext(
 /// semantics in `truthy`/`js_math_max`/`js_math_min`).
 #[derive(Debug, Clone)]
 pub struct OclDevOpt {
+    /// OpenCL platform index; -1 = default.
     pub platform: i32,
+    /// OpenCL device index; -1 = default.
     pub device: i32,
     /// None = JS null (unset); resolved during distribution.
     pub ratio: Option<f64>,
@@ -304,8 +307,11 @@ pub struct OclDevOpt {
     /// GFOCL method (name or index), resolved for the backend spec when
     /// JS-truthy.
     pub method: Option<MethodRef>,
+    /// Inputs per multiply batch; NaN-as-unspecified propagates per JS semantics.
     pub input_batchsize: i32,
+    /// Target kernel iterations per launch.
     pub target_iters: i32,
+    /// Inputs grouped per multiply batch.
     pub target_grouping: i32,
     /// JS `minChunkSize` - NaN when unspecified (see struct docs).
     pub min_chunk_size: f64,
@@ -313,7 +319,9 @@ pub struct OclDevOpt {
     // NaN (undefined ratio) or negative values; conversion to the integer
     // backend spec happens at the boundary (`as u64` - NaN/negative become 0,
     // which is where Rust deliberately diverges from the JS crash)
+    /// Byte offset within each slice assigned to this device (solver output).
     pub slice_offset: f64,
+    /// Bytes of slice data assigned to this device (solver output).
     pub slice_size: f64,
     /// `cksum_method = gfInfo.id` - resolved GF method index.
     pub cksum_method: i32,
@@ -342,11 +350,14 @@ impl Default for OclDevOpt {
 /// `{log:2}`) or the string 'none'.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CritScheme {
+    /// Spec expression evaluating to the redundancy target.
     Spec(SpecExpr),
+    /// Critical redundancy disabled.
     None,
 }
 
 impl CritScheme {
+    /// Convert the CLI layer's representation into the solver's.
     pub fn from_cli(v: &CriticalRedundancy) -> CritScheme {
         match v {
             CriticalRedundancy::Named(s) if s == "none" => CritScheme::None,
@@ -370,60 +381,108 @@ impl CritScheme {
 /// Resolved values that JS writes back into `o` are `*_out` fields.
 #[derive(Debug, Clone)]
 pub struct GenOpts {
-    pub output_base: String,                     // ''
-    pub min_slice_size: Option<SpecTerm>,        // null
-    pub max_slice_size: Option<SpecTerm>,        // null
-    pub slice_size_multiple: Option<f64>,        // 4; None = JS false (unparseable)
-    pub recovery_slices: SpecExpr,               // {slices:0}
-    pub min_recovery_slices: Option<SpecExpr>,   // null
-    pub max_recovery_slices: Option<SpecExpr>,   // {slices:65536}
-    pub recovery_offset: i32,                    // 0
+    /// Output volume base path/name.
+    pub output_base: String, // ''
+    /// `--min-slice-size` spec term; None = JS null.
+    pub min_slice_size: Option<SpecTerm>, // null
+    /// `--max-slice-size` spec term; None = JS null.
+    pub max_slice_size: Option<SpecTerm>, // null
+    /// Required slice-size multiple; None = JS false (unparseable input).
+    pub slice_size_multiple: Option<f64>, // 4; None = JS false (unparseable)
+    /// Requested recovery slice count expression.
+    pub recovery_slices: SpecExpr, // {slices:0}
+    /// Minimum recovery slices expression; None = JS null.
+    pub min_recovery_slices: Option<SpecExpr>, // null
+    /// Maximum recovery slices expression.
+    pub max_recovery_slices: Option<SpecExpr>, // {slices:65536}
+    /// First recovery exponent.
+    pub recovery_offset: i32, // 0
+    /// Explicit recovery exponent list; None = sequential from `recovery_offset`.
     pub recovery_exponents: Option<Vec<String>>, // null
     /// Validated/converted exponents (`exp|0` results).
     pub recovery_exponents_int: Option<Vec<i32>>,
-    pub memory_limit: Option<f64>,       // null=>auto, 0=none
-    pub min_chunk_size: f64,             // 128*1024
+    /// Process memory limit in bytes; None = auto, Some(0) = unlimited.
+    pub memory_limit: Option<f64>, // null=>auto, 0=none
+    /// Minimum read chunk size in bytes.
+    pub min_chunk_size: f64, // 128*1024
+    /// Inputs grouped per processing batch; None = default.
     pub process_batch_size: Option<f64>, // null
-    pub hash_batch_size: f64,            // 8
-    pub rec_data_size: Option<f64>,      // null
+    /// Hash batching size.
+    pub hash_batch_size: f64, // 8
+    /// Recovery-buffer pool size; None = default.
+    pub rec_data_size: Option<f64>, // null
+    /// Comment strings embedded as packets.
     pub comments: Vec<String>,
+    /// Creator string embedded in the creator packet.
     pub creator: String,
+    /// Unicode naming toggle; None = auto.
     pub unicode: Option<bool>, // null=auto
+    /// Overwrite existing output volumes.
     pub output_overwrite: bool,
+    /// fsync output volumes before close.
     pub output_sync: bool,
-    pub output_index: bool,                                      // true
-    pub output_size_scheme: String,                              // 'pow2'
-    pub output_first_file_slices: Option<SpecExpr>,              // null
+    /// Write volume index packets.
+    pub output_index: bool, // true
+    /// Volume sizing scheme ('pow2' etc.).
+    pub output_size_scheme: String, // 'pow2'
+    /// First-file slice count expression; None = JS null.
+    pub output_first_file_slices: Option<SpecExpr>, // null
+    /// Rounding mode for the first-file slice count.
     pub output_first_file_slices_rounding: Option<SpecRounding>, // 'round'
-    pub output_file_max_slices: SpecExpr,                        // {slices:65535}
-    pub output_file_max_slices_rounding: Option<SpecRounding>,   // 'round'
-    pub output_file_count: f64,                                  // 0
+    /// Per-file maximum slice count expression.
+    pub output_file_max_slices: SpecExpr, // {slices:65535}
+    /// Rounding mode for the per-file maximum.
+    pub output_file_max_slices_rounding: Option<SpecRounding>, // 'round'
+    /// Volume count limit; 0 = unlimited.
+    pub output_file_count: f64, // 0
+    /// Critical redundancy scheme.
     pub critical_redundancy_scheme: CritScheme,
-    pub min_critical_redundancy: f64,              // 1
-    pub max_critical_redundancy: f64,              // 0
-    pub output_alt_naming_scheme: bool,            // true
-    pub display_name_format: String,               // 'common'
-    pub display_name_base: String,                 // '.'
-    pub seq_read_size: f64,                        // 4MB
-    pub chunk_read_threads: f64,                   // 2
-    pub seq_read_throttle: Option<ThrottleSpec>,   // null
+    /// Minimum number of critical packet copies.
+    pub min_critical_redundancy: f64, // 1
+    /// Maximum number of critical packet copies; 0 = unlimited.
+    pub max_critical_redundancy: f64, // 0
+    /// Use the alternative volume naming scheme.
+    pub output_alt_naming_scheme: bool, // true
+    /// Unicode display-name format selection.
+    pub display_name_format: String, // 'common'
+    /// Base path for unicode display names.
+    pub display_name_base: String, // '.'
+    /// Sequential-reader read size in bytes.
+    pub seq_read_size: f64, // 4MB
+    /// Chunked-reader thread count.
+    pub chunk_read_threads: f64, // 2
+    /// Sequential-read throttle spec; None = unthrottled.
+    pub seq_read_throttle: Option<ThrottleSpec>, // null
+    /// Chunked-read throttle spec; None = unthrottled.
     pub chunk_read_throttle: Option<ThrottleSpec>, // null
-    pub read_buffers: f64,                         // 8
-    pub read_hash_queue: f64,                      // 5
+    /// Read buffer count.
+    pub read_buffers: f64, // 8
+    /// Read-ahead hash queue depth.
+    pub read_hash_queue: f64, // 5
     /// Internal profile policy: serialize first-pass reads across files for
     /// rotational storage instead of interleaving several open files.
     pub sequential_input: bool,
-    pub num_threads: Option<i32>,     // null
+    /// Compute thread count override; None = auto.
+    pub num_threads: Option<i32>, // null
+    /// GF kernel selection; None = auto.
     pub gf_method: Option<MethodRef>, // null => auto
-    pub loop_tile_size: f64,          // 0
+    /// Loop tiling size override; 0 = kernel default.
+    pub loop_tile_size: f64, // 0
+    /// Per-device OpenCL allocations.
     pub opencl_devices: Vec<OclDevOpt>,
+    /// CPU-specific minimum chunk size.
     pub cpu_min_chunk_size: f64, // 65536
     // values the JS solver writes back into `o`
-    pub slice_size: f64,                           // o.sliceSize
-    pub recovery_slices_res: f64,                  // o.recoverySlices
+    /// Resolved slice size in bytes.
+    pub slice_size: f64, // o.sliceSize
+    /// Resolved recovery slice count.
+    pub recovery_slices_res: f64, // o.recoverySlices
+    /// Resolved first-file slice count; None when the expression had no value.
     pub output_first_file_slices_res: Option<f64>, // o.outputFirstFileSlices
-    pub output_file_max_slices_res: f64,           // o.outputFileMaxSlices
-    pub output_file_count_res: i32,                // o.outputFileCount |0
+    /// Resolved per-file maximum slice count.
+    pub output_file_max_slices_res: f64, // o.outputFileMaxSlices
+    /// Resolved volume count limit.
+    pub output_file_count_res: i32, // o.outputFileCount |0
 }
 
 impl Default for GenOpts {
@@ -509,12 +568,19 @@ fn apply_rounding(rounding: Option<SpecRounding>, v: f64) -> f64 {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// PAR2 packet type tag.
 pub enum PacketType {
+    /// File description packet.
     FileDesc,
+    /// File checksum (IFSC) packet.
     FileChk,
+    /// Comment packet.
     Comment,
+    /// Main packet.
     Main,
+    /// Creator packet.
     Creator,
+    /// Recovery slice packet.
     Recovery,
 }
 
@@ -522,7 +588,9 @@ pub enum PacketType {
 /// writer phase fills them (JS `data` = Buffer[] | null).
 #[derive(Debug, Clone)]
 pub struct GenPacket {
+    /// Packet type tag.
     pub pkt_type: PacketType,
+    /// Packet body size in bytes.
     pub size: u64,
     /// Recovery exponent or file index; -1 for main/creator (JS null).
     pub index: i64,
@@ -551,10 +619,15 @@ impl GenPacket {
 /// `PAR2OutFile` - layout only (fd machinery is a later phase).
 #[derive(Debug, Clone)]
 pub struct RecoveryFile {
+    /// Output volume file name.
     pub name: String,
+    /// Number of recovery slices this volume carries.
     pub recovery_slices: i64,
+    /// Index of the first recovery slice in this volume.
     pub recovery_index: i64,
+    /// Packets written to this volume, in order.
     pub packets: Vec<GenPacket>,
+    /// Total volume size in bytes.
     pub total_size: u64,
 }
 
@@ -562,15 +635,20 @@ pub struct RecoveryFile {
 /// `{platform_id, id, memory_global}`.
 #[derive(Debug, Clone)]
 pub struct OclDevInfo {
+    /// Platform index of the device.
     pub platform_id: i32,
+    /// Device index within its platform.
     pub id: i32,
+    /// Global memory size in bytes.
     pub memory_global: u64,
 }
 
 /// `Par2.gf_info` + `Par2.opencl_device_info` - backend lookups the solver
 /// needs, abstracted for testing.
 pub trait SolverInfo {
+    /// Static info for a GF16 method id.
     fn gf_info(&mut self, method: i32) -> JsResult<parpar_backend::MethodInfo>;
+    /// Resolved device info; None when the platform/device pair is invalid.
     fn ocl_device_info(&mut self, platform: i32, device: i32) -> Option<OclDevInfo>;
 }
 
@@ -603,15 +681,20 @@ impl<B: parpar_backend::ComputeBackend> SolverInfo for crate::par2::SharedBacken
 /// (uint64_t)-1 sentinel, which JS treats as truthy => constrained.
 #[derive(Debug, Clone)]
 pub struct SysEnv {
+    /// Total system memory in bytes.
     pub total_mem: u64,
+    /// Free system memory in bytes.
     pub free_mem: u64,
+    /// Raw constrainedMemory() value; the (uint64_t)-1 sentinel means constrained, per JS truthiness.
     pub constrained_mem: u64,
+    /// Whether the process is 64-bit.
     pub is_64b: bool,
     /// `buffer.kMaxLength` - MAX_BUFFER_SIZE subtracts 1024+68.
     pub k_max_length: u64,
 }
 
 impl SysEnv {
+    /// Largest single buffer the runtime can allocate (kMaxLength minus header slack).
     pub fn max_buffer_size(&self) -> u64 {
         self.k_max_length.saturating_sub(1024 + 68)
     }
@@ -635,22 +718,32 @@ impl SysEnv {
 /// The solver + layout result. `gen.par2.files` is the sorted file list
 /// (JS `this.files = par.getFiles()`).
 pub struct Par2Gen<C: GfCtx> {
+    /// Solver input options.
     pub opts: GenOpts,
+    /// Backend context and file list.
     pub par2: Par2<C>,
+    /// Total input size in bytes.
     pub total_size: f64,
+    /// Total input slice count.
     pub input_slices: f64,
+    /// Output volume layout.
     pub recovery_files: Vec<RecoveryFile>,
+    /// Critical packets (file description/checksum) replicated into every volume.
     pub crit_packets: Vec<GenPacket>,
+    /// The creator packet.
     pub creator_pkt: GenPacket,
+    /// Number of passes needed to fit memory constraints.
     pub passes: f64,
     /// `chunks` - advisory chunk passes.
     pub chunks: f64,
+    /// Slices processed per pass.
     pub slices_per_pass: f64,
     /// `_chunkSize`.
     pub chunk_size: f64,
     /// `_sliceNums` - JS `Array(recoverySlices)` with per-packet exponents
     /// filled in order; `None` = JS undefined hole.
     pub slice_nums: Vec<Option<i64>>,
+    /// Read size per pass in bytes.
     pub read_size: f64,
     /// `procInStagingBufferCount`.
     pub proc_in_staging_buffer_count: f64,

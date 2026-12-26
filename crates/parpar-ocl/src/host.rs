@@ -18,24 +18,40 @@ const GF16_POLY: u32 = 0x1100B;
 /// GF16 methods usable with the embedded sources (Galois16OCLMethods order).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OclMethod {
+    /// Resolve to the implementation default.
     Auto = 0,
+    /// Lookup-table kernel.
     Lookup = 1,
+    /// Lookup-table kernel at half width.
     LookupHalf = 2,
+    /// Lookup-table kernel without LUT caching.
     LookupNoCache = 3,
+    /// Half-width lookup kernel without LUT caching.
     LookupHalfNoCache = 4,
+    /// Lookup kernel with two-element grouping.
     LookupGrp2 = 5,
+    /// Two-element grouping lookup kernel without LUT caching.
     LookupGrp2NoCache = 6,
+    /// Shuffle kernel.
     Shuffle = 7,
+    /// Log/exp-table kernel.
     Log = 8,
+    /// Log/exp-table kernel, small tables.
     LogSmall = 9,
+    /// Log/exp-table kernel, small tables variant 2.
     LogSmall2 = 10,
+    /// Log/exp-table kernel, tiny tables.
     LogTiny = 11,
+    /// Small-table log kernel using local memory.
     LogSmallLmem = 12,
+    /// Tiny-table log kernel using local memory.
     LogTinyLmem = 13,
+    /// Two-at-a-time multiply kernel.
     By2 = 14,
 }
 
 impl OclMethod {
+    /// Convert a raw method id; None outside the known range.
     pub fn from_i32(v: i32) -> Option<OclMethod> {
         use OclMethod::*;
         Some(match v {
@@ -279,6 +295,7 @@ fn cksum_copy_check(dst: &mut [u8], src: &[u8], len: usize, ck_size: usize) -> b
 
 // ------------------------------------------------------------------------
 
+/// One OpenCL device allocation of the composite compute backend.
 pub struct OclBackend {
     #[allow(dead_code)]
     platform: ClPlatformId,
@@ -986,10 +1003,11 @@ impl OclBackend {
         freed
     }
 
-    /// Whether the selected device supports the backend's methods.
+    /// OpenCL device name.
     pub fn device_name(&self) -> &str {
         &self.dev_name
     }
+    /// Name of the selected kernel method.
     pub fn method_name(&self) -> &'static str {
         self.setup_method.name()
     }

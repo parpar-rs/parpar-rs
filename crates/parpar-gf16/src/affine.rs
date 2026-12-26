@@ -120,6 +120,7 @@ macro_rules! affine1x {
      $load:ident, $store:ident, $xor:ident, $aff:ident, $set1q:ident, $acc3:expr, $fuse:expr, $feat:literal) => {
         mod $modn {
             use super::*;
+            /// Affine kernel instantiation for this feature level.
             pub struct $name;
             const BLK: usize = $blk;
             const PLANE: usize = $plane;
@@ -535,6 +536,7 @@ macro_rules! affine2x {
      $mknorm:expr, $mkswap:expr, $feat:literal) => {
         mod $modn {
             use super::*;
+            /// Two-way affine kernel instantiation for this feature level.
             pub struct $name;
             const BLK: usize = $blk;
 

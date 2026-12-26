@@ -7,15 +7,25 @@ use crate::gf;
 
 /// Method ids (subset of the C++ GF16_METHODS enum) the native proc knows.
 pub mod method {
+    /// Method id: automatic selection.
     pub const AUTO: i32 = 0;
+    /// Method id: portable lookup-table kernel.
     pub const LOOKUP: i32 = 1;
+    /// Method id: SSSE3 shuffle kernel.
     pub const SHUFFLE_SSE: i32 = 10;
+    /// Method id: SSE2 XOR kernel.
     pub const XOR_SSE: i32 = 17;
+    /// Method id: JIT-compiled SSE2 XOR kernel.
     pub const XORJIT_SSE: i32 = 18;
+    /// Method id: AVX2 shuffle kernel.
     pub const SHUFFLE_AVX2: i32 = 12;
+    /// Method id: JIT-compiled AVX2 XOR kernel.
     pub const XORJIT_AVX2: i32 = 19;
+    /// Method id: JIT-compiled AVX-512 XOR kernel.
     pub const XORJIT_AVX512: i32 = 20;
+    /// Method id: AVX-512 affine kernel.
     pub const AFFINE_AVX512: i32 = 23;
+    /// Method id: AVX-512 two-way affine kernel.
     pub const AFFINE2X_AVX512: i32 = 26;
 }
 
@@ -64,8 +74,11 @@ pub(crate) fn x86_slow_pshufb() -> bool {
     slow
 }
 
+/// One GF(2^16) multiply kernel implementation.
 pub trait GfKernel: Send + Sync {
+    /// Method identifier (GfMethod discriminant).
     fn id(&self) -> i32;
+    /// Human-readable kernel name.
     fn name(&self) -> &'static str;
     /// Packed block size in bytes (covers block_len/2 u16 words).
     fn block_len(&self) -> usize;
@@ -321,6 +334,7 @@ pub fn auto_id() -> i32 {
     pick(0).id()
 }
 
+/// Instantiate a kernel by method id; 0 auto-selects for the current CPU.
 pub fn pick(method_id: i32) -> Box<dyn GfKernel> {
     // tests override auto-selection for machine-independent layout tuning:
     // pass planning reads grouping/chunk sizing off the auto kernel, so

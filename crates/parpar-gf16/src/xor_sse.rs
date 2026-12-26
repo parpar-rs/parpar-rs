@@ -11,6 +11,7 @@ use crate::gf::gf16_mul2;
 use crate::kernel::GfKernel;
 use std::arch::x86_64::*;
 
+/// SSE2 XOR kernel.
 pub struct XorSse;
 
 const BLK: usize = 256; // 128 words per block

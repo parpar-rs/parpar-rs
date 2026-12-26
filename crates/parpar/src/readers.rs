@@ -18,6 +18,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use crate::fileinfo::FileInfo;
 use crate::throttle::ThrottleQueue;
 
+/// JS-error-channel result: reader errors are plain strings, matching JS thrown strings.
 pub type JsResult<T> = Result<T, String>;
 
 /// `lib/bufferpool.js` - stack of buffers with a cap; `get` blocks (JS
@@ -41,6 +42,7 @@ struct PoolState {
 }
 
 impl BufferPool {
+    /// Create a pool pre-filled with `bufs`; `length` is the per-buffer byte length and `max_bufs` the pool cap.
     pub fn new(bufs: Vec<Vec<u8>>, length: usize, max_bufs: usize) -> Self {
         let pool_size = bufs.len();
         BufferPool {
@@ -594,6 +596,7 @@ impl IoGate {
         }
     }
 
+    /// Take a permit, blocking until fewer than max permits are in use.
     pub fn acquire(&self) -> IoGatePermit<'_> {
         let mut in_use = self.state.lock().unwrap();
         while *in_use >= self.max {
@@ -604,6 +607,7 @@ impl IoGate {
     }
 }
 
+/// RAII permit; dropping releases one unit of gate capacity.
 pub struct IoGatePermit<'a> {
     gate: &'a IoGate,
 }
@@ -620,11 +624,17 @@ impl Drop for IoGatePermit<'_> {
 /// PARPAR_PERF pipeline stage timing: each counter accumulates nanoseconds
 /// spent in the named state, printed at the end of a read pass.
 pub static PERF_PRODUCER_PREAD: A64 = A64::new(0);
+/// Nanoseconds the producer spent sending buffers downstream.
 pub static PERF_PRODUCER_SEND: A64 = A64::new(0);
+/// Nanoseconds the producer spent waiting for pool buffers.
 pub static PERF_PRODUCER_WAIT: A64 = A64::new(0);
+/// Nanoseconds lane workers spent in hash updates.
 pub static PERF_LANE_UPDATE: A64 = A64::new(0);
+/// Nanoseconds lane workers starved waiting for input.
 pub static PERF_LANE_STARVE: A64 = A64::new(0);
+/// Nanoseconds lane workers spent sending results.
 pub static PERF_LANE_SEND: A64 = A64::new(0);
+/// Nanoseconds the reorder stage spent blocked.
 pub static PERF_REORDER_BLOCK: A64 = A64::new(0);
 
 /// Lane-split producer mode.

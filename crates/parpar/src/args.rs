@@ -22,6 +22,7 @@ fn str_spec() -> OptSpec {
     OptSpec::default()
 }
 
+/// Build the option-specification table driving the argument parser (mirrors the opts definition in bin/parpar.js).
 pub fn opts_table() -> HashMap<&'static str, OptSpec> {
     use OptType::*;
     let mut o: HashMap<&'static str, OptSpec> = HashMap::new();
@@ -506,7 +507,9 @@ pub fn opts_table() -> HashMap<&'static str, OptSpec> {
 /// (numbers use the `'index N' in table` existence check).
 #[derive(Debug, Clone, PartialEq)]
 pub enum MethodRef {
+    /// Method selected by name.
     Name(String),
+    /// Numeric index into the method table (JS `'index N' in table` check).
     Index(f64),
 }
 
@@ -516,20 +519,32 @@ pub enum SpecUnit {
     /// JS 'slices' - raw slice count as a value term (distinct from
     /// 'count', which calcNumInputSlices negates into a count request).
     Slices,
+    /// Plain count unit.
     Count,
+    /// Byte-size unit.
     Bytes,
+    /// Ratio of input size.
     Ratio,
+    /// Count derived from the largest input files.
     LargestFiles,
+    /// Count derived from the smallest input files.
     SmallestFiles,
+    /// Power-of-two sizing unit.
     Power,
+    /// Logarithmic sizing unit.
     Log,
+    /// Inverse-logarithmic sizing unit.
     ILog,
 }
 
 #[derive(Debug, Clone, PartialEq)]
+/// One term of a spec expression: unit plus numeric payload.
 pub struct SpecTerm {
+    /// Unit the value is expressed in.
     pub unit: SpecUnit,
+    /// Numeric value as written.
     pub value: f64,
+    /// Scale factor applied by later evaluation.
     pub scale: f64,
 }
 
@@ -538,8 +553,11 @@ pub struct SpecTerm {
 pub type SpecExpr = Vec<SpecTerm>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Rounding mode for slices-per-file expressions.
 pub enum SpecRounding {
+    /// Round down.
     Floor,
+    /// Round up.
     Ceil,
 }
 
@@ -555,7 +573,9 @@ fn is_rec_arg(arg: &str) -> bool {
 /// `--auto-slice-size` sets `max-input-slices` to the number 32768).
 #[derive(Debug, Clone, Copy)]
 pub enum SpecInput<'a> {
+    /// Numeric input (already a JS number).
     Num(f64),
+    /// String input, parsed by the spec-expression grammar.
     Str(&'a str),
 }
 
@@ -802,8 +822,11 @@ pub fn parse_cli_spec(
 /// `ppo.openclDevices` entry (openclMap result).
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct OclDeviceSpec {
+    /// Fraction of total work this device should receive.
     pub ratio: Option<f64>,
+    /// OpenCL platform index, when written in `platform:device` form.
     pub platform: Option<i32>,
+    /// OpenCL device index, when written in `platform:device` form.
     pub device: Option<i32>,
     /// The raw `device` value verbatim. For `platform:device` form the ids
     /// above are already set; otherwise it holds the device name for a
@@ -816,11 +839,17 @@ pub struct OclDeviceSpec {
     /// lacking their own device, so an inherited name must NOT be
     /// re-resolved (or newly marked) per entry.
     pub device_inherited: bool,
+    /// Per-device memory limit override.
     pub memory_limit: Option<f64>,
+    /// OpenCL kernel method name override.
     pub method: Option<String>,
+    /// Inputs per multiply batch override.
     pub input_batchsize: Option<i32>,
+    /// Target kernel iterations per launch override.
     pub target_iters: Option<i32>,
+    /// Inputs grouped per multiply batch override.
     pub target_grouping: Option<i32>,
+    /// Minimum chunk size override.
     pub min_chunk_size: Option<f64>,
 }
 
@@ -846,13 +875,18 @@ impl OclDeviceSpec {
 /// Backend-neutral platform entry for device-name resolution.
 #[derive(Debug, Clone)]
 pub struct OclPlatformInfo {
+    /// Platform index.
     pub id: i32,
+    /// Devices enumerated on this platform.
     pub devices: Vec<OclDeviceInfo>,
 }
 
 #[derive(Debug, Clone)]
+/// Backend-neutral device entry for device-name resolution.
 pub struct OclDeviceInfo {
+    /// Device index within its platform.
     pub id: i32,
+    /// Device name.
     pub name: String,
 }
 
@@ -1030,45 +1064,80 @@ pub fn parse_opencl_list_entry(spec: &str) -> Result<HashMap<String, ArgVal>, St
 /// Rust fields).
 #[derive(Debug, Default)]
 pub struct ParParOpts {
+    /// Output volume base path/name (`-o`).
     pub output_base: String,
+    /// Creator string embedded in recovery packets.
     pub creator: String,
+    /// Unit suffix for `--recovery-slices`; fixed to 'slices' - retained for parity with the JS options object.
     pub recovery_slices_unit: String,
     // mapped opts (map: keys); Option = "key present"
+    /// `--recovery-offset`: first recovery exponent.
     pub recovery_offset: Option<i32>,
+    /// `--recovery-exponents`: explicit exponent list.
     pub recovery_exponents: Option<Vec<String>>,
+    /// `--comment` entries embedded as packets.
     pub comments: Option<Vec<String>>,
+    /// `--packet-redundancy` verbatim or parsed.
     pub critical_redundancy_scheme: Option<CriticalRedundancy>,
+    /// `--min-packet-redundancy`: minimum critical packet copies.
     pub min_critical_redundancy: Option<i32>,
+    /// `--max-packet-redundancy`: maximum critical packet copies.
     pub max_critical_redundancy: Option<i32>,
+    /// `--filepath-format`: how input file paths are formatted in packets.
     pub display_name_format: Option<String>,
+    /// `--filepath-base`: base path when filepath-format=path.
     pub display_name_base: Option<String>,
+    /// `--unicode` toggle.
     pub unicode: Option<bool>,
+    /// `--overwrite`: overwrite existing output volumes.
     pub output_overwrite: Option<bool>,
+    /// `--write-sync`: write output volumes synchronously.
     pub output_sync: Option<bool>,
+    /// Alternative (par2cmdline-style) volume naming; negated by `--std-naming`.
     pub output_alt_naming_scheme: Option<bool>,
+    /// `--slice-dist`: how recovery slices are distributed amongst output files.
     pub output_size_scheme: Option<String>,
+    /// `--recovery-files`: number of recovery output files.
     pub output_file_count: Option<i32>,
+    /// Index-file output toggle; disabled by `--noindex`.
     pub output_index: Option<bool>,
+    /// Process memory limit in bytes.
     pub memory_limit: Option<f64>,
+    /// Compute thread count override.
     pub num_threads: Option<i32>,
+    /// I/O tuning profile (`--io-profile`); None resolves per storage type.
     pub io_profile: Option<IoProfile>,
+    /// Minimum read chunk size in bytes.
     pub min_chunk_size: Option<f64>,
+    /// Sequential-reader read size in bytes.
     pub seq_read_size: Option<f64>,
+    /// Chunked-reader thread count.
     pub chunk_read_threads: Option<i32>,
+    /// Sequential-read throttle spec; outer None = flag absent, inner None = throttle disabled.
     pub seq_read_throttle: Option<Option<ThrottleSpec>>,
+    /// Chunked-read throttle spec; same nesting as the sequential variant.
     pub chunk_read_throttle: Option<Option<ThrottleSpec>>,
+    /// Read buffer count override.
     pub read_buffers: Option<i32>,
+    /// Read-ahead hash queue depth override.
     pub read_hash_queue: Option<i32>,
+    /// Number of inputs grouped per processing batch.
     pub process_batch_size: Option<i32>,
+    /// Hash batching size override.
     pub hash_batch_size: Option<i32>,
+    /// Recovery-data write size override.
     pub rec_data_size: Option<i32>,
+    /// GF kernel method name/index (`--method`).
     pub gf_method: Option<String>,
+    /// Loop tiling size override.
     pub loop_tile_size: Option<f64>,
+    /// CPU-specific minimum chunk size.
     pub cpu_min_chunk_size: Option<f64>,
     // computed
     /// JS can store `false` here (unparseable `--slice-size-multiple`);
     /// `None` represents that (falsy for every consumer).
     pub slice_size_multiple: Option<f64>,
+    /// Per-device OpenCL allocations (`--opencl` entries).
     pub opencl_devices: Option<Vec<OclDeviceSpec>>,
 }
 
@@ -1076,7 +1145,9 @@ pub struct ParParOpts {
 /// anything else is parsed into a spec expression.
 #[derive(Debug, Clone, PartialEq)]
 pub enum CriticalRedundancy {
+    /// Verbatim scheme name ('pow2'/'none').
     Named(String),
+    /// Spec expression evaluating to the redundancy target.
     Expr(SpecExpr),
 }
 
@@ -1086,7 +1157,10 @@ pub enum CriticalRedundancy {
 pub enum EarlyExit {
     /// `--help` / `--help-full` (`full` when help-full was given; if both,
     /// full wins - `argv['help-full'] ? 'full':'short'`).
-    Help { full: bool },
+    Help {
+        /// True when `--help-full` was given.
+        full: bool,
+    },
     /// `--version`
     Version,
     /// `--opencl-list[=filter]` - value is the resolved string ('gpu' when
@@ -1100,36 +1174,62 @@ pub struct CliConfig {
     /// Set when the invocation short-circuits (help/version/opencl-list);
     /// all other fields are then unset/defaults.
     pub early: Option<EarlyExit>,
+    /// Raw parsed argument vector.
     pub argv: ParsedArgs,
+    /// Options object handed to PAR2Gen.
     pub ppo: ParParOpts,
+    /// `--input-slices` spec term.
     pub input_slice_def: Option<SpecTerm>,
+    /// `--min-slice-size` spec term.
     pub min_slice_size: Option<SpecTerm>,
+    /// `--max-slice-size` spec term.
     pub max_slice_size: Option<SpecTerm>,
+    /// `--recovery-slices` spec expression.
     pub recovery_slices: Option<SpecExpr>,
+    /// `--min-recovery-slices` spec expression.
     pub min_recovery_slices: Option<SpecExpr>,
+    /// `--max-recovery-slices` spec expression.
     pub max_recovery_slices: Option<SpecExpr>,
+    /// `--slices-per-file` spec expression.
     pub output_file_max_slices: Option<SpecExpr>,
+    /// Rounding mode for `--slices-per-file`.
     pub output_file_max_slices_rounding: Option<SpecRounding>,
+    /// `--slices-first-file` spec expression.
     pub output_first_file_slices: Option<SpecExpr>,
+    /// Rounding mode for `--slices-first-file`.
     pub output_first_file_slices_rounding: Option<SpecRounding>,
+    /// Positional input files/directories.
     pub input_files: Vec<String>,
     /// input-file list sources: (path, true=LF separated / false=NUL separated)
     pub input_file_lists: Vec<(String, bool)>,
+    /// Encoding of file-list contents ('utf8'/'utf16le' etc.).
     pub input_file_enc: String,
     /// `recurse`: JS accepts bool or an integer depth (default 1 =
     /// "traverse folders explicitly specified" but no deeper).
     pub recurse: Recurse,
+    /// Whether symlinked inputs are skipped.
     pub skip_symlinks: bool,
+    /// Output base path (`-o`).
     pub out: String,
+    /// JSON progress output toggle.
     pub json: bool,
+    /// Suppress progress output.
     pub quiet: bool,
+    /// Progress output mode selection.
     pub progress: String,
+    /// Whether `--help` was given.
     pub help: bool,
+    /// Whether `--help-full` was given.
     pub help_full: bool,
+    /// Whether `--version` was given.
     pub version: bool,
+    /// `--opencl-list` filter value, when given.
     pub opencl_list: Option<String>,
+    /// `--hash-method` selection.
     pub hash_method: Option<String>,
+    /// `--md5-method` selection.
     pub md5_method: Option<String>,
+    /// Character set used for ASCII display names.
     pub ascii_charset: String,
     /// The global `--opencl-*` spec pre-merge. Kept separately because JS
     /// resolves its device name first (the resolved ids are what `--opencl`
@@ -1151,8 +1251,11 @@ pub struct CliConfig {
 /// `false` as none, and a number as a depth limit.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Recurse {
+    /// Do not recurse into directories.
     No,
+    /// Recurse at most this deep.
     Depth(i32),
+    /// Unlimited recursion.
     All,
 }
 
@@ -1173,8 +1276,10 @@ impl Recurse {
     }
 }
 
+/// Crate version string, embedded at compile time.
 pub const PARPAR_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// Creator string written into recovery packets, matching the JS format.
 pub fn creator_string() -> String {
     format!(
         "ParPar v{} {} [https://github.com/parpar-rs/parpar-rs]",

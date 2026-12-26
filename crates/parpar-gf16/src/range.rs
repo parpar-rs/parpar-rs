@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex};
 
+/// CPU byte-range backend wrapping a NativeGfProc for the composite.
 pub struct CpuRangeBackend {
     inner: NativeGfProc,
     queues: EventQueues,

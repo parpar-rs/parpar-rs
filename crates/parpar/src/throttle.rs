@@ -35,6 +35,7 @@ struct State {
     flush_seq: u64,
 }
 
+/// Rate-limiting queue port of the JS throttle: callers borrow time credits before I/O.
 pub struct ThrottleQueue {
     kind: Kind,
     state: Mutex<State>,

@@ -15,44 +15,66 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
+/// Packet magic bytes.
 pub const MAGIC: &[u8; 8] = b"PAR2\0PKT";
+/// Byte size of a packet header.
 pub const PKT_HEADER_SIZE: usize = 64;
+/// Offset of recovery slice data within its packet (64-byte header plus 4-byte exponent).
 pub const RECOVERY_DATA_OFFSET: u64 = 68;
 
+/// Main packet type tag.
 pub const TYPE_MAIN: &[u8; 16] = b"PAR 2.0\0Main\0\0\0\0";
+/// FileDesc packet type tag.
 pub const TYPE_FILEDESC: &[u8; 16] = b"PAR 2.0\0FileDesc";
+/// IFSC packet type tag.
 pub const TYPE_IFSC: &[u8; 16] = b"PAR 2.0\0IFSC\0\0\0\0";
+/// RecvSlic packet type tag.
 pub const TYPE_RECVSLIC: &[u8; 16] = b"PAR 2.0\0RecvSlic";
+/// Creator packet type tag.
 pub const TYPE_CREATOR: &[u8; 16] = b"PAR 2.0\0Creator\0";
+/// UniFileN packet type tag.
 pub const TYPE_UNIFILEN: &[u8; 16] = b"PAR 2.0\0UniFileN";
+/// ASCII comment packet type tag.
 pub const TYPE_COMMASCLI: &[u8; 16] = b"PAR 2.0\0CommASCI";
+/// Unicode comment packet type tag.
 pub const TYPE_COMMUNI: &[u8; 16] = b"PAR 2.0\0CommUni\0";
 
 #[derive(Debug, Clone)]
+/// Parsed 64-byte packet header.
 pub struct PacketHeader {
     /// Offset of the packet start (the magic) within the file.
     pub offset: u64,
     /// Total packet length including the 64-byte header.
     pub length: u64,
+    /// MD5 of the packet body (or packet-linked hash for some types).
     pub hash: [u8; 16],
+    /// Recovery set identifier.
     pub set_id: [u8; 16],
+    /// Raw 16-byte packet type tag.
     pub packet_type: [u8; 16],
 }
 
 impl PacketHeader {
+    /// Absolute file offset of the packet body.
     pub fn body_offset(&self) -> u64 {
         self.offset + PKT_HEADER_SIZE as u64
     }
+    /// Byte length of the packet body (total length minus header).
     pub fn body_len(&self) -> u64 {
         self.length - PKT_HEADER_SIZE as u64
     }
 }
 
 #[derive(Debug, Clone)]
+/// Parsed FileDesc packet body.
 pub struct FileDescEntry {
+    /// File ID: md5(md5_16k || size u64le || ascii name bytes).
     pub id: [u8; 16],
+    /// Whole-file MD5.
     pub md5: [u8; 16],
+    /// MD5 of the first 16 KiB.
     pub md5_16k: [u8; 16],
+    /// File size in bytes.
     pub size: u64,
     /// Raw bytes of the ASCII name field (zero padding stripped). The file
     /// ID is defined over these exact bytes, so they must be preserved
@@ -77,35 +99,47 @@ impl FileDescEntry {
 }
 
 #[derive(Debug, Clone)]
+/// Parsed IFSC packet body.
 pub struct IfscEntry {
+    /// File ID these checksums belong to.
     pub file_id: [u8; 16],
     /// (md5, crc32) per slice, in slice order.
     pub entries: Vec<([u8; 16], u32)>,
 }
 
 #[derive(Debug, Clone)]
+/// Located recovery slice: where its data lives on disk.
 pub struct RecoverySliceInfo {
+    /// Recovery exponent of the slice.
     pub exponent: u16,
     /// Which .par2 file contains this slice.
     pub file: PathBuf,
     /// Offset of the slice data within that file (after the 68-byte header).
     pub data_offset: u64,
+    /// Byte length of the slice data.
     pub data_len: u64,
+    /// Set id of the volume that carried this slice.
     pub set_id: [u8; 16],
 }
 
 #[derive(Debug, Default)]
+/// All packets of one recovery set, indexed for verification/repair.
 pub struct Par2Set {
+    /// Recovery set identifier.
     pub set_id: [u8; 16],
+    /// Slice size in bytes.
     pub slice_size: u64,
     /// File IDs in the recovery set, in main-packet order.
     pub main_file_ids: Vec<[u8; 16]>,
+    /// FileDesc entries by file ID.
     pub files: HashMap<[u8; 16], FileDescEntry>,
+    /// IFSC entries by file ID.
     pub ifsc: HashMap<[u8; 16], IfscEntry>,
     /// Recovery slices sorted by exponent; duplicates (same exponent from
     /// multiple volume files) are kept - repair may need spares if one
     /// volume file is corrupt.
     pub recovery: Vec<RecoverySliceInfo>,
+    /// Creator string, when a creator packet was present.
     pub creator: Option<String>,
     /// UniFileN packets that could not be associated with any FileDesc.
     pub dangling_unicode: usize,
@@ -123,20 +157,30 @@ pub struct Par2Set {
 /// Loading is serial; byte events belong to the most recently started file.
 #[derive(Debug)]
 pub enum LoadProgress {
+    /// A packet file started loading.
     FileStart {
+        /// Path of the file being loaded.
         path: PathBuf,
+        /// Its size in bytes.
         total_bytes: u64,
     },
+    /// Bytes read since the last event.
     Bytes(u64),
+    /// A packet file finished loading.
     FileDone {
+        /// Path of the loaded file.
         path: PathBuf,
+        /// Number of structurally valid packets found.
         packets: usize,
+        /// How many of them are recovery slice packets.
         recovery_packets: usize,
     },
 }
 
 #[derive(Debug)]
+/// Failure modes of packet loading.
 pub enum ParseError {
+    /// Underlying I/O error.
     Io(std::io::Error),
     /// No main packet found in any loaded file - not a usable PAR2 set.
     NoMainPacket,
@@ -164,14 +208,6 @@ fn md5_of(data: &[u8]) -> [u8; 16] {
     h.update(data);
     h.finalize().into()
 }
-
-/// Scan one file for PAR2 packets, returning all structurally valid packet
-/// headers. Scanning is byte-wise tolerant of junk: a magic hit whose
-/// header or body fails validation is skipped by one byte.
-///
-/// `validate_recovery_md5`: when false (the default), recovery-slice packet
-/// MD5s are not verified at scan time - validating them means reading the
-/// full recovery payload, which verify-only operations should not pay for.
 
 /// Sanitize a PAR2-stored filename for local use, following par2cmdline's
 /// TranslateFilenameFromPar2ToLocal on unix: backslashes become forward
@@ -201,6 +237,13 @@ pub fn sanitize_par2_name(name: &str) -> String {
         .join("/")
 }
 
+/// Scan one file for PAR2 packets, returning all structurally valid packet
+/// headers. Scanning is byte-wise tolerant of junk: a magic hit whose
+/// header or body fails validation is skipped by one byte.
+///
+/// `validate_recovery_md5`: when false (the default), recovery-slice packet
+/// MD5s are not verified at scan time - validating them means reading the
+/// full recovery payload, which verify-only operations should not pay for.
 pub fn scan_file(
     path: &Path,
     validate_recovery_md5: bool,

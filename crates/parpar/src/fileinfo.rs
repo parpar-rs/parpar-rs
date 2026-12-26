@@ -38,7 +38,9 @@ pub struct FileInfo {
     pub display_name: Option<String>,
     /// `file._fullPath` - resolved absolute path (displayNameFormat 'common').
     pub full_path: Option<String>,
+    /// File size in bytes.
     pub size: u64,
+    /// MD5 of the first 16 KiB of the file.
     pub md5_16k: [u8; 16],
     /// Present for empty files and files smaller than 16KiB (the whole
     /// file was hashed by the head read).

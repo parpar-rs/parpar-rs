@@ -51,6 +51,7 @@ pub struct LaneProducer {
 }
 
 impl LaneProducer {
+    /// Create a producer for files chunked at `slice_size` (must be a multiple of 64).
     pub fn new(slice_size: u64) -> Self {
         debug_assert!(slice_size % MD5_BLOCKSIZE as u64 == 0);
         LaneProducer {
@@ -427,6 +428,7 @@ pub struct NativeHasherInput {
 }
 
 impl NativeHasherInput {
+    /// Create a hasher for files chunked at `slice_size`; `block_out` receives the 20-byte per-slice records and is handed back by `end`.
     pub fn new(slice_size: u64, block_out: Box<[u8]>) -> Self {
         // slice_size 0 is a caller bug - update()/end() reject it with an
         // error rather than corrupting pos accounting
@@ -599,6 +601,7 @@ struct GroupLane {
     real: usize,
 }
 
+/// MD5Multi equivalent: N independent MD5 streams over equal-length regions, multi-lane SIMD packed where available.
 pub struct NativeHasherOutput {
     groups: Vec<GroupLane>,
     rest: Vec<Md5Ctx>,
@@ -607,6 +610,7 @@ pub struct NativeHasherOutput {
 }
 
 impl NativeHasherOutput {
+    /// Create a hasher for `regions` streams, packed into lane groups.
     pub fn new(regions: u32) -> Self {
         let n = regions as usize;
         let unit = md5mb::max_lanes().min(8);
