@@ -4,8 +4,8 @@
 //! Multiply: vpermb can index any of 64 table bytes, so the 16-bit
 //! product decomposes into THREE disjoint windows (6+6+4) instead of
 //! four nibble tables:
-//!   w = w[5:0] | (w[11:6] << 6) | (w[15:12] << 12)
-//!   c*w = c*w[5:0] ^ c*(w[11:6]<<6) ^ c*(w[15:12]<<12)
+//!   `w = w[5:0] | (w[11:6] << 6) | (w[15:12] << 12)`
+//!   `c*w = c*w[5:0] ^ c*(w[11:6]<<6) ^ c*(w[15:12]<<12)`
 //! Each table is 64 entries; products come out as lo/hi byte planes.
 
 #![cfg(target_arch = "x86_64")]
@@ -15,6 +15,7 @@ use crate::kernel::GfKernel;
 #[cfg(target_arch = "x86_64")]
 use std::arch::x86_64::*;
 
+/// AVX-512 VBMI shuffle kernel.
 pub struct ShuffleVbmi;
 
 const BLK: usize = 128; // packed block: 64 u16 words

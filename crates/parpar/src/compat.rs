@@ -53,6 +53,7 @@ pub fn js_math_max(a: f64, b: f64) -> f64 {
         a.max(b)
     }
 }
+/// Math.min with JS NaN propagation semantics.
 pub fn js_math_min(a: f64, b: f64) -> f64 {
     if a.is_nan() || b.is_nan() {
         f64::NAN
@@ -304,6 +305,7 @@ pub fn fs_io_error(e: &std::io::Error, syscall: &str, path: &str) -> String {
     node_fs_error(-errno, code, desc, syscall, Some(path))
 }
 
+/// Map an errno to its (code, description) pair as Node would print it.
 pub fn errno_info(errno: i32) -> (&'static str, &'static str) {
     match errno {
         1 => ("EPERM", "operation not permitted"),

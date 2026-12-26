@@ -15,6 +15,7 @@ use crate::gf::gf16_mul2;
 use crate::kernel::GfKernel;
 use std::arch::x86_64::*;
 
+/// AVX2 XOR kernel.
 pub struct XorAvx2;
 
 const BLK: usize = 512; // 256 words per block

@@ -748,6 +748,7 @@ pub(crate) type JitFn = unsafe extern "C" fn(*mut u8, *const u8, usize);
 /// here, so callers can use this unconditionally and treat a 0 return for
 /// nonempty input as the fallback signal.
 pub static JIT_ENGAGED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+/// Counter of JIT runs that fell back to the scalar path (diagnostics).
 pub static JIT_FALLBACK: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
 pub(crate) unsafe fn jit_run(dst: &mut [u8], src: &[u8], coeff: u16, add: bool) -> usize {

@@ -87,18 +87,31 @@ pub fn parse_time(s: &str) -> Option<f64> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Value type of a command-line option.
 pub enum OptType {
+    /// Boolean flag.
     Bool,
+    /// Unsigned integer.
     Int,
+    /// Signed integer ('-int').
     NInt, // '-int' - signed integer
+    /// Byte size with unit suffix.
     Size,
+    /// Byte size with unit suffix, zero allowed.
     Size0,
+    /// Time duration with unit suffix.
     Time,
+    /// One of the given keyword strings.
     Enum(&'static [&'static str]),
+    /// Free-form string.
     Str,
+    /// Repeatable string list.
     List,
+    /// Repeatable array entries.
     Array,
+    /// Repeatable key=value map.
     Map,
+    /// Repeatable key=value map whose value may be absent.
     Map2,
 }
 
@@ -116,13 +129,18 @@ impl OptType {
 /// the end (the applyFn pass).
 #[derive(Debug, Clone)]
 pub enum OptFn {
+    /// Negate the parsed boolean.
     Invert,
+    /// Validate the ascii-charset encoding name.
     AsciiCharset,
+    /// Parse a throttle spec; payload names the JS property.
     Throttle(&'static str),
+    /// Pass the value through unchanged.
     Identity,
 }
 
 impl OptFn {
+    /// Run the transform; Err text is the JS-equivalent validation error.
     pub fn apply(&self, _key: &str, v: ArgVal) -> Result<ArgVal, String> {
         match self {
             OptFn::Invert => Ok(ArgVal::Bool(!v.truthy())),
@@ -149,6 +167,7 @@ impl OptFn {
 /// A parsed `--*-read-throttle` spec.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ThrottleSpec {
+    /// Throttle interpretation mode.
     pub mode: ThrottleMode,
     /// `rate` mode only: bytes per interval (JS `size`).
     pub size: f64,
@@ -160,9 +179,13 @@ pub struct ThrottleSpec {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How a throttle spec limits I/O.
 pub enum ThrottleMode {
+    /// Bytes per time interval.
     Rate,
+    /// Requests per time interval.
     ReqRate,
+    /// Fixed delay per request.
     Delay,
 }
 
@@ -262,9 +285,13 @@ fn digits_dots(s: &str) -> bool {
 /// Dynamic value mirroring the JS parser's states.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ArgVal {
+    /// JS null/undefined.
     Null,
+    /// Boolean.
     Bool(bool),
+    /// JS number (f64 - integral floats print without decimals downstream).
     Num(f64),
+    /// String.
     Str(String),
     /// JS `[]` - shared storage for `list` and `array` types.
     Arr(Vec<String>),
@@ -294,13 +321,21 @@ impl ArgVal {
 }
 
 #[derive(Debug, Clone)]
+/// Specification of one command-line option.
 pub struct OptSpec {
+    /// Value type.
     pub type_: OptType,
+    /// Short alias character.
     pub alias: Option<char>,
+    /// Value applied when the option is absent.
     pub default: Option<ArgVal>,
+    /// Value applied when the flag is given without a value.
     pub if_set_default: Option<ArgVal>,
+    /// Whether a missing option is a parse error.
     pub required: bool,
+    /// Target key in the mapped options object.
     pub map: Option<&'static str>,
+    /// Post-set transform hook.
     pub func: Option<OptFn>,
 }
 
@@ -321,29 +356,36 @@ impl Default for OptSpec {
 /// Parse result: `positional` is the JS `_` array.
 #[derive(Debug, Default)]
 pub struct ParsedArgs {
+    /// Option values by long name.
     pub map: HashMap<String, ArgVal>,
+    /// Positional arguments (the JS `_` array).
     pub positional: Vec<String>,
 }
 
 impl ParsedArgs {
+    /// Raw value lookup.
     pub fn get(&self, k: &str) -> Option<&ArgVal> {
         self.map.get(k)
     }
+    /// Whether the option was given (or defaulted in).
     pub fn has(&self, k: &str) -> bool {
         self.map.contains_key(k)
     }
+    /// String value, when the stored value is a string.
     pub fn str_val(&self, k: &str) -> Option<&str> {
         match self.map.get(k) {
             Some(ArgVal::Str(s)) => Some(s),
             _ => None,
         }
     }
+    /// Boolean value, when the stored value is a bool.
     pub fn bool_val(&self, k: &str) -> Option<bool> {
         match self.map.get(k) {
             Some(ArgVal::Bool(b)) => Some(*b),
             _ => None,
         }
     }
+    /// Numeric value, when the stored value is a number.
     pub fn num_val(&self, k: &str) -> Option<f64> {
         match self.map.get(k) {
             Some(ArgVal::Num(n)) => Some(*n),

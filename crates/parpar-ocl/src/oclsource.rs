@@ -1,6 +1,7 @@
 //! OpenCL C kernel sources, extracted verbatim from gf16/controller_ocl_init.cpp.
 //! Regenerate by re-extracting the _ocl_* constants if upstream changes them.
 
+/// Shared #define prelude for the embedded OpenCL kernels (GF(2^16) polynomial and helpers).
 pub const _OCL_DEFINES: &str = r#"#define GF16_POLYNOMIAL 0x1100B
 #define SHIFT_TOP_BIT(x) ((x) >> (sizeof(x)*8-1))
 #if MAX_SLICE_SIZE < 16777216
@@ -63,11 +64,13 @@ pub const _OCL_DEFINES: &str = r#"#define GF16_POLYNOMIAL 0x1100B
 #define READ_SRC(src, idx) src[idx]
 "#;
 
+/// By2 multiply-method source fragment.
 pub const _OCL_METHOD_BY2: &str = r#"#define GF_MULTIPLY gf16_multiply_by2
 val_t gf16_multiply_by2(val_t a, nat_uint b) { nat_int btmp = b << (NAT_BITS - 16); val_t res = SHIFT_TOP_BIT(btmp) & a;
 #pragma unroll
 for(int i=0; i<15; i++) { val_t poly = SPREAD_POLY(res); res = ((res + res) & ~VECT_ONE) ^ poly; btmp <<= 1; res ^= SHIFT_TOP_BIT(btmp) & a; } return res; }"#;
 
+/// Lookup-half multiply-method source fragment.
 pub const _OCL_METHOD_LH: &str = r#"#define LUT_REF(name, idx) ((__local ushort*)(name) + (idx)*512)
 #define LUT_REF_X2(name, idx) ((__local uint*)(name) + (idx)*512)
 #define LUT_DECLARATION(name, size) __local ushort name[512 * (size)] __attribute__ ((aligned (VECT_WIDTH*2)))
@@ -144,6 +147,7 @@ barrier(CLK_LOCAL_MEM_FENCE); } inline uint2 lhtable_multiply_x2(__local const n
 #endif
 "#;
 
+/// Lookup multiply-method source fragment.
 pub const _OCL_METHOD_LL: &str = r#"#define LUT_REF(name, idx) ((__local ushort*)(name) + (idx)*256)
 #define LUT_DECLARATION(name, size) __local ushort name[256 * (size)] __attribute__ ((aligned (VECT_WIDTH*2)))
 #define LUT_GENERATE compute_lltable
@@ -191,6 +195,7 @@ for(nat_uint v=1; v<VECT_WIDTH; v++) { val >>= 16; result |= (nat_uint)(table[va
 #endif
 }"#;
 
+/// Shuffle multiply-method source fragment.
 pub const _OCL_METHOD_SHUFFLE: &str = r#"#undef READ_SRC
 #define READ_SRC gf16_shuffle_read
 #define WRITE_DST_OVERRIDE(dst, idx, val) gf16_shuffle_write(dst, idx, val)
@@ -224,6 +229,7 @@ MUL4(0, 2); MUL4(2, 4); MUL4(4, 6); MUL4(6, 8); MUL4(8, 10); MUL4(10, 12); MUL4(
 #undef MUL4
 } } val_t gf16_shuffle_read(__global const val_t* restrict src, const size_t idx) { const val_t data = src[idx]; return (val_t)(data.even, data.odd); } void gf16_shuffle_write(__global val_t* dst, const memsize_t offs, const val_t val) { *(__global val2_t*)(dst + offs) = upsample(val.hi, val.lo); } void gf16_shuffle_add(__global val_t* dst, const memsize_t offs, const val_t val) { *(__global val2_t*)(dst + offs) ^= upsample(val.hi, val.lo); } inline val_t shuffle_multiply(__private const uchar4* table, val_t val) { nat_ucharX resLo = shuffle(table[0], val.lo) ^ shuffle(table[8], val.hi); nat_ucharX resHi = shuffle(table[1], val.lo) ^ shuffle(table[9], val.hi); resLo ^= shuffle(table[2], val.lo >>(uchar)2) ^ shuffle(table[10], val.hi >>(uchar)2); resHi ^= shuffle(table[3], val.lo >>(uchar)2) ^ shuffle(table[11], val.hi >>(uchar)2); resLo ^= shuffle(table[4], val.lo >>(uchar)4) ^ shuffle(table[12], val.hi >>(uchar)4); resHi ^= shuffle(table[5], val.lo >>(uchar)4) ^ shuffle(table[13], val.hi >>(uchar)4); resLo ^= shuffle(table[6], val.lo >>(uchar)6) ^ shuffle(table[14], val.hi >>(uchar)6); resHi ^= shuffle(table[7], val.lo >>(uchar)6) ^ shuffle(table[15], val.hi >>(uchar)6); return (val_t)(resLo, resHi); }"#;
 
+/// Log/exp multiply-method source fragment.
 pub const _OCL_METHOD_LOG: &str = r#"#define GF_MULTIPLY(a, b) gf16_multiply_log(a, b  EX_TABLE_ARGS)
 #undef READ_SRC
 #define READ_SRC(src, idx) gf16_log_src(src[idx]  EX_TABLE_ARGS)
@@ -274,11 +280,13 @@ va = gf16_antilog[va];
 #endif
 result |= (isZero ? 0 : va) << (v*16); a >>= 16; } return result; }"#;
 
+/// Split-multiply method source fragment.
 pub const _OCL_METHOD_SPLITMUL: &str = r#"#define GF_MULTIPLY gf16_multiply_splitmul
 val_t gf16_multiply_splitmul(val_t a, nat_uint b) { val_t result = 0; ushort ba = (b>>12)*16; ushort bb = ((b>>8) & 0xf)*16; ushort bc = ((b>>4) & 0xf)*16; ushort bd = (b & 0xf)*16;
 #pragma unroll
 for(int v=0; v<VECT_WIDTH; v++) { ushort ax = (a >> 8) & 0xff; ushort ay = a & 0xff; ushort val = mul_split1[bd + ay] ^ gf16_mul16(mul_split1[bc + ay]) ^ mul_split256[bb + ay] ^ mul_split256[bd + ax] ^ gf16_mul16(mul_split256[ba + ay] ^ mul_split256[bc + ax]) ^ mul_split4107[bb + ax] ^ gf16_mul16(mul_split4107[ba + ax]) result |= val << (v*16); a >>= 16; } return result; }"#;
 
+/// Kernel body shared by methods that compute the tables in-register.
 pub const _OCL_KERNEL_NOLUT_FUNCS: &str = r#"#ifdef WRITE_DST_OVERRIDE
  #ifdef MUL_ONLY
   #define WRITE_DST WRITE_DST_OVERRIDE
@@ -554,6 +562,7 @@ inline void KERNFN(mulgroup_read)(__global val_t* restrict dst, __global const v
 #undef GET_COEFF
 "#;
 
+/// Kernel entry source for the no-LUT methods.
 pub const _OCL_KERNEL_NOLUT: &str = r#"{
 #ifdef LMEM_CACHE_SIZE
 __local ushort gf16_antilog[LMEM_CACHE_SIZE] __attribute__ ((aligned (VECT_WIDTH*2))); __local nat_uint* lmemDst = (__local nat_uint*)gf16_antilog; LMEM_SRC_TYPE nat_uint* lmemSrc = (LMEM_SRC_TYPE nat_uint*)gf16_antilog_src; for(ushort i=get_local_id(0); i<LMEM_CACHE_SIZE/VECT_WIDTH; i+=COL_GROUP_SIZE) { lmemDst[i] = lmemSrc[i]; }
@@ -618,6 +627,7 @@ KERNFN(mulgroup_nocache)(dst, src, lcoeff, outBlk, (OUTPUTS_THIS_THREAD == OUTPU
 #undef WRITE_DST
 "#;
 
+/// Kernel body for methods caching the LUT in local memory.
 pub const _OCL_KERNEL_CACHELUT: &str = r#"#ifdef WRITE_DST_OVERRIDE
  #ifdef MUL_ONLY
   #define WRITE_DST WRITE_DST_OVERRIDE
@@ -709,6 +719,7 @@ for (ushort input = 1; input < numInputs; input++) { result ^= LUT_MULTIPLY(LUT_
 #undef WRITE_DST
 "#;
 
+/// Kernel body for LUT-based methods.
 pub const _OCL_KERNEL_LUT_FUNCS: &str = r#"#ifdef WRITE_DST_OVERRIDE
  #ifdef MUL_ONLY
   #define WRITE_DST WRITE_DST_OVERRIDE
@@ -768,6 +779,7 @@ for (ushort o = 0; o < numOutputs; o++) { WRITE_DST(dstIterBase, 0u, result[o]);
 #endif
 srcBase += COL_GROUP_SIZE; dstBase += COL_GROUP_SIZE; } }"#;
 
+/// Kernel entry source for the LUT methods.
 pub const _OCL_KERNEL_LUT: &str = r#"{
 #if NUM_OUTPUTS <= OUTPUTS_PER_THREAD
 nat_uint outBlk = 0; const bool isPartialOutputsThread = false;

@@ -10,6 +10,7 @@ pub use sys::*;
 use parpar_backend::{OclDevice, OclPlatform};
 use std::ffi::{c_void, CString};
 
+/// OpenCL error: status code plus the operation that failed.
 pub struct Error(pub i32, pub &'static str);
 impl std::fmt::Display for Error {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -28,6 +29,7 @@ macro_rules! ck {
     }};
 }
 
+/// Whether the OpenCL runtime library could be loaded.
 pub fn available() -> bool {
     cl().is_some()
 }
@@ -78,13 +80,20 @@ unsafe fn plat_info_string(p: ClPlatformId, what: ClPlatformInfo) -> String {
 
 // ---------- RAII wrappers ----------
 #[derive(Clone, Copy)]
+/// OpenCL platform handle wrapper.
 pub struct Platform(pub ClPlatformId);
 #[derive(Clone, Copy)]
+/// OpenCL device handle wrapper.
 pub struct Device(pub ClDeviceId);
+/// OpenCL context handle wrapper.
 pub struct Context(pub ClContext);
+/// OpenCL command queue handle wrapper.
 pub struct Queue(pub ClQueue);
+/// OpenCL memory object handle wrapper.
 pub struct Buffer(pub ClMem);
+/// OpenCL program handle wrapper.
 pub struct Program(pub ClProgram);
+/// OpenCL kernel handle wrapper.
 pub struct Kernel(pub ClKernel);
 
 impl Drop for Context {
@@ -113,6 +122,7 @@ impl Drop for Kernel {
     }
 }
 
+/// Enumerate all platforms.
 pub fn platforms() -> Vec<Platform> {
     let Some(cl) = cl() else { return Vec::new() };
     let mut n = 0u32;
@@ -131,9 +141,11 @@ pub fn platforms() -> Vec<Platform> {
 }
 
 impl Platform {
+    /// Platform name string.
     pub fn name(&self) -> String {
         unsafe { plat_info_string(self.0, CL_PLATFORM_NAME) }
     }
+    /// Devices of the given type on this platform.
     pub fn devices(&self, ty: ClDeviceType) -> Vec<Device> {
         let cl = cl().unwrap();
         unsafe {
@@ -154,12 +166,14 @@ impl Platform {
 }
 
 impl Device {
+    /// Device name string.
     pub fn name(&self) -> String {
         unsafe { dev_info_string(self.0, CL_DEVICE_NAME) }
     }
 }
 
 impl Context {
+    /// Create a context for the device.
     pub fn create(dev: Device) -> R<Context> {
         let cl = cl().unwrap();
         let mut err = 0;
@@ -181,6 +195,7 @@ impl Context {
 }
 
 impl Queue {
+    /// Create a command queue for the device on the context.
     pub fn create(ctx: &Context, dev: Device) -> R<Queue> {
         let cl = cl().unwrap();
         let mut err = 0;
@@ -190,10 +205,12 @@ impl Queue {
         }
         Ok(Queue(q))
     }
+    /// Block until all queued work finished.
     pub fn finish(&self) -> R<()> {
         unsafe { ck!((cl().unwrap().clFinish)(self.0), "clFinish") };
         Ok(())
     }
+    /// Flush queued work to the device without blocking.
     pub fn flush(&self) -> R<()> {
         unsafe { ck!((cl().unwrap().clFlush)(self.0), "clFlush") };
         Ok(())
@@ -201,6 +218,7 @@ impl Queue {
 }
 
 impl Buffer {
+    /// Allocate a device buffer.
     pub fn create(ctx: &Context, flags: ClMemFlags, size: usize) -> R<Buffer> {
         let cl = cl().unwrap();
         let mut err = 0;
@@ -213,9 +231,11 @@ impl Buffer {
 }
 
 impl Program {
+    /// Build a program from source with default options.
     pub fn build(ctx: &Context, dev: Device, source: &str) -> R<Program> {
         Self::build_opts(ctx, dev, source, "")
     }
+    /// Build a program from source with explicit build options.
     pub fn build_opts(ctx: &Context, dev: Device, source: &str, opts: &str) -> R<Program> {
         let cl = cl().unwrap();
         let mut err = 0;
@@ -274,6 +294,7 @@ impl Program {
 }
 
 impl Kernel {
+    /// Create a kernel by function name from a built program.
     pub fn create(prog: &Program, name: &str) -> R<Kernel> {
         let cl = cl().unwrap();
         let cname = CString::new(name).unwrap();
@@ -284,6 +305,7 @@ impl Kernel {
         }
         Ok(Kernel(k))
     }
+    /// Raw clSetKernelArg: `val` must point to `size` valid bytes outliving the call.
     pub unsafe fn set_arg(&self, idx: u32, val: *const c_void, size: usize) -> R<()> {
         ck!(
             (cl().unwrap().clSetKernelArg)(self.0, idx, size, val),
@@ -291,6 +313,7 @@ impl Kernel {
         );
         Ok(())
     }
+    /// Bind a memory object argument.
     pub fn set_mem(&self, idx: u32, buf: &Buffer) -> R<()> {
         unsafe {
             self.set_arg(
@@ -300,15 +323,19 @@ impl Kernel {
             )
         }
     }
+    /// Bind a u32 scalar argument.
     pub fn set_u32(&self, idx: u32, v: u32) -> R<()> {
         unsafe { self.set_arg(idx, &v as *const u32 as _, 4) }
     }
+    /// Bind a u64 scalar argument.
     pub fn set_u64(&self, idx: u32, v: u64) -> R<()> {
         unsafe { self.set_arg(idx, &v as *const u64 as _, 8) }
     }
+    /// Bind a u16 scalar argument.
     pub fn set_u16(&self, idx: u32, v: u16) -> R<()> {
         unsafe { self.set_arg(idx, &v as *const u16 as _, 2) }
     }
+    /// Bind a local-memory argument of `size` bytes.
     pub fn set_local(&self, idx: u32, size: usize) -> R<()> {
         unsafe { self.set_arg(idx, std::ptr::null(), size) }
     }
@@ -356,6 +383,7 @@ impl Queue {
         }
         Ok(())
     }
+    /// Map a device buffer region into host memory.
     pub fn map(&self, buf: &Buffer, flags: ClMapFlags, off: usize, len: usize) -> R<*mut c_void> {
         let cl = cl().unwrap();
         let mut err = 0;
@@ -381,6 +409,7 @@ impl Queue {
     // p is the opaque driver mapping returned by map(); only the driver
     // dereferences it, not Rust
     #[allow(clippy::not_unsafe_ptr_arg_deref)]
+    /// Unmap a previously mapped buffer region.
     pub fn unmap(&self, buf: &Buffer, p: *mut c_void) -> R<()> {
         unsafe {
             ck!(
@@ -397,6 +426,7 @@ impl Queue {
         }
         Ok(())
     }
+    /// Enqueue an NDRange kernel execution.
     pub fn ndrange(&self, k: &Kernel, global: &[usize], local: &[usize]) -> R<()> {
         // the completion event isn't needed - release it rather than leak
         let ev = self.ndrange_ev(k, global, local, &[])?;
@@ -477,6 +507,7 @@ impl Queue {
         Ok((p, ev))
     }
     #[allow(clippy::not_unsafe_ptr_arg_deref)] // opaque driver handle
+    /// Enqueue an unmap waiting on the given events.
     pub fn unmap_ev(&self, buf: &Buffer, p: *mut c_void, wait: &[ClEvent]) -> R<ClEvent> {
         let mut ev: ClEvent = std::ptr::null_mut();
         unsafe {

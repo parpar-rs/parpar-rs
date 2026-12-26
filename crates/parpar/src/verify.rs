@@ -21,15 +21,20 @@ pub enum SliceState {
 }
 
 #[derive(Debug, Clone)]
+/// Where one slice's data was found, and in what state.
 pub struct SliceLocation {
+    /// Presence classification of the slice.
     pub state: SliceState,
     /// Where the data was found (for InPlace/Displaced).
     pub source: PathBuf,
+    /// Byte offset of the slice data within `source`.
     pub offset: u64,
+    /// Length of the slice data in bytes.
     pub len: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Per-file verification classification.
 pub enum FileStatus {
     /// Every slice present in place; file hash verified.
     Complete,
@@ -42,9 +47,13 @@ pub enum FileStatus {
 }
 
 #[derive(Debug)]
+/// Verification outcome for one target file.
 pub struct FileVerification {
+    /// File ID from the recovery set.
     pub file_id: [u8; 16],
+    /// Display name of the file.
     pub name: String,
+    /// Classification of the file.
     pub status: FileStatus,
     /// A file exists at the recovery-set target path (regardless of whether
     /// its content matched).
@@ -56,6 +65,7 @@ pub struct FileVerification {
 }
 
 impl FileVerification {
+    /// Number of slices not found anywhere.
     pub fn missing_count(&self) -> usize {
         self.slices
             .iter()
@@ -63,17 +73,22 @@ impl FileVerification {
             .count()
     }
 
+    /// Number of slices found (in place or displaced).
     pub fn found_count(&self) -> usize {
         self.slices.len().saturating_sub(self.missing_count())
     }
 }
 
 #[derive(Debug)]
+/// Outcome of verifying a whole recovery set.
 pub struct VerificationResult {
+    /// Per-file outcomes, in main-packet order.
     pub files: Vec<FileVerification>,
     /// Total slices across the recovery set.
     pub total_slices: u64,
+    /// Slices not found anywhere in the scan.
     pub missing_slices: u64,
+    /// Slices found away from their natural location.
     pub displaced_slices: u64,
     /// Files that could not be scanned (IO errors). An unreadable file is
     /// not evidence of absence: missing-slice counts may overstate the
@@ -82,6 +97,7 @@ pub struct VerificationResult {
 }
 
 impl VerificationResult {
+    /// Whether any file needs repair.
     pub fn repair_needed(&self) -> bool {
         self.missing_slices > 0 || self.displaced_slices > 0
     }
@@ -117,9 +133,11 @@ fn candidate_paths(base: &Path, stored: &[u8], unicode: &Option<String>) -> Vec<
 /// file content is determined exactly and the file MD5 is implied, so the
 /// serial chain would only cap parallelism.
 pub struct AlignedVerify {
+    /// True per slice whose checksum matched.
     pub per_slice: Vec<bool>,
 }
 
+/// One file queued for aligned verification.
 pub struct AlignedJob {
     id: [u8; 16],
     path: PathBuf,
@@ -372,7 +390,12 @@ fn verify_jobs_aligned(
 /// the amount of sliding-scan work is only known after aligned verification.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerifyProgress {
-    Start { total_bytes: u64 },
+    /// A scan pass started.
+    Start {
+        /// Total bytes to scan in this pass.
+        total_bytes: u64,
+    },
+    /// Bytes scanned since the last event.
     Bytes(u64),
 }
 

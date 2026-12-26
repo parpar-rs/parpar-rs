@@ -1,5 +1,5 @@
 //! Multi-buffer MD5 (md5mb) - N independent MD5 streams compressed in
-//! parallel. State is stored lane-wise ([lane][a,b,c,d]); the x86_64 paths
+//! parallel. State is stored lane-wise (`[lane][a,b,c,d]`); the x86_64 paths
 //! pack 4 lanes into SSE2 vectors or 8 into AVX2 (md5mb-sse.h/hasher_avx2
 //! equivalents).
 //!
@@ -12,6 +12,7 @@ use crate::md5::MD5_BLOCKSIZE as MD5_BLOCK;
 use std::arch::x86_64::__m512i;
 
 // state[l][w] - lane l, word w (a,b,c,d)
+/// N-lane multi-buffer MD5 over independent equal-length streams.
 pub struct Md5Mb<const N: usize> {
     st: [[u32; 4]; N],
     tmp: [[u8; MD5_BLOCK]; N],
@@ -41,6 +42,7 @@ pub fn max_lanes() -> usize {
 }
 
 impl<const N: usize> Md5Mb<N> {
+    /// Initialize all lanes to the MD5 IV.
     pub fn new() -> Self {
         Md5Mb {
             st: [IV; N],
@@ -149,7 +151,7 @@ impl<const N: usize> Md5Mb<N> {
         }
     }
 
-    /// Finalize all N streams, write digests lane-order to out[N][16].
+    /// Finalize all N streams, write digests lane-order to `out[N][16]`.
     /// The padding is absorbed into a copy of the state so repeated calls
     /// stay idempotent (matches C++ end()+get() split).
     pub fn finish(&mut self, out: &mut [[u8; 16]; N]) {

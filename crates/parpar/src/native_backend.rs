@@ -12,6 +12,7 @@ use parpar_backend::{
 };
 use parpar_gf16::{CpuRangeBackend, EventQueues, NativeGfProc};
 
+/// Pure-Rust compute backend (gf16 + hasher crates) implementing the backend contracts.
 pub struct NativeBackend {
     queues: EventQueues,
     next_pid: usize,
@@ -24,6 +25,7 @@ impl Default for NativeBackend {
 }
 
 impl NativeBackend {
+    /// Create a backend with no processors yet.
     pub fn new() -> Self {
         NativeBackend {
             queues: Default::default(),

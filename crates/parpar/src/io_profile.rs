@@ -7,17 +7,24 @@
 //! (virtual, mixed or uninspectable storage).
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+/// I/O tuning profile selection.
 pub enum IoProfile {
     #[default]
+    /// Resolve from storage characteristics (Linux sysfs) or fall back to balanced.
     Auto,
+    /// Middle ground: moderate readahead and concurrency.
     Balanced,
+    /// Rotational-media tuning: serialized feed reads, deep readahead.
     Hdd,
+    /// Solid-state tuning: maximal concurrency, shallow queues.
     Ssd,
 }
 
 impl IoProfile {
+    /// Accepted names in CLI order.
     pub const NAMES: &'static [&'static str] = &["auto", "balanced", "hdd", "ssd"];
 
+    /// Parse a profile name; None when unrecognized.
     pub fn parse(s: &str) -> Option<Self> {
         match s {
             "auto" => Some(Self::Auto),
@@ -130,10 +137,15 @@ impl IoProfile {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
+/// Creation-side tuning values a profile supplies.
 pub struct CreationIoTuning {
+    /// Chunked-reader thread count.
     pub chunk_read_threads: f64,
+    /// Read buffer count.
     pub read_buffers: f64,
+    /// Read-ahead hash queue depth.
     pub read_hash_queue: f64,
+    /// Recovery-buffer pool size override; None = derived default.
     pub rec_data_size: Option<f64>,
     /// Serialize first-pass reads across files so rotational storage follows
     /// one file position instead of interleaving several open files.

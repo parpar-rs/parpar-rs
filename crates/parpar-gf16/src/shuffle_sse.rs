@@ -8,6 +8,7 @@ use crate::gf::{gf16_mul, gf16_mul2};
 use crate::kernel::GfKernel;
 use std::arch::x86_64::*;
 
+/// SSSE3 shuffle kernel.
 pub struct ShuffleSse;
 
 const BLK: usize = 32; // 16 u16 words

@@ -2,6 +2,7 @@
 //! md5-final.c. Lane-0 (block) and lane-1 (file) states live side by side in
 //! one `Md5X2` as in the C++ md5x2-scalar implementation.
 
+/// MD5 compression block size in bytes.
 pub const MD5_BLOCKSIZE: usize = 64;
 const IV: [u32; 4] = [0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476];
 
@@ -1432,10 +1433,12 @@ md5_block_x2_impl!(
 /// (md5x2-scalar equivalent; lane 0 occupies state[0..4], lane 1 state[4..8]).
 #[derive(Clone)]
 pub struct Md5X2 {
+    /// Lane states: lane 0 in state[0..4], lane 1 in state[4..8].
     pub state: [u32; 8],
 }
 
 impl Md5X2 {
+    /// Initialize both lanes to the MD5 IV.
     pub fn new() -> Self {
         Md5X2 {
             state: [IV[0], IV[1], IV[2], IV[3], IV[0], IV[1], IV[2], IV[3]],
@@ -1531,13 +1534,18 @@ fn md5_block_x1(state: &mut [u32; 4], data: &[u8]) {
 
 /// Streaming single-lane MD5 (for HasherOutput / MD5Multi regions).
 pub struct Md5Ctx {
+    /// Chaining state (a,b,c,d).
     pub state: [u32; 4],
+    /// Partial-block buffer.
     pub tmp: [u8; MD5_BLOCKSIZE],
+    /// Bytes buffered in `tmp`.
     pub tmp_len: usize,
+    /// Total bytes fed, for final padding.
     pub data_len: u64,
 }
 
 impl Md5Ctx {
+    /// Initialize to the MD5 IV.
     pub fn new() -> Self {
         Md5Ctx {
             state: IV,
@@ -1546,6 +1554,7 @@ impl Md5Ctx {
             data_len: 0,
         }
     }
+    /// Feed bytes into the stream.
     pub fn update(&mut self, mut data: &[u8]) {
         self.data_len = self.data_len.wrapping_add(data.len() as u64);
         if self.tmp_len > 0 {
