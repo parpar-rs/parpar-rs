@@ -71,9 +71,9 @@ Comparability notes:
 
 - The Neoverse-N1 row was measured against ParPar 0.4.6; all other
   rows against ParPar 0.6.0.
-- The Zen 5, both Apple and the Cortex-A72 rows used the reduced
-  `--small` dataset (1 GiB single + 10x50 MiB multi); internally
-  consistent per row but not comparable to the full-dataset rows.
+- The Zen 5 and Cortex-A72 rows used the reduced `--small` dataset
+  (1 GiB single + 10x50 MiB multi); internally consistent per row but
+  not comparable to the full-dataset rows.
 - The Kirkwood row used a 16 MiB dataset (1 file single, 8x2 MiB
   multi, -s256K -r10%) fitting its 244 MiB RAM; no reference
   implementation exists for armv5 (no node for ParPar, no turbo
@@ -127,18 +127,16 @@ Wall clock (cpu time in parentheses). Lower is better.
   outside the N100 where turbo edges parpar-rs wall clock (1.41 vs
   1.61 s multi); that small-VM row is internally consistent but its
   absolute numbers are not comparable with the full-size rows.
-- **ParPar also wins the single-file shape on all three newer x86
-  machines and both Apple boxes** - within one file the input checksum
-  is a serial dependency, and the reference's fused read/hash/prepare
-  pass hides it better. On M4 the remaining gap is ~10% (1.60 vs
-  1.45 s): the serial MD5 lane runs ~0.79 GB/s for both projects
-  (measured on ParPar's `-r0` hash-only path: 1.23 s vs our 1.31 s),
-  so the residual is feed-stretch - the hash thread losing cycles to
-  the recovery crew's memory traffic - not hashing strategy.
-  parpar-rs still wins single-file on Broadwell and Neoverse-N1.
-- **Apple Silicon multi-file is at parity** (0.39 vs 0.40 s) while
-  turbo trails ~1.8x behind - the virtualized memory hierarchy costs
-  everyone equally.
+- **ParPar still wins the single-file shape on the three newer x86
+  machines** - within one file the input checksum is a serial
+  dependency, and the reference's fused read/hash/prepare pass hides it
+  better there. parpar-rs wins single-file on Broadwell, Neoverse-N1
+  and both Apple boxes. On Apple the serial MD5 chain is still the main
+  cost, but it no longer costs the overall lead.
+- **Apple Silicon creation is ahead in both shapes** rather than merely
+  at parity: the M4 and M3 rows lead both reference implementations for
+  multi-file and single-file input. The virtualized memory hierarchy
+  costs every implementation equally.
 - **Neoverse-N1 creation is ~15% ahead of ParPar** in wall clock and
   burns ~27% less cpu for identical mathematical work. The win comes
   from the ARM-specific data path: expanded low/high/low^high input
@@ -599,7 +597,8 @@ not re-investigated:
   *slower* in the real pipeline (2.25 s vs 1.59 s create-single) -
   the bench's identical-lane data let OoO overlap chains that cannot
   overlap with real distinct inputs. Dispatch was reverted; the
-  lockstep stays.
+  current dedicated x2 kernel instead interleaves both lanes in one
+  instruction stream.
 - **Expanded-input staging on Apple cores**: the N1-tuned expanded
   plane path (1.5x scratch stream, hoisted LD2 deinterleave) costs
   ~7% on M4 and is neutral on M3 - it is now disabled by default on
@@ -609,10 +608,11 @@ not re-investigated:
   tail is only ~21 ms of a 1.6 s create - recovery slices finalize
   only after the last input contribution lands, and `write_files`
   already pipelines through the queue. No win available.
-- **Serial MD5 floor (Apple M3/M4)**: scalar x1 0.75 GB/s, fused
-  lockstep x2 0.79, arm64 asm x1 0.80 - all within noise of each
-  other; the ~1.33 s/1 GiB chain is the create-single floor for both
-  parpar-rs and the reference.
+- **Serial MD5 floor (Apple M3/M4)**: no kernel can parallelize one
+  file's whole-file MD5 dependency chain. Scalar lockstep helps only
+  because file and slice chains are independent; it reduces the cost of
+  running those chains together, but one serial chain remains the
+  create-single floor.
 - **CRC32 folding via PMULL (aarch64)**: serial `crc32d` already runs
   at 12.5 GB/s per core on N1; folding does not pay off. CRC32 is not
   the pipeline bottleneck on ARM regardless: MD5 is 15-30x slower.
