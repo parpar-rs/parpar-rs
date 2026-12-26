@@ -68,9 +68,9 @@ pub struct pps_cpu_spec {
     pub input_minbatchsize: u32,
     /// Chunk size override; 0 = method default.
     pub chunk_size: u32,
-    /// Byte offset of the first slice this proc covers.
+    /// Byte offset within each slice where this proc's range starts; the composite splits slices across devices by byte range.
     pub slice_offset: u64,
-    /// Slice size in bytes; 0 means the full slice.
+    /// Bytes of each slice this proc covers; 0 means the full slice.
     pub slice_size: u64,
 }
 
@@ -82,9 +82,9 @@ pub struct pps_ocl_spec {
     pub platform: c_int,
     /// Device index; -1 = default device.
     pub device: c_int,
-    /// Slice size in bytes.
+    /// Bytes of each slice this device covers.
     pub slice_size: u64,
-    /// Byte offset of the first slice this proc covers.
+    /// Byte offset within each slice where this proc's range starts; the composite splits slices across devices by byte range.
     pub slice_offset: u64,
     /// OpenCL method id; 0 = auto.
     pub method: c_int,

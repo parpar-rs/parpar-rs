@@ -319,7 +319,7 @@ pub struct OclDevOpt {
     // NaN (undefined ratio) or negative values; conversion to the integer
     // backend spec happens at the boundary (`as u64` - NaN/negative become 0,
     // which is where Rust deliberately diverges from the JS crash)
-    /// Byte offset of the first slice assigned to this device (solver output).
+    /// Byte offset within each slice assigned to this device (solver output).
     pub slice_offset: f64,
     /// Bytes of slice data assigned to this device (solver output).
     pub slice_size: f64,

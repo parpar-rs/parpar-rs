@@ -483,7 +483,7 @@ pub struct CpuSpec {
     pub input_minbatchsize: u32,
     /// Chunk size override; 0 = method default.
     pub chunk_size: u32,
-    /// Byte offset of the first slice this proc covers.
+    /// Byte offset within each slice where this proc's range starts; the composite splits slices across devices by byte range.
     pub slice_offset: u64,
     /// 0 means "the full slice" (mirrors absent JS property).
     pub slice_size: u64,
@@ -501,9 +501,9 @@ pub struct OclSpec {
     pub platform: i32,
     /// Device index; -1 = default device.
     pub device: i32,
-    /// Bytes per slice.
+    /// Bytes of each slice this device covers.
     pub slice_size: u64,
-    /// Byte offset of the first slice this proc covers.
+    /// Byte offset within each slice where this proc's range starts; the composite splits slices across devices by byte range.
     pub slice_offset: u64,
     /// OpenCL method id (GfOclMethod); 0 = auto.
     pub method: i32,
