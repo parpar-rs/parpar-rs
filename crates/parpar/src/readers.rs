@@ -1230,9 +1230,14 @@ impl FileSeqReader {
             .and_then(|v| v.parse::<usize>().ok())
             .unwrap_or(2)
             .max(1);
+        let forced_pair = std::env::var("PARPAR_PAIRHASH")
+            .map(|v| !matches!(v.as_str(), "0" | "false" | "no"))
+            .unwrap_or(false);
+        let non_empty = self.files.iter().filter(|f| f.size > 0).count();
         pair_lane_hash_enabled(self.lane_mode)
             && self.inner.max_bufs >= requested_workers.saturating_mul(2)
-            && self.files.iter().filter(|f| f.size > 0).count() > 1
+            && non_empty > 1
+            && (forced_pair || non_empty > requested_workers)
     }
 
     /// Worker count for parallel lane hashing: the serial chains are
