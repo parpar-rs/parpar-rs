@@ -674,8 +674,8 @@
       ],
       "measurements": {
         "parpar-rs": {
-          "wall": 2.64,
-          "cpu": 19.8
+          "wall": 2.08,
+          "cpu": 15.4
         },
         "upstream-parpar": {
           "wall": 4.22,
@@ -695,8 +695,8 @@
       ],
       "measurements": {
         "parpar-rs": {
-          "wall": 3.32,
-          "cpu": 22.6
+          "wall": 3.33,
+          "cpu": 22.2
         },
         "upstream-parpar": {
           "wall": 4.42,
