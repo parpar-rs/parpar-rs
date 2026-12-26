@@ -125,6 +125,10 @@ fn cli_large_slice_adaptive_read_layout() {
         args.extend_from_slice(&names);
         let out = std::process::Command::new(&rust_bin)
             .args(&args)
+            // pin the kernel: pass planning reads kernel grouping/chunking,
+            // so the auto pick makes layouts CPU-dependent (GFNI+AVX512 CI
+            // runners produce different pass counts than AVX2 machines)
+            .env("PARPAR_FORCE_METHOD", "1")
             .current_dir(&dir)
             .output()
             .unwrap();
@@ -170,6 +174,7 @@ fn cli_large_slice_adaptive_read_layout() {
     compat_args.extend_from_slice(&names);
     let compat_out = std::process::Command::new(&par2_bin)
         .args(&compat_args)
+        .env("PARPAR_FORCE_METHOD", "1")
         .current_dir(&dir)
         .output()
         .unwrap();
@@ -209,6 +214,8 @@ fn cli_io_profile_creation_tuning() {
         args.extend_from_slice(&names);
         let out = std::process::Command::new(&rust_bin)
             .args(&args)
+            // see cli_large_slice_adaptive_read_layout for why the kernel is pinned
+            .env("PARPAR_FORCE_METHOD", "1")
             .current_dir(&dir)
             .output()
             .unwrap();
@@ -279,6 +286,8 @@ fn cli_large_slice_adaptive_partial_pass() {
         args.extend_from_slice(&names);
         let out = std::process::Command::new(&rust_bin)
             .args(&args)
+            // see cli_large_slice_adaptive_read_layout for why the kernel is pinned
+            .env("PARPAR_FORCE_METHOD", "1")
             .current_dir(&dir)
             .output()
             .unwrap();
