@@ -76,8 +76,8 @@ python3 scripts/perf_regress.py --base HEAD^ --candidate HEAD
 | Zen 4 | x86-64 | Ryzen 9 7950X3D | 8 CPU | GFNI, AVX-512, VBMI | Affine (GFNI+AVX512) | 0.6.0 |
 | Zen 5 | x86-64 | Ryzen 9 9950X | 4 CPU | GFNI, AVX-512, VBMI | Affine (GFNI+AVX512) | 0.6.0 |
 | Alder Lake-N | x86-64 | Intel N100 (Gracemont) | 4C/4T | GFNI, AVX2, VAES, VPCLMULQDQ | Affine (GFNI+AVX2) | 0.6.0 |
-| Apple M4 | aarch64 | Apple M4 | 8 CPU | NEON, PMULL, SHA3 | CLMul (SHA3) | 0.6.0 |
-| Apple M3 | aarch64 | Apple M3 | 11 CPU | NEON, PMULL, SHA3 | CLMul (SHA3) | 0.6.0 |
+| Apple M4 | aarch64 | Apple M4 | 8 CPU | NEON, PMULL, SHA3 | CLMul (SHA3) | master f4fe1ce (Node.js) |
+| Apple M3 | aarch64 | Apple M3 | 11 CPU | NEON, PMULL, SHA3 | CLMul (SHA3) | n/a |
 | Cortex-A72 | aarch64 | Broadcom BCM2711 Cortex-A72, 1.50GHz (Pi 4) | 4C/4T | NEON, CRC32 | CLMul (NEON) | 0.6.0 |
 | Atom N2800 | x86-64 | Intel Atom N2800, 1.86GHz (Bonnell) | 2C/4T | SSSE3 (no SSE4/AVX) | XOR-Jit (SSE2) | n/a |
 | Core 2 Duo | x86-64 | Intel Core 2 Duo E7500, 2.93GHz (Wolfdale) | 2C/2T | SSSE3 (no SSE4.2/AVX) | Shuffle (SSSE3) | n/a |
@@ -86,8 +86,15 @@ python3 scripts/perf_regress.py --base HEAD^ --candidate HEAD
 
 Comparability notes:
 
-- The Neoverse-N1 row was measured against ParPar 0.4.6; all other
-  rows against ParPar 0.6.0.
+- The Neoverse-N1 row was measured against ParPar 0.4.6. Rows marked
+  as ParPar 0.6.0 used the smeinecke/ParPar Rust continuation, not the
+  upstream Node.js implementation; they are historical continuation
+  comparisons, not upstream Node.js reference measurements.
+- The Apple M4 creation row was measured against upstream Node.js
+  ParPar master `f4fe1ce`, run as `parpar.js` with Node.js v22.14.0.
+  The Apple M3 row does not currently publish an upstream Node.js
+  measurement because the M3 benchbox became unavailable before the
+  reference correction was discovered.
 - The Zen 5 and Cortex-A72 rows used the reduced `--small` dataset
   (1 GiB single + 10x50 MiB multi); internally consistent per row but
   not comparable to the full-dataset rows.
@@ -158,11 +165,11 @@ Wall clock (cpu time in parentheses). Lower is better.
 | multi | **8.85 s** (31 cpu-s) | 18.23 s (70 cpu-s) | 9.14 s (30 cpu-s) |
 | single | 11.51 s (41 cpu-s) | 19.82 s (76 cpu-s) | **9.51 s** (32 cpu-s) |
 | **Apple M4** | | | |
-| multi | **2.11 s** (15.5 cpu-s) | 4.22 s (26.9 cpu-s) | 4.02 s (23.6 cpu-s) |
-| single | **3.00 s** (16.8 cpu-s) | 4.42 s (28.3 cpu-s) | 4.20 s (24.8 cpu-s) |
+| multi | **2.09 s** (15.5 cpu-s) | 3.30 s (23.3 cpu-s) | 3.92 s (23.3 cpu-s) |
+| single | **3.02 s** (17.1 cpu-s) | 3.50 s (24.5 cpu-s) | 4.19 s (24.6 cpu-s) |
 | **Apple M3** | | | |
-| multi | **2.14 s** (22.1 cpu-s) | 4.03 s (32.3 cpu-s) | 3.85 s (26.6 cpu-s) |
-| single | **3.34 s** (24.1 cpu-s) | 4.44 s (34.3 cpu-s) | 4.07 s (27.5 cpu-s) |
+| multi | **2.14 s** (22.1 cpu-s) | - | 3.85 s (26.6 cpu-s) |
+| single | **3.34 s** (24.1 cpu-s) | - | 4.07 s (27.5 cpu-s) |
 | **Cortex-A72** | | | |
 | multi | **5.18 s** (17 cpu-s) | 8.24 s (28 cpu-s) | 5.36 s (17 cpu-s) |
 | single | 17.32 s (55 cpu-s) | 29.87 s (103 cpu-s) | **16.73 s** (59 cpu-s) |
@@ -195,12 +202,14 @@ Wall clock (cpu time in parentheses). Lower is better.
   machines** - within one file the input checksum is a serial
   dependency, and the reference's fused read/hash/prepare pass hides it
   better there. parpar-rs wins single-file on Broadwell, Neoverse-N1
-  and both Apple boxes. On Apple the serial MD5 chain is still the main
+  and the Apple M4. On Apple the serial MD5 chain is still the main
   cost, but it no longer costs the overall lead.
-- **Apple Silicon creation is ahead in both shapes** rather than merely
-  at parity: the M4 and M3 rows lead both reference implementations for
-  multi-file and single-file input. The virtualized memory hierarchy
-  costs every implementation equally.
+- **Apple M4 creation is ahead in both shapes** rather than merely at
+  parity: the row leads upstream Node.js ParPar and par2cmdline-turbo
+  for multi-file and single-file input. The M3 row leads
+  par2cmdline-turbo, but its upstream Node.js comparison is not
+  published yet. The virtualized memory hierarchy costs every
+  implementation equally.
 - **Neoverse-N1 creation is ~15% ahead of ParPar** in wall clock and
   burns ~27% less cpu for identical mathematical work. The win comes
   from the ARM-specific data path: expanded low/high/low^high input

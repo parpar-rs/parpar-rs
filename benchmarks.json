@@ -210,7 +210,7 @@
       "isa": "NEON, PMULL, SHA3",
       "kernel": "CLMul (SHA3)",
       "dataset": "full",
-      "upstream_parpar_version": "0.6.0"
+      "upstream_parpar_version": "master f4fe1ce (Node.js)"
     },
     {
       "id": "apple-m3",
@@ -221,8 +221,7 @@
       "cores": "11 CPU",
       "isa": "NEON, PMULL, SHA3",
       "kernel": "CLMul (SHA3)",
-      "dataset": "full",
-      "upstream_parpar_version": "0.6.0"
+      "dataset": "full"
     },
     {
       "id": "cortex-a72",
@@ -674,16 +673,16 @@
       ],
       "measurements": {
         "parpar-rs": {
-          "wall": 2.11,
+          "wall": 2.09,
           "cpu": 15.5
         },
         "upstream-parpar": {
-          "wall": 4.22,
-          "cpu": 26.9
+          "wall": 3.3,
+          "cpu": 23.3
         },
         "par2cmdline-turbo": {
-          "wall": 4.02,
-          "cpu": 23.6
+          "wall": 3.92,
+          "cpu": 23.3
         }
       }
     },
@@ -695,16 +694,16 @@
       ],
       "measurements": {
         "parpar-rs": {
-          "wall": 3.0,
-          "cpu": 16.8
+          "wall": 3.02,
+          "cpu": 17.1
         },
         "upstream-parpar": {
-          "wall": 4.42,
-          "cpu": 28.3
+          "wall": 3.5,
+          "cpu": 24.5
         },
         "par2cmdline-turbo": {
-          "wall": 4.2,
-          "cpu": 24.8
+          "wall": 4.19,
+          "cpu": 24.6
         }
       }
     },
@@ -718,10 +717,6 @@
         "parpar-rs": {
           "wall": 2.14,
           "cpu": 22.1
-        },
-        "upstream-parpar": {
-          "wall": 4.03,
-          "cpu": 32.3
         },
         "par2cmdline-turbo": {
           "wall": 3.85,
@@ -739,10 +734,6 @@
         "parpar-rs": {
           "wall": 3.34,
           "cpu": 24.1
-        },
-        "upstream-parpar": {
-          "wall": 4.44,
-          "cpu": 34.3
         },
         "par2cmdline-turbo": {
           "wall": 4.07,

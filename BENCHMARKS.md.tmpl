@@ -69,8 +69,15 @@ python3 scripts/perf_regress.py --base HEAD^ --candidate HEAD
 
 Comparability notes:
 
-- The Neoverse-N1 row was measured against ParPar 0.4.6; all other
-  rows against ParPar 0.6.0.
+- The Neoverse-N1 row was measured against ParPar 0.4.6. Rows marked
+  as ParPar 0.6.0 used the smeinecke/ParPar Rust continuation, not the
+  upstream Node.js implementation; they are historical continuation
+  comparisons, not upstream Node.js reference measurements.
+- The Apple M4 creation row was measured against upstream Node.js
+  ParPar master `f4fe1ce`, run as `parpar.js` with Node.js v22.14.0.
+  The Apple M3 row does not currently publish an upstream Node.js
+  measurement because the M3 benchbox became unavailable before the
+  reference correction was discovered.
 - The Zen 5 and Cortex-A72 rows used the reduced `--small` dataset
   (1 GiB single + 10x50 MiB multi); internally consistent per row but
   not comparable to the full-dataset rows.
@@ -131,12 +138,14 @@ Wall clock (cpu time in parentheses). Lower is better.
   machines** - within one file the input checksum is a serial
   dependency, and the reference's fused read/hash/prepare pass hides it
   better there. parpar-rs wins single-file on Broadwell, Neoverse-N1
-  and both Apple boxes. On Apple the serial MD5 chain is still the main
+  and the Apple M4. On Apple the serial MD5 chain is still the main
   cost, but it no longer costs the overall lead.
-- **Apple Silicon creation is ahead in both shapes** rather than merely
-  at parity: the M4 and M3 rows lead both reference implementations for
-  multi-file and single-file input. The virtualized memory hierarchy
-  costs every implementation equally.
+- **Apple M4 creation is ahead in both shapes** rather than merely at
+  parity: the row leads upstream Node.js ParPar and par2cmdline-turbo
+  for multi-file and single-file input. The M3 row leads
+  par2cmdline-turbo, but its upstream Node.js comparison is not
+  published yet. The virtualized memory hierarchy costs every
+  implementation equally.
 - **Neoverse-N1 creation is ~15% ahead of ParPar** in wall clock and
   burns ~27% less cpu for identical mathematical work. The win comes
   from the ARM-specific data path: expanded low/high/low^high input
