@@ -42,8 +42,8 @@ RUN apt-get update \
  && rm -rf /var/lib/apt/lists/*
 RUN set -eux; \
     nodearch=$([ "${TARGETARCH:-amd64}" = arm64 ] && echo arm64 || echo x64); \
-    curl -fsSL "https://nodejs.org/dist/${NODE_VER}/node-${NODE_VER#v}-linux-${nodearch}.tar.xz" | tar xJ -C /opt; \
-    mv "/opt/node-${NODE_VER#v}-linux-${nodearch}" /opt/node; \
+    curl -fsSL "https://nodejs.org/dist/${NODE_VER}/node-${NODE_VER}-linux-${nodearch}.tar.xz" | tar xJ -C /opt; \
+    mv "/opt/node-${NODE_VER}-linux-${nodearch}" /opt/node; \
     git clone --depth 1 --branch master https://github.com/animetosho/ParPar.git /opt/parpar-js; \
     cd /opt/parpar-js; \
     export PATH=/opt/node/bin:$PATH; \
