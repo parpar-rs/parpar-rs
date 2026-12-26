@@ -120,7 +120,16 @@ fn cli_large_slice_adaptive_read_layout() {
     };
 
     let run = |memory: &str, extra: &[&str]| {
-        let mut args = vec!["-O", "-s8", "-r25%", memory, "-t4", "-o", "out"];
+        let mut args = vec![
+            "-O",
+            "-s8",
+            "-r25%",
+            memory,
+            "-t4",
+            "--io-profile=balanced",
+            "-o",
+            "out",
+        ];
         args.extend_from_slice(extra);
         args.extend_from_slice(&names);
         let out = std::process::Command::new(&rust_bin)
@@ -166,7 +175,15 @@ fn cli_large_slice_adaptive_read_layout() {
     );
 
     let par2_bin = PathBuf::from(env!("CARGO_BIN_EXE_par2"));
-    let mut compat_args = vec!["c", "-b8", "-r25", "-m160", "-t4", "tc.par2"];
+    let mut compat_args = vec![
+        "c",
+        "-b8",
+        "-r25",
+        "-m160",
+        "-t4",
+        "--io-profile=balanced",
+        "tc.par2",
+    ];
     compat_args.extend_from_slice(&names);
     let compat_out = std::process::Command::new(&par2_bin)
         .args(&compat_args)
@@ -274,7 +291,15 @@ fn cli_large_slice_adaptive_partial_pass() {
     }
 
     let run = |output: &str, extra: &[&str]| {
-        let mut args = vec!["-O", "-s4", "-r50%", "-t4", "-o", output];
+        let mut args = vec![
+            "-O",
+            "-s4",
+            "-r50%",
+            "-t4",
+            "--io-profile=balanced",
+            "-o",
+            output,
+        ];
         args.extend_from_slice(extra);
         args.extend_from_slice(&names);
         let out = std::process::Command::new(&rust_bin)
