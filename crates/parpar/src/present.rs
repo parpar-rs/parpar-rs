@@ -91,6 +91,18 @@ pub fn friendly_size(mut s: f64) -> String {
     )
 }
 
+/// Estimated time remaining, compact form: `42s`, `2m05s`, `1h03m`.
+pub fn format_eta(secs: f64) -> String {
+    let s = secs.max(0.0).round() as u64;
+    if s >= 3600 {
+        format!("{}h{:02}m", s / 3600, (s % 3600) / 60)
+    } else if s >= 60 {
+        format!("{}m{:02}s", s / 60, s % 60)
+    } else {
+        format!("{}s", s)
+    }
+}
+
 /// JS number -> display string (integer text when integral).
 pub fn js_num(n: f64) -> String {
     // `n as i64` saturates for |n| > i64::MAX (integral f64 up to 1e21
@@ -434,6 +446,11 @@ struct ProgressDetails<'a> {
 
 const INPUT_RATE_WINDOW: std::time::Duration = std::time::Duration::from_secs(5);
 
+/// Rolling window for the progress-rate used by the ETA estimate: longer
+/// than the input-rate window since pass/write boundaries stall progress
+/// briefly and a short window would zero the estimate out.
+const ETA_RATE_WINDOW: std::time::Duration = std::time::Duration::from_secs(10);
+
 /// Shared progress-ticker state.
 pub struct Ticker {
     pub state: Arc<Mutex<ProgressState>>,
@@ -468,6 +485,7 @@ impl Ticker {
         let handle = std::thread::spawn(move || {
             let mut input_samples = std::collections::VecDeque::with_capacity(32);
             input_samples.push_back((std::time::Instant::now(), 0u64));
+            let mut progress_samples = std::collections::VecDeque::with_capacity(64);
             while !stop2.load(Ordering::Relaxed) {
                 let (lock, cv) = &*wake2;
                 let g = lock.lock().unwrap();
@@ -513,6 +531,26 @@ impl Ticker {
                 } else {
                     0.0
                 };
+                // ETA from the progress rate over a rolling window:
+                // remaining work units / units-per-second. Computed here on
+                // the tick only - the pipeline just updates counters.
+                progress_samples.push_back((now, current_progress));
+                while progress_samples.len() > 1 {
+                    let too_old = progress_samples
+                        .front()
+                        .map(|(t, _)| now.duration_since(*t) > ETA_RATE_WINDOW)
+                        .unwrap_or(false);
+                    if !too_old {
+                        break;
+                    }
+                    progress_samples.pop_front();
+                }
+                let eta_secs = progress_samples.front().and_then(|(t0, p0)| {
+                    let span = now.duration_since(*t0).as_secs_f64();
+                    let rate = (current_progress - p0) / span;
+                    (span >= 1.0 && rate > 0.0)
+                        .then(|| (total_progress - current_progress).max(0.0) / rate)
+                });
                 let details = if s.current_state == "Calculating" {
                     let file_name = s
                         .current_input_file
@@ -531,6 +569,7 @@ impl Ticker {
                     perc.min(99.99),
                     Some((s.pass, s.subpass, s.cur_pass_slice)),
                     details,
+                    eta_secs,
                 );
                 drop(s);
             }
@@ -558,6 +597,7 @@ fn format_progress_text(
     state: &str,
     percent: f64,
     details: Option<ProgressDetails<'_>>,
+    eta_secs: Option<f64>,
     is_tty: bool,
 ) -> String {
     // JS: parts = pct.toLocaleString().match(/^([0-9]+)([.,][0-9]+)?$/);
@@ -591,6 +631,11 @@ fn format_progress_text(
             }
         }
     }
+    if let Some(eta) = eta_secs {
+        if eta.is_finite() {
+            suffix.push_str(&format!("  ETA {}", format_eta(eta)));
+        }
+    }
 
     if is_tty {
         // Variable-length rate/file text needs an explicit erase, unlike
@@ -608,6 +653,7 @@ fn write_progress_detail(
     percent: f64,
     extra: Option<(u32, u32, u64)>,
     details: Option<ProgressDetails<'_>>,
+    eta_secs: Option<f64>,
 ) {
     if json {
         let mut o = serde_json::Map::new();
@@ -631,6 +677,11 @@ fn write_progress_detail(
                 o.insert("file_name".into(), serde_json::json!(file_name));
             }
         }
+        if let Some(eta) = eta_secs {
+            if eta.is_finite() {
+                o.insert("eta_seconds".into(), jnum((eta * 10.0).round() / 10.0));
+            }
+        }
         print_json("progress", o);
         return;
     }
@@ -641,7 +692,7 @@ fn write_progress_detail(
         "stdout" => std::io::stdout().is_terminal(),
         _ => std::io::stderr().is_terminal(),
     };
-    let line = format_progress_text(state, percent, details, is_tty);
+    let line = format_progress_text(state, percent, details, eta_secs, is_tty);
     if sink == "stdout" {
         let mut h = std::io::stdout().lock();
         note_write_failure(h.write_all(line.as_bytes()).and_then(|_| h.flush()));
@@ -659,7 +710,7 @@ pub fn write_progress(
     percent: f64,
     extra: Option<(u32, u32, u64)>,
 ) {
-    write_progress_detail(sink, json, state, percent, extra, None);
+    write_progress_detail(sink, json, state, percent, extra, None, None);
 }
 
 #[cfg(test)]
@@ -670,11 +721,11 @@ mod tests {
     #[test]
     fn progress_text_preserves_legacy_format_without_details() {
         assert_eq!(
-            format_progress_text("Calculating", 71.87, None, false),
+            format_progress_text("Calculating", 71.87, None, None, false),
             "Calculating       :  71.87%\r"
         );
         assert_eq!(
-            format_progress_text("Finished", 100.0, None, false),
+            format_progress_text("Finished", 100.0, None, None, false),
             "Finished          : 100.00%\r"
         );
     }
@@ -686,9 +737,34 @@ mod tests {
             file_name: Some("dir/data.bin"),
         };
         assert_eq!(
-            format_progress_text("Calculating", 71.87, Some(details), false),
+            format_progress_text("Calculating", 71.87, Some(details), None, false),
             "Calculating       :  71.87%  123.4 MB/s  dir/data.bin\r"
         );
+    }
+
+    #[test]
+    fn progress_text_appends_eta() {
+        assert_eq!(
+            format_progress_text("Writing", 42.0, None, Some(83.0), false),
+            "Writing           :  42.00%  ETA 1m23s\r"
+        );
+        assert_eq!(
+            format_progress_text("Calculating", 10.0, None, Some(3723.4), false),
+            "Calculating       :  10.00%  ETA 1h02m\r"
+        );
+        // unknown / non-finite estimates stay hidden
+        assert_eq!(
+            format_progress_text("Calculating", 0.0, None, Some(f64::INFINITY), false),
+            "Calculating       :   0.00%\r"
+        );
+    }
+
+    #[test]
+    fn format_eta_compact_units() {
+        assert_eq!(super::format_eta(45.4), "45s");
+        assert_eq!(super::format_eta(83.0), "1m23s");
+        assert_eq!(super::format_eta(3723.0), "1h02m");
+        assert_eq!(super::format_eta(-3.0), "0s");
     }
 
     #[test]

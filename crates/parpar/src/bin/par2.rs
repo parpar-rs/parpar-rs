@@ -102,6 +102,7 @@ struct CliProgress {
     current: AtomicU64,
     last_fraction: AtomicU32,
     last_print_ns: AtomicU64,
+    phase_start_ns: AtomicU64,
     start: Instant,
     output: Mutex<()>,
 }
@@ -115,6 +116,7 @@ impl CliProgress {
             current: AtomicU64::new(0),
             last_fraction: AtomicU32::new(u32::MAX),
             last_print_ns: AtomicU64::new(0),
+            phase_start_ns: AtomicU64::new(0),
             start: Instant::now(),
             output: Mutex::new(()),
         }
@@ -124,10 +126,9 @@ impl CliProgress {
         self.current.store(0, Ordering::Relaxed);
         self.total.store(total, Ordering::Relaxed);
         self.last_fraction.store(u32::MAX, Ordering::Relaxed);
-        self.last_print_ns.store(
-            self.start.elapsed().as_nanos().min(u64::MAX as u128) as u64,
-            Ordering::Relaxed,
-        );
+        let now = self.start.elapsed().as_nanos().min(u64::MAX as u128) as u64;
+        self.last_print_ns.store(now, Ordering::Relaxed);
+        self.phase_start_ns.store(now, Ordering::Relaxed);
         *self.label.lock().unwrap() = label.to_string();
         self.print(true);
     }
@@ -176,11 +177,20 @@ impl CliProgress {
         if !force && frac < 1000 && now.saturating_sub(last) < 50_000_000 {
             return;
         }
+        // ETA from elapsed time in this phase vs the fraction done - cheap
+        // enough for the throttled tick and never touched by the hot path.
+        let eta_str = if frac > 0 && frac < 1000 {
+            let elapsed_ns = now.saturating_sub(self.phase_start_ns.load(Ordering::Relaxed));
+            let eta_ns = (elapsed_ns as u128 * (1000 - frac) as u128 / frac as u128) as u64;
+            format!("  ETA {}", parpar::present::format_eta(eta_ns as f64 / 1e9))
+        } else {
+            String::new()
+        };
         let label = self.label.lock().unwrap().clone();
         let mut out = std::io::stdout().lock();
         use std::io::Write;
         if out
-            .write_all(format!("{}{}.{}%\r", label, frac / 10, frac % 10).as_bytes())
+            .write_all(format!("{}{}.{}%{}\r", label, frac / 10, frac % 10, eta_str).as_bytes())
             .and_then(|_| out.flush())
             .is_ok()
         {

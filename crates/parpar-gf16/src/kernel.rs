@@ -322,6 +322,18 @@ pub fn auto_id() -> i32 {
 }
 
 pub fn pick(method_id: i32) -> Box<dyn GfKernel> {
+    // tests override auto-selection for machine-independent layout tuning:
+    // pass planning reads grouping/chunk sizing off the auto kernel, so
+    // machines with different SIMD support otherwise compute different
+    // pass counts for identical inputs
+    let method_id = if method_id == 0 {
+        std::env::var("PARPAR_FORCE_METHOD")
+            .ok()
+            .and_then(|v| v.parse::<i32>().ok())
+            .unwrap_or(0)
+    } else {
+        method_id
+    };
     #[cfg(target_arch = "x86_64")]
     {
         use std::arch::is_x86_feature_detected as f;

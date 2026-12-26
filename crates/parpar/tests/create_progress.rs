@@ -156,7 +156,7 @@ fn chunked_first_pass_accounts_for_whole_input_slices() {
 #[test]
 fn throttled_create_reports_rate_and_filename_on_ticks() {
     let fx = Fixture::build("ticks");
-    let data = vec![0x5au8; 512 * 1024];
+    let data = vec![0x5au8; 1024 * 1024];
     std::fs::write(fx.dir.join("data.bin"), &data).unwrap();
 
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_parpar"))
@@ -181,7 +181,11 @@ fn throttled_create_reports_rate_and_filename_on_ticks() {
     );
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(
-        err.contains(" MB/s  data.bin\r"),
+        err.contains(" MB/s  data.bin"),
         "progress tick lacked rate and filename: {err:?}"
+    );
+    assert!(
+        err.contains("  ETA "),
+        "progress tick lacked an ETA estimate: {err:?}"
     );
 }
