@@ -24,6 +24,13 @@ The repo has pre-existing rustfmt drift (e.g. parts of `verify_repair.rs`, `e2e_
 - perf-regression reuses `target/perf-regression-worktree` - do not delete that worktree.
 - `e2e_integration` tests share `CLI_TEST_MUTEX`: one panic poisons it and cascades `PoisonError` failures into sibling tests. When a CI run shows many failures, only the FIRST non-PoisonError one is real.
 
+## Benchmark machines (benchboxes)
+
+- Official benchmark rows come from dedicated linuxkit VMs on the tailnet (aarch64 Apple Silicon; the M3 row was measured on `parpar-benchbox-1` at 100.66.204.92). Reach them with `ssh root@<tailscale-ip>`; they are not always online.
+- Inside a box: `/src` is a clone of this repo. `bench-sync [branch|tag|sha]` fetches+checks out+`cargo build --release` (no arg = rebuild current checkout); `bench [args]` runs `scripts/bench.py` with references wired in (`--small` for the reduced dataset). `update-upstream-parpar` pulls+builds animetosho/ParPar master into `/opt/parpar-js`.
+- References live in `/opt`: `parpar-js` (upstream Node.js ParPar, needs node from `/opt/node`), `turbo-par2`. Run `update-upstream-parpar` before any create benchmark run - the reference must track upstream master.
+- Boxes are disposable containers; manual installs under `/opt` vanish if the image is rebuilt. The image bakes them in via `scripts/benchbox-entrypoint.sh`.
+
 ## Test/tuning environment hooks
 
 Undocumented but intentional (grep `PARPAR_` / `PAR2_` in sources for the full set):
