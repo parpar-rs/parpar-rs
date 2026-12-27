@@ -3,6 +3,13 @@ on:
   workflow_dispatch:
   push:
     branches-ignore: [exp/**]
+  pull_request:
+
+# One active run per branch: a push to a PR branch fires both push and
+# pull_request runs for the same code; keep only the newest.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
 
 permissions:
   contents: read

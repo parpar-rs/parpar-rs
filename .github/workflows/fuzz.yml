@@ -11,6 +11,10 @@ on:
     # weekly deep run; per-push runs are short smoke passes
     - cron: '33 6 * * 0'
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
