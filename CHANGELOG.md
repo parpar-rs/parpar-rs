@@ -4,13 +4,20 @@ Notable user-facing changes per release, curated from git history.
 Releases are tagged `vX.Y.Z`; the crate version in `crates/parpar/Cargo.toml`
 is authoritative.
 
-## Unreleased
+## v0.8.8 (2026-12-27)
 
 ### Added
 - `--io-profile` (create/verify/repair): I/O tuning profiles `hdd`, `balanced`,
   `ssd` plus `auto` detection from Linux sysfs queue attributes
 - ETA display on create, verify and repair progress output (`eta_seconds` in
   JSON progress events)
+
+### Performance
+- Apple Silicon creation: real SHA3/CLMUL multiply with paired width-64 output
+  passes, paired-file x4 input hashing, lockstep MD5 x2 kernel and
+  Apple-specific batching/work-stealing. M4 create-multi 4.17s -> 2.09s,
+  M3 1.86s - roughly 2x faster, and ~1.6-2.2x ahead of upstream Node.js
+  ParPar on both machines
 
 ### Fixed
 - Repair memory usage: a 21G repair set that previously exceeded 15G RSS now
