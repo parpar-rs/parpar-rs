@@ -256,7 +256,7 @@ pub fn parse(argv0_op: Option<Operation>, args: &[String]) -> ParseOutcome {
             };
             match IoProfile::parse(&val) {
                 Some(p) => out.io_profile = p,
-                None => return ParseOutcome::Error(format!("Invalid io-profile option: {}", a)),
+                None => return ParseOutcome::Error(format!("Invalid io-profile option: {}", val)),
             }
             idx += 1;
             continue;
