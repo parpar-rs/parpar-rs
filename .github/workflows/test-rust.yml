@@ -140,7 +140,7 @@ jobs:
   test-qemu:
     name: cargo test (qemu cross-arch)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 75
     # TCG emulation cannot meet any meaningful throughput floor
     env:
       PARPAR_PERF: "0"
