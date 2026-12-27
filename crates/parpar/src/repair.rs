@@ -214,8 +214,18 @@ pub fn repair_set_with_progress(
     } else {
         None
     };
-    // an Auto profile inspects the device holding the input data
-    let io_profile = io_profile.resolve(&[base_dir]);
+    // an Auto profile inspects the devices holding the input data; slice
+    // sources may live outside base_dir via extra scan paths
+    let mut detect: Vec<&Path> = vec![base_dir];
+    let mut seen = std::collections::HashSet::from([base_dir]);
+    for f in &verification.files {
+        for s in &f.slices {
+            if s.state != crate::verify::SliceState::Missing && seen.insert(s.source.as_path()) {
+                detect.push(s.source.as_path());
+            }
+        }
+    }
+    let io_profile = io_profile.resolve(&detect);
     let io_gate_obj;
     let io_gate = match io_profile.verify_io_workers() {
         0 => None,
