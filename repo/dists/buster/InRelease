@@ -2,7 +2,7 @@
 Hash: SHA512
 
 Codename: buster
-Date: Sun, 27 Dec 2026 12:35:19 UTC
+Date: Sun, 27 Dec 2026 12:35:22 UTC
 Architectures: amd64 arm64
 Components: main
 Description: smeinecke/parpar-rs
@@ -29,17 +29,17 @@ SHA256:
  48bdb7e7b637f1744a9fe2e640f4bbe65dd432091afa954a4f9db52e00dc0337 69 main/binary-arm64/Release
 -----BEGIN PGP SIGNATURE-----
 
-iQIzBAEBCgAdFiEEDFFbHJcTQ/ucxRxAp/sad7OSwO8FAmsxBgcACgkQp/sad7OS
-wO9yEA/8C+fStBCsKBw4yMA+Kj18dlDEYCEqFACuYoKETcae6apnc3410qksCAao
-4Wv4yKDK1bzI/OXKNoat3/1rnvMfPCr9y+PntyE8fhkauEOemzlUHEfba63QAERx
-MNhAGtQdujbFkSIwvehHMa2Oc1sCeMJ4jy9dhRwLf/YTwYdfhDkKwGwZ22yB3Uaw
-n97Q23iV3TCBsdrjnK4+Lj9IBQxczrUuZZeUObwoggS4H6+2vo/vZ9WIqYH0H+Vd
-A6UYtVGZqK9KiGkwGPlYcoa1a4wI3BzKvGTsCCjJexbGLh/OFGFurJCSPuILEOzk
-YZUKlySNx1HPnRlvzB8dwrtVtwH1gtj7ZTVs6yW/iS1eRRtnA98K2eU7ogMgSlu2
-yOVBcYAlj31KZ2SFToWbBBsQpsgvXiys5HZRNTCbGK6s5ldnazyuDSpPxPWe+SSQ
-VkyJE5mvcaNjmKrSkl1AH102iaxMQphjxX7oX6JeuzHxrqdUB0ru9UW0oQ/mW1j1
-+CzYSgqUPVEpgcUK8em8ax3nzev71CZXwG7sruPjXiVsBsgJw34KR95k63MIM4/o
-tYsVphRFp9GPXxAaPYVyLZeNRgs7rouL2hqBHBr/ejuCveKUXZtW5C5Smlkt+bTq
-ZGILYH50SvPY4ZGQQM94qzKjAGp8pVxViTug92VoA767GeXjny8=
-=an0x
+iQIzBAEBCgAdFiEEDFFbHJcTQ/ucxRxAp/sad7OSwO8FAmsxBgoACgkQp/sad7OS
+wO9/qA//d2MqNf+u9tEIcb2fakEXm2yuA4BxTg4RfNM7QwIAZ8cqk8W8eqtYXO/G
+Kx551yj0NQcwbCFTiRjopcZ+lGxlOPgKiebvNqEHxpxaD/RHp1YMhfOEwRqVO53w
+cBaWbFMqZfq2rjenUzlKQEkjqcr82hiw4I21t+jfKBPqgEIj/lFHy4pnqQGqkiR2
+A9UMx4m5NQ4yG/6KHAdXfxVIMgCxJgluk7Rgv1i7lDvjMSftMwG5RvNOWEycoRD6
+otboZioldaNXswpV6l/D4vcUhujOwOBaXN1BnKg6INJzJ6KuqDzcAaiew+yZu5UC
+Y4erNZQUQ7rV6KXW9xRDVTN+0Fp0TDFTrYXuY/ZmbZRo4Arw0iTQ/Msvhxdws66+
+8cZL6IYVNGlU7iplI5hCQXMIoBQ9gaPcS65HH6keQ1PX00mv24pXog++DtGz34w6
+FJMsfOApciJntKLUQbCzB9jxfGnP2KiKBarhyfr4tm7/xSdg472eHIsuIV929y1d
+rEJiqelMHzwqqdpwt+r5luM1cxE7r5/2OGv6JK2s3yQHV3Q7rgq4sCXnBezT1Ei9
+je2sGjl64+SwGbcySG44HlgRCprpu5JDIMz7k2UPkIxFZbtslJ2ka5ESG1KsBBX+
+UXM/tVaZwNubObmJeH1KSBzl8TqoDSQSyg8Abv2xw4ZfJ/av/PY=
+=O1QJ
 -----END PGP SIGNATURE-----
