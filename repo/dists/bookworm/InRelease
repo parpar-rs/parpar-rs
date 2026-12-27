@@ -2,7 +2,7 @@
 Hash: SHA512
 
 Codename: bookworm
-Date: Fri, 25 Dec 2026 17:34:30 UTC
+Date: Sun, 27 Dec 2026 12:35:14 UTC
 Architectures: amd64 arm64
 Components: main
 Description: smeinecke/parpar-rs
@@ -29,17 +29,17 @@ SHA256:
  48bdb7e7b637f1744a9fe2e640f4bbe65dd432091afa954a4f9db52e00dc0337 69 main/binary-arm64/Release
 -----BEGIN PGP SIGNATURE-----
 
-iQIzBAEBCgAdFiEEDFFbHJcTQ/ucxRxAp/sad7OSwO8FAmsuqSYACgkQp/sad7OS
-wO9c5hAAnaCkRPtfUqUsIML/24xemJIZqnol0qQrBmZiFZq0lbh3WhrMrnMEOtlA
-LRkqhYowzokk/SmKqOL1q0RqD4i3WjInx6d8tG7NuLcLwy/s0SNG3W7wicPXow4Z
-q0gHL5wM47jYxeC8SUCYzglGrDMnr3nD6gctKToU/DxvUbrTlaY5ppBJ9+zFdxzZ
-mpWgMLA2Dw1ak6xkgTi+IWkIj1EumtahRVHjoh59+9V4NVSRJq59ZWd/WLek4BF0
-iv5BEYPCHaeHRklKgVB8F+tlQ+meOCWT91kIOIufffzlpoy8olF6RlqeqMGJVFIW
-M8CWSu/gWH35r9jh/ZTpXjhsNn49zEVw+yEWZlB0zmH+l3N8BNC7WAwXIztprNR4
-D0PhPROaxgxsV/cgY4WKguwesfBdo7CE/xrFP4PFY9AhdhhLlqTWvYUoyfjIxMvk
-08gqdl6RssGfe3DuEZW8tTY0H8+kbAbD6fl9oytnskVrbbkck9uq9SHdNcJQsbK3
-cIE1UPiW2O3zmWHQlLDEL+JUtYZ29m8IX48Meq6IvAvLVmskKTWxpRWzjCKPJn7I
-77Xoa8s5Mxl4RmyggW8suZlyyIpDdDlNfvAGXICJ+SMaWn4CvW8yhmEC0ibIjmOi
-lnAsgCacV+cSANp3beYOG1smAOWnhKdcB30l0St7kA0rLuIJJTo=
-=YqdG
+iQIzBAEBCgAdFiEEDFFbHJcTQ/ucxRxAp/sad7OSwO8FAmsxBgIACgkQp/sad7OS
+wO+CgQ/8CSQvtabgu3CsSYsiFL2RroMEFCItEjX2PdrXHE6vRh/Cthy8Z9m+Vscs
+zBn2pG31AvvvwgB77aE1BCKMD2d+d3mOiD/wh7vDdvjMxMdshrX8lRs0H98HoTQs
+kJk8tQIsA0x9f5ZdDyQNh8zi//xS8rZd7hMFxkTvw1mT7d2ErWOp3W7rnAST7qLs
+jB6gzmuKByZwVI57i0BQf9DbdCzCcFjDDamo/FOMxqTxRIQUq19UJ7rQUfaPIByz
+H9dh+DN4vGsTyszALlfbKFu7HwSz094Ux/4xUaUQC0QMCIfW5xdQbeFmdMbcuwsy
+yiBXvoDY1cAmvqzcwt1uXn8G3z8h8S1sYZjVMtOecE2l5ypt75HWtHAvKk2OQhkL
+YGSf3Axxb7hbaFF2IeJ7d06owEquBh1pyDhc8sN/cQrFTxZYSmRIAD9KNBntvvuR
+BgmxYFKMozqqDqHVfjnjU6PbKUSnXmf63FIcSvr/eQuMZG+hTp2rMX2OIIqvhAJP
+PM4lYZC3OEy7zTVis6fv8Rz/kcOjZtRy3hg+D+0c+r6dQiOf2HSFt+UXQI+LMBt0
+15QpX7VgvQ0mam3kSui3qZZi3Rb9i5iDt0x2vTFJBPv1f6bvsDzSUp85FBECaBkA
+MX0HU7KC9gOjSToLM3DLXOabhcxOCmwRowAbACkkPXC/Hf2AV3w=
+=jEUK
 -----END PGP SIGNATURE-----
