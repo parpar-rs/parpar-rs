@@ -73,6 +73,33 @@ impl A64 {
     }
 }
 
+/// Whether this process is running on Apple aarch64 silicon. Linux arm64
+/// virtual machines expose Apple as implementer 0x61; native macOS/iOS
+/// aarch64 is Apple by construction. Always false off aarch64.
+pub fn is_apple_arm() -> bool {
+    if !cfg!(target_arch = "aarch64") {
+        return false;
+    }
+    if cfg!(target_os = "macos") || cfg!(target_os = "ios") {
+        return true;
+    }
+    #[cfg(all(target_arch = "aarch64", target_os = "linux"))]
+    {
+        if let Ok(cpuinfo) = std::fs::read_to_string("/proc/cpuinfo") {
+            for line in cpuinfo.lines() {
+                if let Some(v) = line.strip_prefix("CPU implementer") {
+                    if let Some(hex) = v.split(':').nth(1).map(|s| s.trim()) {
+                        if hex.eq_ignore_ascii_case("0x61") {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
 /// Default for the expanded-input staging path (PARPAR_EXPANDED_INPUT).
 /// Hoisting the deinterleave out of the per-output loop wins on
 /// Neoverse-N1 but the 1.5x scratch stream measurably loses on Apple
@@ -84,22 +111,11 @@ pub fn default_expanded_input() -> bool {
     if !cfg!(target_arch = "aarch64") {
         return false;
     }
-    if cfg!(target_os = "macos") || cfg!(target_os = "ios") {
+    if is_apple_arm() {
         return false;
     }
     #[cfg(target_os = "linux")]
     {
-        if let Ok(cpuinfo) = std::fs::read_to_string("/proc/cpuinfo") {
-            for line in cpuinfo.lines() {
-                if let Some(v) = line.strip_prefix("CPU implementer") {
-                    if let Some(hex) = v.split(':').nth(1).map(|s| s.trim()) {
-                        if hex.eq_ignore_ascii_case("0x61") {
-                            return false;
-                        }
-                    }
-                }
-            }
-        }
         return has_arm_crypto();
     }
     #[cfg(not(target_os = "linux"))]

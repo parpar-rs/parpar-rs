@@ -14,10 +14,10 @@
 # volunteer needs.
 
 # ---- comparison implementations (same pins as Dockerfile.bench) ----
-# par2cmdline-turbo static binary + ParPar's bundled-node musl release
-# binary, pinned to the versions BENCHMARKS.md measures against.
+# par2cmdline-turbo static binary. The create reference is upstream
+# Node.js ParPar master, built below - not the smeinecke/ParPar Rust
+# continuation release binary.
 FROM debian:bookworm-slim AS refs
-ARG PARPAR_VER=v0.6.0
 ARG TURBO_VER=v1.5.0
 ARG TARGETARCH
 RUN set -eux; \
@@ -27,26 +27,36 @@ RUN set -eux; \
     arch=$([ "${TARGETARCH:-amd64}" = arm64 ] && echo arm64 || echo amd64); \
     curl -fsSL "https://github.com/animetosho/par2cmdline-turbo/releases/download/${TURBO_VER}/par2cmdline-turbo-${TURBO_VER#v}-linux-${arch}.zip" -o /tmp/turbo.zip; \
     unzip /tmp/turbo.zip -d /opt; \
-    mv /opt/par2 /opt/turbo-par2; \
-    curl -fsSL "https://github.com/smeinecke/ParPar/releases/download/${PARPAR_VER}/parpar-${PARPAR_VER}-linux-musl-${arch}.tar.xz" | tar xJ -C /opt; \
-    mv /opt/parpar /opt/parpar-ref
+    mv /opt/par2 /opt/turbo-par2
 
 # tailscale binaries (upstream multi-arch image: amd64 + arm64 for Apple Silicon)
 FROM tailscale/tailscale:stable AS tailscale
 
 # ---- runtime: full rust toolchain so any pushed ref builds in place ----
 FROM rust:bookworm
+ARG NODE_VER=v22.14.0
+ARG TARGETARCH
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      git openssh-server python3 ca-certificates curl \
+      git openssh-server python3 ca-certificates curl xz-utils \
  && rm -rf /var/lib/apt/lists/*
+RUN set -eux; \
+    nodearch=$([ "${TARGETARCH:-amd64}" = arm64 ] && echo arm64 || echo x64); \
+    curl -fsSL "https://nodejs.org/dist/${NODE_VER}/node-${NODE_VER}-linux-${nodearch}.tar.xz" | tar xJ -C /opt; \
+    mv "/opt/node-${NODE_VER}-linux-${nodearch}" /opt/node; \
+    git clone --depth 1 --branch master https://github.com/animetosho/ParPar.git /opt/parpar-js; \
+    cd /opt/parpar-js; \
+    export PATH=/opt/node/bin:$PATH; \
+    npm install --production; \
+    npm cache clean --force
 COPY --from=refs /opt/turbo-par2 /opt/turbo-par2
-COPY --from=refs /opt/parpar-ref /opt/parpar-ref
 COPY --from=tailscale /usr/local/bin/tailscaled /usr/local/bin/tailscaled
 COPY --from=tailscale /usr/local/bin/tailscale /usr/local/bin/tailscale
 COPY scripts/benchbox-entrypoint.sh /usr/local/bin/benchbox-entrypoint
 COPY scripts/benchbox-sync.sh       /usr/local/bin/bench-sync
 COPY scripts/benchbox-bench.sh      /usr/local/bin/bench
+COPY scripts/update-upstream-parpar.sh /usr/local/bin/update-upstream-parpar
 RUN chmod +x /usr/local/bin/benchbox-entrypoint \
-             /usr/local/bin/bench-sync /usr/local/bin/bench
+             /usr/local/bin/bench-sync /usr/local/bin/bench \
+             /usr/local/bin/update-upstream-parpar
 ENTRYPOINT ["benchbox-entrypoint"]
