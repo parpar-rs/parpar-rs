@@ -78,7 +78,7 @@ python3 scripts/perf_regress.py --base HEAD^ --candidate HEAD
 | Alder Lake-N | x86-64 | Intel N100 (Gracemont) | 4C/4T | GFNI, AVX2, VAES, VPCLMULQDQ | Affine (GFNI+AVX2) | 0.6.0 |
 | Apple M4 | aarch64 | Apple M4 | 8 CPU | NEON, PMULL, SHA3 | CLMul (SHA3) | master f4fe1ce (Node.js) |
 | Apple M3 | aarch64 | Apple M3 | 11 CPU | NEON, PMULL, SHA3 | CLMul (SHA3) | master f4fe1ce (Node.js) |
-| Sandy Bridge Mobile | x86-64 | Intel Core i5-2415M, 2.30GHz (Mac mini 2011, macOS) | 2C/4T | AVX, SSSE3 | Shuffle (SSSE3) | master f4fe1ce (Node.js) |
+| Sandy Bridge Mobile | x86-64 | Intel Core i5-2415M, 2.30GHz (Mac mini 2011, Linux) | 2C/4T | AVX, SSSE3 | Xor-Jit (SSE2) | master f4fe1ce (Node.js) |
 | Cortex-A72 | aarch64 | Broadcom BCM2711 Cortex-A72, 1.50GHz (Pi 4) | 4C/4T | NEON, CRC32 | CLMul (NEON) | 0.6.0 |
 | Atom N2800 | x86-64 | Intel Atom N2800, 1.86GHz (Bonnell) | 2C/4T | SSSE3 (no SSE4/AVX) | XOR-Jit (SSE2) | n/a |
 | Core 2 Duo | x86-64 | Intel Core 2 Duo E7500, 2.93GHz (Wolfdale) | 2C/2T | SSSE3 (no SSE4.2/AVX) | Shuffle (SSSE3) | n/a |
@@ -95,10 +95,13 @@ Comparability notes:
   Node.js ParPar master `f4fe1ce`, run as `parpar.js` with Node.js
   v22.14.0.
 - The Sandy Bridge mobile row was measured on a 2011 Intel Mac mini
-  (Macmini5,1, i5-2415M, macOS 15) with the dataset on a hdiutil RAM
-  disk - macOS has no tmpfs, and on the 8 GiB host some ramdisk pages
-  live compressed; cpu/wall ratios confirm the runs stayed
-  compute-bound. Same reference: upstream master `f4fe1ce` under
+  (Macmini5,1, i5-2415M, 8 GiB). The parpar-rs and turbo cells are a
+  Linux Mint run with the dataset on tmpfs; the upstream-parpar cells
+  keep the earlier macOS 15 run (hdiutil RAM disk) where upstream
+  performs measurably better - on Linux its multi-file create
+  regresses to ~35-45 s, while its turbo sibling holds steady, so the
+  macOS numbers are kept as upstream's best measured configuration.
+  Same reference version on both: upstream master `f4fe1ce` under
   Node.js v22.14.0, plus par2cmdline-turbo 1.5.0.
 - The Zen 5 and Cortex-A72 rows used the reduced `--small` dataset
   (1 GiB single + 10x50 MiB multi); internally consistent per row but
@@ -176,8 +179,8 @@ Wall clock (cpu time in parentheses). Lower is better.
 | multi | **1.86 s** (16.7 cpu-s) | 4.02 s (32.8 cpu-s) | 3.91 s (26.5 cpu-s) |
 | single | **3.11 s** (18.3 cpu-s) | 4.43 s (34.6 cpu-s) | 4.04 s (27.5 cpu-s) |
 | **Sandy Bridge mobile** | | | |
-| multi | 42.96 s (136 cpu-s) | **33.33 s** (118.1 cpu-s) | 33.61 s (117.7 cpu-s) |
-| single | 47.18 s (145.6 cpu-s) | **34.11 s** (124.6 cpu-s) | 34.51 s (125.3 cpu-s) |
+| multi | **29.02 s** (94.9 cpu-s) | 33.33 s (118.1 cpu-s) | 33.38 s (128.7 cpu-s) |
+| single | **31.75 s** (104.6 cpu-s) | 34.11 s (124.6 cpu-s) | 34.93 s (135.2 cpu-s) |
 | **Cortex-A72** | | | |
 | multi | **5.18 s** (17 cpu-s) | 8.24 s (28 cpu-s) | 5.36 s (17 cpu-s) |
 | single | 17.32 s (55 cpu-s) | 29.87 s (103 cpu-s) | **16.73 s** (59 cpu-s) |
@@ -250,23 +253,27 @@ Wall clock (cpu time in parentheses). Lower is better.
   lands on a lookup-class kernel and trails ~3.4x behind at ~3.3x the
   cpu. Before the fix parpar-rs auto-selected Lookup as well (14.4 s
   / 449 cpu-s - worse than ParPar's pick); shuffle-sse is ~3x faster
-  than any table-lookup variant measured. The mobile 2C/4T row below
-  shows where that picture ends under thread starvation.
-- **Sandy Bridge mobile (i5-2415M, 2C/4T): the low-core wall.** The
-  first pre-AVX2 row measured against the real upstream Node.js
-  ParPar - and the first machine where upstream leads both create
-  shapes: 33.3 s vs our 43.0 s multi, 34.1 vs 47.2 single, with
-  turbo inseparable from upstream (it vendors the same gf16 kernels).
-  It is not the kernel: forcing our `xorjit-sse` runs ~3x slower than
-  the auto-selected Shuffle (SSSE3) - Sandy Bridge's pshufb is real
-  hardware, unlike the microcoded atoms xorjit exists for. It is not
-  thread count either: `-t4` trades ~1-3 s of wall for ~15 more
-  cpu-s. The residue is pipeline structure: on two hyperthreaded
-  cores the three-thread crew plus feed/hash/output lanes
-  oversubscribe, and burn ~15% more cpu than upstream's leaner
-  single-process pipeline on the same math. Verify-single still wins
-  2.3x; verify-multi flips to turbo; repair and scan are statistical
-  ties.
+  than any table-lookup variant measured. On the mobile 2C/4T row
+  below the picture continues - but only after the xorjit blob-pool
+  fix lets the jit kernel actually run there.
+- **Sandy Bridge mobile (i5-2415M, 2C/4T): a kernel bug masquerading
+  as a pipeline wall.** The first measurement of this machine (on
+  macOS, with Shuffle SSSE3 auto-selected) had upstream leading both
+  create shapes ~30% - and an early forced `xorjit-sse` run looked
+  ~3x slower, apparently confirming the shuffle pick. That reading
+  was wrong: the per-coefficient jit blob cache keyed on (coeff,
+  add), so large create shapes emit ~93 MiB of code, overran the
+  32 MiB pool cap, and every remaining multiply silently fell back
+  to a ~2.4 GB/s scalar path - 4.9M fallbacks per run. Emitting only
+  the accumulate blob per coefficient halves the space below a
+  64 MiB cap; fully engaged, the jit then beats the shuffle kernel
+  1.4x on Sandy Bridge's deep-OoO core (30.7 vs 43.2 s
+  create-multi), so dispatch now prefers it on all AVX-era cores
+  without AVX2 - same reasoning as the Penryn/Nehalem bucket. On the
+  Linux re-measurement parpar-rs sweeps every row: ~29 s multi vs
+  upstream's best-config 33.3, 31.8 vs 34.1 single, and the
+  verify-multi loss under macOS turns out to have been paging noise
+  - under tmpfs it is 2.35 vs 3.95 s in our favor.
 - **Bonnell Atom (N2800): full parity on creation, wins everywhere
   else.** This was the one machine class where turbo won creation; it
   no longer does. The campaign had three distinct phases. First, the
@@ -531,8 +538,8 @@ baseline is turbo.
 | single | **0.44 s** (4.5 cpu-s) | 2.99 s (3 cpu-s) | **6.8x** |
 | multi | **0.43 s** (4.4 cpu-s) | 1.64 s (3 cpu-s) | **3.81x** |
 | **Sandy Bridge mobile** | | | |
-| single | **3.67 s** (9.5 cpu-s) | 8.50 s (8.4 cpu-s) | **2.32x** |
-| multi | 6.61 s (8.1 cpu-s) | **4.90 s** (8.9 cpu-s) | 0.74x |
+| single | **2.36 s** (8.9 cpu-s) | 7.01 s (7 cpu-s) | **2.97x** |
+| multi | **2.35 s** (8.8 cpu-s) | 3.95 s (7.5 cpu-s) | **1.68x** |
 | **Cortex-A72** | | | |
 | single | **1.86 s** (7 cpu-s) | 7.22 s (7 cpu-s) | **3.88x** |
 | multi | **0.97 s** (3 cpu-s) | 1.92 s (4 cpu-s) | **1.98x** |
@@ -558,10 +565,11 @@ from newer cores more than parpar-rs does, because parpar-rs is
 already parallel - fewer idle cores remain for a faster core to
 reclaim.
 
-The Sandy Bridge mobile row is the first verify-multi exception:
-on two hyperthreaded cores the parallel slice scheduling costs more
-than it reclaims, and turbo takes that row (~5 vs ~6.5 s) while
-verify-single still lands ~2.3x ahead.
+The Sandy Bridge mobile row looked like the first verify-multi
+exception under macOS (~5 vs ~6.5 s for turbo), but under Linux with
+the dataset on tmpfs parpar-rs takes it ~2.4 vs ~4.0 s - the earlier
+loss was compressed-ramdisk paging, not scheduling cost.
+verify-single lands ~3x ahead (2.36 vs 7.01 s).
 
 ## Results: repair
 
@@ -588,7 +596,7 @@ byte-identically.
 | Alder Lake-N (N100) | **3.80 s** (12 cpu-s) | 3.82 s (8 cpu-s) | 1.01x |
 | Apple M4 | **1.35 s** (6.7 cpu-s) | 2.33 s (5.3 cpu-s) | **1.73x** |
 | Apple M3 | **1.20 s** (8 cpu-s) | 2.40 s (5.7 cpu-s) | **2x** |
-| Sandy Bridge mobile | **8.22 s** (22.1 cpu-s) | 8.81 s (20.6 cpu-s) | **1.07x** |
+| Sandy Bridge mobile | **5.72 s** (18.4 cpu-s) | 8.13 s (20.3 cpu-s) | **1.42x** |
 | Cortex-A72 | **4.29 s** (12 cpu-s) | 4.75 s (11 cpu-s) | **1.11x** |
 | Atom N2800 (200 MiB, 10 MiB damage) | **1.47 s** | 2.44 s | **1.66x** |
 | Core 2 Duo E7500 (256 MiB, 8 MiB damage) | **1.66 s** | - | - |
@@ -628,7 +636,7 @@ the missing slices. Same measurement protocol as repair.
 | Alder Lake-N (N100) | 3.75 s (11 cpu-s) | **3.39 s** (7 cpu-s) | 0.9x |
 | Apple M4 | **1.31 s** (6 cpu-s) | 2.15 s (4.4 cpu-s) | **1.64x** |
 | Apple M3 | **1.21 s** (7.2 cpu-s) | 2.23 s (4.6 cpu-s) | **1.84x** |
-| Sandy Bridge mobile | **7.40 s** (17.8 cpu-s) | 8.23 s (17.7 cpu-s) | **1.11x** |
+| Sandy Bridge mobile | **4.92 s** (16.1 cpu-s) | 7.01 s (15.9 cpu-s) | **1.42x** |
 | Cortex-A72 | **3.90 s** (11 cpu-s) | 4.05 s (9 cpu-s) | 1.04x |
 
 The test files use independent random contents, so displaced slices

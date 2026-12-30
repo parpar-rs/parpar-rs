@@ -77,10 +77,13 @@ Comparability notes:
   Node.js ParPar master `f4fe1ce`, run as `parpar.js` with Node.js
   v22.14.0.
 - The Sandy Bridge mobile row was measured on a 2011 Intel Mac mini
-  (Macmini5,1, i5-2415M, macOS 15) with the dataset on a hdiutil RAM
-  disk - macOS has no tmpfs, and on the 8 GiB host some ramdisk pages
-  live compressed; cpu/wall ratios confirm the runs stayed
-  compute-bound. Same reference: upstream master `f4fe1ce` under
+  (Macmini5,1, i5-2415M, 8 GiB). The parpar-rs and turbo cells are a
+  Linux Mint run with the dataset on tmpfs; the upstream-parpar cells
+  keep the earlier macOS 15 run (hdiutil RAM disk) where upstream
+  performs measurably better - on Linux its multi-file create
+  regresses to ~35-45 s, while its turbo sibling holds steady, so the
+  macOS numbers are kept as upstream's best measured configuration.
+  Same reference version on both: upstream master `f4fe1ce` under
   Node.js v22.14.0, plus par2cmdline-turbo 1.5.0.
 - The Zen 5 and Cortex-A72 rows used the reduced `--small` dataset
   (1 GiB single + 10x50 MiB multi); internally consistent per row but
@@ -182,23 +185,27 @@ Wall clock (cpu time in parentheses). Lower is better.
   lands on a lookup-class kernel and trails ~3.4x behind at ~3.3x the
   cpu. Before the fix parpar-rs auto-selected Lookup as well (14.4 s
   / 449 cpu-s - worse than ParPar's pick); shuffle-sse is ~3x faster
-  than any table-lookup variant measured. The mobile 2C/4T row below
-  shows where that picture ends under thread starvation.
-- **Sandy Bridge mobile (i5-2415M, 2C/4T): the low-core wall.** The
-  first pre-AVX2 row measured against the real upstream Node.js
-  ParPar - and the first machine where upstream leads both create
-  shapes: 33.3 s vs our 43.0 s multi, 34.1 vs 47.2 single, with
-  turbo inseparable from upstream (it vendors the same gf16 kernels).
-  It is not the kernel: forcing our `xorjit-sse` runs ~3x slower than
-  the auto-selected Shuffle (SSSE3) - Sandy Bridge's pshufb is real
-  hardware, unlike the microcoded atoms xorjit exists for. It is not
-  thread count either: `-t4` trades ~1-3 s of wall for ~15 more
-  cpu-s. The residue is pipeline structure: on two hyperthreaded
-  cores the three-thread crew plus feed/hash/output lanes
-  oversubscribe, and burn ~15% more cpu than upstream's leaner
-  single-process pipeline on the same math. Verify-single still wins
-  2.3x; verify-multi flips to turbo; repair and scan are statistical
-  ties.
+  than any table-lookup variant measured. On the mobile 2C/4T row
+  below the picture continues - but only after the xorjit blob-pool
+  fix lets the jit kernel actually run there.
+- **Sandy Bridge mobile (i5-2415M, 2C/4T): a kernel bug masquerading
+  as a pipeline wall.** The first measurement of this machine (on
+  macOS, with Shuffle SSSE3 auto-selected) had upstream leading both
+  create shapes ~30% - and an early forced `xorjit-sse` run looked
+  ~3x slower, apparently confirming the shuffle pick. That reading
+  was wrong: the per-coefficient jit blob cache keyed on (coeff,
+  add), so large create shapes emit ~93 MiB of code, overran the
+  32 MiB pool cap, and every remaining multiply silently fell back
+  to a ~2.4 GB/s scalar path - 4.9M fallbacks per run. Emitting only
+  the accumulate blob per coefficient halves the space below a
+  64 MiB cap; fully engaged, the jit then beats the shuffle kernel
+  1.4x on Sandy Bridge's deep-OoO core (30.7 vs 43.2 s
+  create-multi), so dispatch now prefers it on all AVX-era cores
+  without AVX2 - same reasoning as the Penryn/Nehalem bucket. On the
+  Linux re-measurement parpar-rs sweeps every row: ~29 s multi vs
+  upstream's best-config 33.3, 31.8 vs 34.1 single, and the
+  verify-multi loss under macOS turns out to have been paging noise
+  - under tmpfs it is 2.35 vs 3.95 s in our favor.
 - **Bonnell Atom (N2800): full parity on creation, wins everywhere
   else.** This was the one machine class where turbo won creation; it
   no longer does. The campaign had three distinct phases. First, the
@@ -428,10 +435,11 @@ from newer cores more than parpar-rs does, because parpar-rs is
 already parallel - fewer idle cores remain for a faster core to
 reclaim.
 
-The Sandy Bridge mobile row is the first verify-multi exception:
-on two hyperthreaded cores the parallel slice scheduling costs more
-than it reclaims, and turbo takes that row (~5 vs ~6.5 s) while
-verify-single still lands ~2.3x ahead.
+The Sandy Bridge mobile row looked like the first verify-multi
+exception under macOS (~5 vs ~6.5 s for turbo), but under Linux with
+the dataset on tmpfs parpar-rs takes it ~2.4 vs ~4.0 s - the earlier
+loss was compressed-ramdisk paging, not scheduling cost.
+verify-single lands ~3x ahead (2.36 vs 7.01 s).
 
 ## Results: repair
 
