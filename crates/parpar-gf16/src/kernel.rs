@@ -451,22 +451,25 @@ pub fn pick(method_id: i32) -> Box<dyn GfKernel> {
                 _ => Box::new(crate::shuffle_avx2::ShuffleAvx2),
             };
         }
-        // Pre-AVX2 x86 (Sandy Bridge, Core 2, ...): the SSSE3
-        // nibble-shuffle kernel beats the byte-table lookup ~3x on wall
-        // and cpu (measured on 2x E5-2670: 4.6 vs 14.4 s create-multi).
-        // Exception: cores with a slow pshufb (Bonnell/Silvermont Atoms,
-        // cat cores) - the runtime-compiled XOR kernel is ~3x there.
+        // Pre-AVX2 x86 with fast pshufb and AVX (Sandy/Ivy Bridge): the
+        // runtime-compiled XOR kernel outruns the nibble shuffle - its
+        // straight-line pxor schedule exploits the deep OoO window while
+        // the shuffle's serial nibble-pipeline stalls. Measured on an
+        // i5-2415M Mac mini (create-multi 2 GiB: jit 30.7 s vs shuffle
+        // 43.2 s wall; create-single 37.1 s vs 45.2 s). Requires the
+        // accumulate-only blob scheme: the earlier (coeff, add) cache
+        // exhausted its pool on this shape and looked artificially slow.
         if f!("ssse3") && !x86_slow_pshufb() && f!("avx") {
             return match method_id {
                 m if m == method::LOOKUP => Box::new(Lookup),
                 2 => renamed(Lookup, 2, "Lookup (SSE2)"),
                 3 => renamed(Lookup, 3, "3-part Lookup"),
                 m if m == method::XOR_SSE => Box::new(crate::xor_sse::XorSse),
-                m if m == method::XORJIT_SSE => {
-                    Box::new(crate::xor_sse::XorJitSse(crate::xor_sse::XorSse))
+                m if m == method::SHUFFLE_SSE => {
+                    Box::new(crate::shuffle_sse::ShuffleSse)
                 }
                 11 => renamed(crate::shuffle_sse::ShuffleSse, 11, "Shuffle (AVX)"),
-                _ => Box::new(crate::shuffle_sse::ShuffleSse),
+                _ => Box::new(crate::xor_sse::XorJitSse(crate::xor_sse::XorSse)),
             };
         }
         // SSSE3-without-AVX (Penryn/Nehalem-class): the register-resident
