@@ -1,6 +1,6 @@
 {
   "schema": 1,
-  "updated": "2026-12-26",
+  "updated": "2026-12-30",
   "implementations": [
     {
       "id": "parpar-rs",
@@ -221,6 +221,18 @@
       "cores": "11 CPU",
       "isa": "NEON, PMULL, SHA3",
       "kernel": "CLMul (SHA3)",
+      "dataset": "full",
+      "upstream_parpar_version": "master f4fe1ce (Node.js)"
+    },
+    {
+      "id": "sandy-bridge-mobile",
+      "name": "Sandy Bridge Mobile",
+      "result_name": "Sandy Bridge mobile",
+      "arch": "x86-64",
+      "cpu": "Intel Core i5-2415M, 2.30GHz (Mac mini 2011, macOS)",
+      "cores": "2C/4T",
+      "isa": "AVX, SSSE3",
+      "kernel": "Shuffle (SSSE3)",
       "dataset": "full",
       "upstream_parpar_version": "master f4fe1ce (Node.js)"
     },
@@ -751,6 +763,49 @@
       }
     },
     {
+      "system": "sandy-bridge-mobile",
+      "operation": "create-single",
+      "best": [
+        "upstream-parpar"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 47.18,
+          "cpu": 145.6
+        },
+        "upstream-parpar": {
+          "wall": 34.11,
+          "cpu": 124.6
+        },
+        "par2cmdline-turbo": {
+          "wall": 34.51,
+          "cpu": 125.3
+        }
+      }
+    },
+    {
+      "system": "sandy-bridge-mobile",
+      "operation": "create-multi",
+      "best": [
+        "upstream-parpar"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 42.96,
+          "cpu": 136.0
+        },
+        "upstream-parpar": {
+          "wall": 33.33,
+          "cpu": 118.1
+        },
+        "par2cmdline-turbo": {
+          "wall": 33.61,
+          "cpu": 117.7
+        }
+      },
+      "notes": "Low-core inversion: first pre-AVX2 row measured against the real upstream Node.js ParPar - upstream and turbo both lead creation on 2C/4T (within noise of each other). The gap is pipeline-side, not the kernel: a forced xorjit-sse run is ~3x slower here."
+    },
+    {
       "system": "cortex-a72",
       "operation": "create-multi",
       "best": [
@@ -1243,6 +1298,40 @@
       }
     },
     {
+      "system": "sandy-bridge-mobile",
+      "operation": "verify-multi",
+      "best": [
+        "par2cmdline-turbo"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 6.61,
+          "cpu": 8.1
+        },
+        "par2cmdline-turbo": {
+          "wall": 4.9,
+          "cpu": 8.9
+        }
+      }
+    },
+    {
+      "system": "sandy-bridge-mobile",
+      "operation": "verify-single",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 3.67,
+          "cpu": 9.5
+        },
+        "par2cmdline-turbo": {
+          "wall": 8.5,
+          "cpu": 8.4
+        }
+      }
+    },
+    {
       "system": "cortex-a72",
       "operation": "verify-single",
       "best": [
@@ -1531,6 +1620,23 @@
       }
     },
     {
+      "system": "sandy-bridge-mobile",
+      "operation": "repair-corrupt",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 8.22,
+          "cpu": 22.1
+        },
+        "par2cmdline-turbo": {
+          "wall": 8.81,
+          "cpu": 20.6
+        }
+      }
+    },
+    {
       "system": "cortex-a72",
       "operation": "repair-corrupt",
       "best": [
@@ -1785,6 +1891,24 @@
           "cpu": 4.6
         }
       }
+    },
+    {
+      "system": "sandy-bridge-mobile",
+      "operation": "scan-misalign",
+      "best": [
+        "parpar-rs"
+      ],
+      "measurements": {
+        "parpar-rs": {
+          "wall": 7.4,
+          "cpu": 17.8
+        },
+        "par2cmdline-turbo": {
+          "wall": 8.23,
+          "cpu": 17.7
+        }
+      },
+      "notes": "Statistical tie: the wall winner alternates with turbo between sessions at equal cpu."
     },
     {
       "system": "cortex-a72",
