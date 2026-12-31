@@ -7,12 +7,12 @@ on:
     branches-ignore: [exp/**]
   pull_request:
   workflow_dispatch:
+  schedule:
+    - cron: '27 4 * * *'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.head_ref || github.ref_name }}
   cancel-in-progress: true
-  schedule:
-    - cron: '27 4 * * *'
 
 permissions:
   contents: read
