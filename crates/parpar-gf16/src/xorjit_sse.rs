@@ -612,9 +612,12 @@ fn jit_cache() -> &'static Mutex<JitCache> {
 }
 
 const POOL_SIZE: usize = 1 << 20;
-// cap total jit memory: coefficients are inputs*outputs distinct at worst
-// and pool memory is never reclaimed, so bound the pathology
-const POOL_MAX_TOTAL: usize = 32 << 20;
+// cap total jit memory: pool memory is never reclaimed, so bound the
+// pathology. The accumulate-only scheme keeps the whole u16 coefficient
+// domain under ~48 MiB of emitted code, so this cap fits every possible
+// coefficient blob plus joint-blob test usage without ever turning the
+// kernel permanently scalar.
+const POOL_MAX_TOTAL: usize = 64 << 20;
 
 #[cfg(unix)]
 fn alloc_pool() -> Option<Pool> {
@@ -661,11 +664,14 @@ fn alloc_pool() -> Option<Pool> {
     })
 }
 
-/// Look up (or compile-and-cache) the blob for (coeff, add). Returns None
-/// when jit memory is unavailable or the cap is exceeded - callers fall
-/// back to the static kernel.
-pub(crate) fn blob(coeff: u16, add: bool) -> Option<*const u8> {
-    blob_keyed((coeff as u64) << 1 | add as u64, || generate(coeff, add))
+/// Look up (or compile-and-cache) the accumulate blob for coeff. Returns
+/// None when jit memory is unavailable or the cap is exceeded - callers
+/// fall back to the static kernel. Only the accumulate variant is
+/// emitted: a plain multiply is a zeroed destination plus accumulate,
+/// which halves the cached blob space so the full 16-bit coefficient
+/// domain always fits below the pool cap.
+pub(crate) fn blob(coeff: u16) -> Option<*const u8> {
+    blob_keyed(coeff as u64, || generate(coeff, true))
 }
 
 fn blob_keyed(key: u64, gen: impl FnOnce() -> Vec<u8>) -> Option<*const u8> {
@@ -761,10 +767,13 @@ pub(crate) unsafe fn jit_run(dst: &mut [u8], src: &[u8], coeff: u16, add: bool) 
         JIT_FALLBACK.fetch_add(1, Relaxed);
         return 0;
     }
-    let Some(p) = blob(coeff, add) else {
+    let Some(p) = blob(coeff) else {
         JIT_FALLBACK.fetch_add(1, Relaxed);
         return 0;
     };
+    if !add {
+        dst[..n].fill(0);
+    }
     let f: JitFn = std::mem::transmute(p);
     JIT_ENGAGED.fetch_add(1, Relaxed);
     f(dst.as_mut_ptr(), src.as_ptr(), n);
